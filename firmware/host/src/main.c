@@ -54,6 +54,7 @@
 #include "hal/hal_input.h"
 #include "model/chat_model.h"
 #include "model/settings.h"
+#include "model/transport.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_pages.h"
 #include "ui/ui_settings.h"
@@ -61,6 +62,7 @@
 #include "ui/ui_theme.h"
 
 #include "hal_sdl_host.h"
+#include "host/include/transport_ops.h"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -117,14 +119,6 @@ static int write_ppm(const char *path)
     return 0;
 }
 
-#ifdef DUMBPHONE_PANEL_ONLY
-/* Panel-only web build: no bezel, so shot-mode key presses do not exist. */
-static bool press_key_by_id(const char *id)
-{
-    (void)id;
-    return false;
-}
-#else
 /* Synthesize a click on a physical key, at its centre in window pixels.
  * Goes through the real path: SDL event -> hit test -> HAL key -> UI. */
 static bool press_key_by_id(const char *id)
@@ -145,7 +139,6 @@ static bool press_key_by_id(const char *id)
     }
     return false;
 }
-#endif
 
 /* Map a named HAL key (the bezel's button-id vocabulary) to its hal_key_t.
  * Returns 0 on success. */
@@ -282,6 +275,7 @@ int main(int argc, char **argv)
     const char *theme_name = NULL;    /* dark|light|amber|slate|mono  */
     const char *font_prefs = NULL;    /* "role:face[:px][,role:face[:px]]" */
     const char *data_path = NULL;     /* explicit chat source file   */
+    const char *transport_name = "fixture";  /* "fixture" | "waha"  */
     const char *geom = NULL;          /* "WxH" panel geometry          */
     /* Loopback by default: the viewport is a dev tool and should not be
      * reachable from other machines unless asked. To drive it from a phone
@@ -360,6 +354,8 @@ int main(int argc, char **argv)
             font_prefs = argv[++i];
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
             data_path = argv[++i];
+        } else if (!strcmp(argv[i], "--transport") && i + 1 < argc) {
+            transport_name = argv[++i];
         } else if ((!strcmp(argv[i], "--geom") || !strcmp(argv[i], "--geometry"))
                    && i + 1 < argc) {
             geom = argv[++i];
@@ -384,7 +380,7 @@ int main(int argc, char **argv)
                     "[--swipe up|down|left|right [dist] ...] [--tap x y ...] "
                     "[--hold <ms>] [--settle N] "
                     "[--menu-style carousel|grid] "
-                    "[--data <chats.json>] "
+                    "[--data <chats.json>] [--transport fixture|waha] "
                     "[--geom WxH] [--scale N] [--frames N] "
                     "[--no-server] [--server-bind IP] [--server-port N] "
                     "[--server-fps N]\n", argv[0]);
@@ -413,17 +409,10 @@ int main(int argc, char **argv)
     }
 
 #ifdef __EMSCRIPTEN__
-#ifdef DUMBPHONE_PANEL_ONLY
-    /* Panel-only demo (issue #19): the window is panel × integer scale, so
-     * the canvas is a crisp whole-pixel multiple of the device pixels and
-     * the page's fit math stays deterministic. */
-    scale = 3.0f;
-#else
     /* The web page scales the canvas with CSS; keep the logical window at
      * its native size so input mapping and the page's fit math are
      * deterministic (408x789 at scale 1.0). */
     scale = 1.0f;
-#endif
 #endif
     hal_display_set_scale(scale);
 
@@ -529,6 +518,41 @@ int main(int argc, char **argv)
      * happens-before). */
     if (data_path) {
         ui_chat_source_set_path(data_path);
+    }
+
+    /* Messaging transport (spec §9 / issue #20): select the implementation
+     * and bring it up BEFORE the UI thread starts pumping tr_poll(). The
+     * fixture is the default everywhere; WAHA is a real backend on this
+     * machine. Started on the main thread — pthread_create (desktop) or the
+     * page's first pump (web) is the happens-before edge. */
+    {
+        const char *api_key = getenv("WAHA_API_KEY");
+        tr_config_t tcfg;
+        memset(&tcfg, 0, sizeof tcfg);
+        tcfg.url       = "http://127.0.0.1:3000";
+        tcfg.api_key   = api_key;
+        tcfg.data_path = data_path;
+        tcfg.poll_ms   = 2000;
+
+#ifdef __EMSCRIPTEN__
+        /* The web build may only use the fixture (no sockets there). */
+        tr_set_ops(&tr_fixture_ops);
+#else
+        if (!strcmp(transport_name, "fixture")) {
+            fprintf(stderr,
+                    "[main] --transport '%s' not built yet (fixture|waha); "
+                    "using fixture\n", transport_name);
+            tr_set_ops(&tr_fixture_ops);
+        } else {
+            tr_set_ops(&tr_fixture_ops);
+        }
+#endif
+        tr_start(&tcfg);
+        printf("[main] transport: %s\n", tr_status());
+
+        /* The status bar shows a real backend's short name; the fixture
+         * draws nothing, so the golden frames are untouched. */
+        ui_shell_set_transport("");
     }
 
 #ifdef __EMSCRIPTEN__

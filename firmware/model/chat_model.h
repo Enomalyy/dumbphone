@@ -12,10 +12,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "model/messages.h"   /* ui_message_t (the live store's set_last) */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+#define UI_CHAT_ID_LEN     64
 #define UI_CHAT_MAX        32
 #define UI_CHAT_NAME_LEN   64
 #define UI_CHAT_TEXT_LEN   128
@@ -36,6 +39,45 @@ typedef struct {
     int       count;
     int       archived_count;
 } ui_chat_list_t;
+
+/* The LIVE chat list, fed by the transport seam through model/sync.c
+ * (spec §9 / issue #20). Transport events upsert chats and their messages
+ * here; pages read a snapshot of it. An empty live store means "no
+ * transport data yet" — callers fall back to the JSON source. */
+void model_chats_live_reset(void);
+int  model_chats_snapshot(ui_chat_list_t *out);   /* 0 = has chats, -1 = none */
+
+/* Upsert a chat by id: create it (name may be "") or return the existing
+ * index; a non-empty name updates the stored one. Returns the index,
+ * -1 when the store is full. */
+int  model_chat_upsert(const char *id, const char *name, bool group);
+
+/* The index of chat `id`, or -1. */
+int  model_chat_index_by_id(const char *id);
+
+/* The id behind a live-store index ("" when unknown). */
+const char *model_chat_id(int idx);
+
+/* Apply one message to its chat row: last-message snippet, time, mine
+ * flag; an incoming message raises the unread count. */
+void model_chat_set_last(int idx, const ui_message_t *m);
+
+/* Raise the unread count by one (a live incoming message; sync.c calls it
+ * for fresh events only — replayed history carries its own count). */
+void model_chat_bump_unread(int idx);
+
+/* Apply a CHAT event's full row state (spec §9): the snippet, display time,
+ * unread count and curation flags exactly as the backend announced them.
+ * Called by sync.c; the row must exist (model_chat_upsert first). */
+void model_chat_set_row(int idx, const char *last, const char *time,
+                        uint16_t unread, bool mine, bool family,
+                        bool favorite);
+
+/* Clear a chat's unread count (the user opened it). */
+void model_chat_clear_unread(int idx);
+
+/* The live store's archived-count field (the JSON source carries one). */
+void model_chats_live_set_archived(int n);
 
 /* Fill *out from this target's chat source. Returns 0 on success, <0 when
  * there is no data (the shell then renders an empty state). */

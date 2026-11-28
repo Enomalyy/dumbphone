@@ -37,7 +37,3 @@ void ui_home_relayout(void);
 /* Update the DATE widget (the shell's clock tick feeds it; same format as
  * the status bar / lock screen date). */
 void ui_home_set_date(const char *date);
-
-/* The BATTERY widget's value label, live (the bench's web_set_battery feeds
- * it through the shell). */
-void ui_home_set_battery(int pct);

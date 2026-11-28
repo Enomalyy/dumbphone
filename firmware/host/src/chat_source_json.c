@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "host/include/chat_source_json.h"
 #include "model/chat_model.h"
 #include "model/messages.h"
 
@@ -255,15 +256,14 @@ static void parse_message(const char *p, const char *e, ui_message_t *m)
     m->ts = (uint16_t)(day * 1440 + hh * 60 + mm);
 }
 
-/* The optional per-chat "messages" array inside [p, e) -> the model store. */
-static void parse_messages(const char *p, const char *e, int chat_idx)
+/* The optional per-chat "messages" array inside [p, e) -> the local array. */
+static int parse_messages(const char *p, const char *e, ui_message_t *msgs)
 {
     const char *arr = find_key_span(p, e, "messages");
     if (!arr || arr >= e || *arr != '[') {
-        return;
+        return 0;
     }
     arr++;
-    ui_message_t msgs[UI_MSG_MAX_PER_CHAT];
     int n = 0;
     const char *q = arr;
     while (n < UI_MSG_MAX_PER_CHAT) {
@@ -285,58 +285,57 @@ static void parse_messages(const char *p, const char *e, int chat_idx)
             q++;
         }
     }
-    model_messages_set(chat_idx, msgs, n);
+    return n;
 }
 
-/* Explicit data file (the shot harness' --data flag): takes priority over
- * the real-data/sample chain so golden scenes are deterministic. */
-static const char *g_explicit_path = NULL;
-
-void ui_chat_source_set_path(const char *path)
+/* The file chain: explicit path first (deterministic shots), then real data
+ * (host/data/chats.json, git-ignored), then the committed sample with
+ * invented names, so a fresh clone is never empty. */
+static char *load_chain(const char *explicit_path)
 {
-    g_explicit_path = path;
-}
-
-int ui_chat_source_load(ui_chat_list_t *out)
-{
-    if (!out) {
-        return -1;
-    }
-    memset(out, 0, sizeof *out);
-    model_messages_reset();   /* a fresh load owns the message store too */
-    model_chats_reset_sms();  /* ...and the per-chat transport flags       */
-
-    /* Explicit path first (deterministic shots), then real data
-     * (host/data/chats.json, git-ignored), then the committed sample with
-     * invented names, so a fresh clone is never empty. */
     char *text = NULL;
-    if (g_explicit_path && load_file(g_explicit_path, &text) == 0) {
-        /* explicit source loaded */
-    } else if (load_file(CHAT_DATA_PATH, &text) != 0) {
+    if (explicit_path && load_file(explicit_path, &text) == 0) {
+        return text;
+    }
+    if (load_file(CHAT_DATA_PATH, &text) != 0) {
         if (load_file(CHAT_SAMPLE_PATH, &text) != 0) {
             fprintf(stderr, "[chats] cannot read %s or %s\n",
                     CHAT_DATA_PATH, CHAT_SAMPLE_PATH);
-            return -1;
+            return NULL;
         }
         fprintf(stderr, "[chats] %s not found, using the sample %s\n",
                 CHAT_DATA_PATH, CHAT_SAMPLE_PATH);
     }
+    return text;
+}
 
-    int archived = 0;
-    if (parse_int_span(text, text + strlen(text), "archived_count", &archived)) {
-        out->archived_count = archived;
+int chat_json_replay(const char *explicit_path, chat_json_cb cb, void *ud,
+                     int *archived_out)
+{
+    if (!cb) {
+        return -1;
+    }
+    char *text = load_chain(explicit_path);
+    if (!text) {
+        return -1;
+    }
+    const char *text_end = text + strlen(text);
+
+    if (archived_out) {
+        *archived_out = 0;
+        parse_int_span(text, text_end, "archived_count", archived_out);
     }
 
-    const char *arr = find_key_span(text, text + strlen(text), "chats");
+    const char *arr = find_key_span(text, text_end, "chats");
     if (!arr || *arr != '[') {
         free(text);
         return -1;
     }
     arr++;
-    const char *text_end = text + strlen(text);
 
+    int count = 0;
     const char *p = arr;
-    while (out->count < UI_CHAT_MAX) {
+    while (count < UI_CHAT_MAX) {
         p = skip_ws(p);
         if (p >= text_end || *p == ']' || *p == '\0') {
             break;
@@ -349,28 +348,28 @@ int ui_chat_source_load(ui_chat_list_t *out)
             break;
         }
 
-        ui_chat_t *c = &out->chats[out->count];
-        if (!parse_string_span(p, end, "name", c->name, sizeof c->name)
-                || !c->name[0]) {
-            p = end + 1;
-            continue;                       /* nameless rows are useless */
+        ui_chat_t c;
+        memset(&c, 0, sizeof c);
+        if (parse_string_span(p, end, "name", c.name, sizeof c.name)
+                && c.name[0]) {              /* nameless rows are useless */
+            parse_string_span(p, end, "last", c.last, sizeof c.last);
+            parse_string_span(p, end, "time", c.time, sizeof c.time);
+            parse_bool_span(p, end, "mine", &c.mine);
+            parse_bool_span(p, end, "group", &c.group);
+            parse_bool_span(p, end, "family", &c.family);
+            parse_bool_span(p, end, "favorite", &c.favorite);
+            int unread = 0;
+            if (parse_int_span(p, end, "unread", &unread) && unread > 0) {
+                c.unread = (uint16_t)unread;
+            }
+            bool sms = false;
+            parse_bool_span(p, end, "sms", &sms);
+
+            ui_message_t msgs[UI_MSG_MAX_PER_CHAT];
+            int n = parse_messages(p, end, msgs);
+            cb(count, &c, sms, msgs, n, ud);
+            count++;
         }
-        parse_string_span(p, end, "last", c->last, sizeof c->last);
-        parse_string_span(p, end, "time", c->time, sizeof c->time);
-        parse_bool_span(p, end, "mine", &c->mine);
-        parse_bool_span(p, end, "group", &c->group);
-        parse_bool_span(p, end, "family", &c->family);
-        parse_bool_span(p, end, "favorite", &c->favorite);
-        bool sms = false;
-        if (parse_bool_span(p, end, "sms", &sms)) {
-            model_chat_set_sms(out->count, sms);
-        }
-        int unread = 0;
-        if (parse_int_span(p, end, "unread", &unread) && unread > 0) {
-            c->unread = (uint16_t)unread;
-        }
-        parse_messages(p, end, out->count);
-        out->count++;
 
         p = end + 1;
         if (*p == ',') {
@@ -379,6 +378,38 @@ int ui_chat_source_load(ui_chat_list_t *out)
     }
 
     free(text);
-    return out->count > 0 ? 0 : -1;
+    return count > 0 ? 0 : -1;
+}
+
+/* Explicit data file (the shot harness' --data flag): takes priority over
+ * the real-data/sample chain so golden scenes are deterministic. */
+static const char *g_explicit_path = NULL;
+
+void ui_chat_source_set_path(const char *path)
+{
+    g_explicit_path = path;
+}
+
+/* The direct-apply callback: straight into the model store. */
+static void apply_direct(int idx, const ui_chat_t *chat, bool sms,
+                         const ui_message_t *msgs, int n_msgs, void *ud)
+{
+    ui_chat_list_t *out = ud;
+    memcpy(&out->chats[idx], chat, sizeof *chat);
+    model_chat_set_sms(idx, sms);
+    model_messages_set(idx, msgs, n_msgs);
+    out->count = idx + 1;
+}
+
+int ui_chat_source_load(ui_chat_list_t *out)
+{
+    if (!out) {
+        return -1;
+    }
+    memset(out, 0, sizeof *out);
+    model_messages_reset();   /* a fresh load owns the message store too */
+    model_chats_reset_sms();  /* ...and the per-chat transport flags       */
+    return chat_json_replay(g_explicit_path, apply_direct, out,
+                            &out->archived_count);
 }
 

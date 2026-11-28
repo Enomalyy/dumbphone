@@ -19,6 +19,7 @@ extern "C" {
 #define UI_MSG_MAX_PER_CHAT 24   /* per-chat message cap               */
 #define UI_MSG_BODY_LEN     256  /* long messages wrap, not truncate   */
 #define UI_MSG_FROM_LEN     16   /* group sender name ("" in 1:1)      */
+#define UI_MSG_ID_LEN       24   /* stable message id (transport seam) */
 
 /* Delivery state on the WAHA WAMessageAck scale (outgoing only):
  * PENDING = nothing shown, SERVER = one mark, DEVICE = two marks,
@@ -39,6 +40,7 @@ typedef struct {
     bool     mine;   /* true = outgoing (right bubble)          */
     uint16_t ts;     /* day*1440 + hh*60 + mm; larger = newer   */
     uint8_t  ack;    /* WAHA WAMessageAck scale, outgoing only  */
+    char     id[UI_MSG_ID_LEN];      /* stable id (transport seam) */
     char     from[UI_MSG_FROM_LEN];  /* group sender, "" in 1:1 */
     char     body[UI_MSG_BODY_LEN];
 } ui_message_t;
@@ -53,6 +55,17 @@ typedef struct {
  * first. Both run before any page reads the store. */
 void model_messages_reset(void);
 void model_messages_set(int chat_idx, const ui_message_t *msgs, int n);
+
+/* Append one message to chat `chat_idx`'s slot in ts order (the oldest is
+ * dropped when the slot is full). A duplicate id is a no-op — the seam may
+ * redeliver. Returns 0 on append, -1 for an out-of-range index, -2 for a
+ * duplicate id. */
+int model_messages_append(int chat_idx, const ui_message_t *m);
+
+/* Move one outgoing message's ack forward (never back — the scale only
+ * advances). 1 when applied, 0 when the id is unknown or the ack did not
+ * change. */
+int model_messages_ack(int chat_idx, const char *msg_id, uint8_t ack);
 
 /* Copy chat `chat_idx`'s messages into out (oldest first). Returns 0 on
  * success, <0 when the index is out of range or the chat has no

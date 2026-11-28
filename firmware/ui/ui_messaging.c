@@ -123,9 +123,15 @@ static void build_chat_items(void)
         chat_cat_n[c] = 0;
     }
 
+    /* The LIVE store — fed by the transport seam through model/sync.c
+     * (spec §9) — takes priority; the JSON source is the fallback for a
+     * run with no transport data. A NULL list means no data: the renderer
+     * shows its honest empty state and the row pool stays hidden. */
     ui_chat_list_t list;
     const ui_chat_list_t *have = NULL;
-    if (ui_chat_source_load(&list) == 0) {
+    if (model_chats_snapshot(&list) == 0) {
+        have = &list;
+    } else if (ui_chat_source_load(&list) == 0) {
         have = &list;
     }
     g_unread_total = model_chats_unread_total(have);   /* for HOME widget */
@@ -251,6 +257,19 @@ const keymap_t *ui_messaging_keymap(void)
 void ui_messaging_cycle_cat(int dir)
 {
     chat_cycle_cat(dir);
+}
+
+/* Re-resolve the rows after the live store changed (a transport event was
+ * applied). The current category is kept — a new message must not yank the
+ * user back to ALL. */
+void ui_messaging_refresh(void)
+{
+    if (!g_chat) {
+        return;
+    }
+    int cat = ui_list_cat(g_chat);
+    build_chat_items();
+    chat_set_cat(cat);
 }
 
 int ui_messaging_unread_total(void)

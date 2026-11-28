@@ -62,6 +62,8 @@ static ui_chat_msgs_t g_cur;
 static int  g_count = 0;
 static bool g_open  = false;   /* a conversation with messages is shown */
 static bool g_sms   = false;   /* non-WhatsApp chat: no WA treatment    */
+static int  g_idx   = -1;             /* the open chat's model index    */
+static char g_chat_name[UI_CHAT_NAME_LEN];
 
 /* The page's contextual keymap (spec §4): SHOULDER-R = back to the chat
  * list, END = home. UP/DOWN are unbound — scrollback is by drag (§14.4),
@@ -337,8 +339,10 @@ void ui_chatview_open(int chat_idx, const char *name)
     g_count = 0;
     g_open = false;
     g_sms = ui_chat_is_sms(chat_idx);
+    g_idx = chat_idx;
+    snprintf(g_chat_name, sizeof g_chat_name, "%s", name ? name : "");
 
-    ui_text_set(g_name, name ? name : "");
+    ui_text_set(g_name, g_chat_name);
 
     if (ui_chat_messages_load(chat_idx, &g_cur) == 0) {
         g_open = true;
@@ -348,6 +352,17 @@ void ui_chatview_open(int chat_idx, const char *name)
         build_empty();
     }
     scroll_to_bottom();
+}
+
+/* Re-load the open conversation from the model (a transport event was
+ * applied while it was on screen). The chain is rebuilt and the view lands
+ * at the latest message, as when the chat was opened. */
+void ui_chatview_refresh(void)
+{
+    if (!g_root || !g_open) {
+        return;
+    }
+    ui_chatview_open(g_idx, g_chat_name);
 }
 
 void ui_chatview_restyle(void)

@@ -26,6 +26,8 @@
 
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
+#include "model/sync.h"
+#include "model/transport.h"
 #include "ui_calls.h"
 #include "ui_chat_view.h"
 #include "ui_heldpress.h"
@@ -97,7 +99,6 @@ static lv_font_t *f_icon_s;    /* Font Awesome solid, small (carets)     */
 #define CLOCK_SEED_DATE "Thu 26 Nov"
 
 static bool clock_frozen = false;   /* harness: never tick (see set_clock_freeze) */
-static lv_timer_t *clock_timer;     /* its 1 s heartbeat (speed changes it) */
 static ui_theme_id_t g_startup_theme = UI_THEME_DARK;  /* harness: --theme */
 static bool g_startup_theme_set = false;
 
@@ -158,12 +159,27 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_font_t *font,
 static lv_obj_t *sb_lbl[SB_LABELS];
 static int       sb_n;
 
+/* The live transport's short name ("" draws nothing — the fixture leaves
+ * every golden frame untouched). */
+static char g_transport[8] = "";
+
+void ui_shell_set_transport(const char *name)
+{
+    snprintf(g_transport, sizeof g_transport, "%s", name ? name : "");
+}
+
 static void build_status_bar(lv_obj_t *parent)
 {
     /* Icons and text are separate labels: the icon font has no ASCII, the text
      * font has no Font Awesome glyphs. */
     sb_lbl[sb_n++] = make_label(parent, I_SIGNAL, f_icon, C_TEXT, 6, 3, 18);
-    sb_lbl[sb_n++] = make_label(parent, "4G", f_chrome, C_TEXT, 26, 5, 30);   /* bench: set_signal */
+    sb_lbl[sb_n++] = make_label(parent, "4G", f_chrome, C_TEXT, 26, 5, 30);
+    if (g_transport[0]) {
+        /* A real backend is live: say so in the free gap before the battery
+         * icon. The fixture (the default) sets no name and draws nothing. */
+        sb_lbl[sb_n++] = make_label(parent, g_transport, f_chrome, C_TEXT,
+                                    70, 5, 30);
+    }
 
     sb_lbl[sb_n++] = make_label(parent, I_BATTERY, f_icon, C_TEXT, 186, 4, 22);
     /* One battery value, two readers: here and HOME's widget row. */
@@ -644,6 +660,10 @@ static void page_chatlist_activate(void)
         push_screen(UI_SCREEN_STUB);
         return;
     }
+    /* Opening a chat reads it: clear the local unread count, and tell the
+     * backend (fire-and-forget — tr_mark_read never blocks the UI task). */
+    model_chat_clear_unread(idx);
+    tr_mark_read(model_chat_id(idx));
     ui_chatview_open(idx, name);
     push_screen(UI_SCREEN_CONV);
 }
@@ -1426,7 +1446,7 @@ int ui_shell_init(void)
 
     build_softkey_bar(root);
 
-    clock_timer = lv_timer_create(clock_tick_cb, 1000, NULL);
+    lv_timer_create(clock_tick_cb, 1000, NULL);
 
     ui_shell_show_screen(UI_SCREEN_HOME);
     return 0;
@@ -1595,76 +1615,30 @@ void ui_shell_run_iteration(void)
     }
 
     ui_input_poll();
+
+    /* Drain the transport seam (spec §9): events land in a queue the
+     * implementation owns; this tight loop is the pump. sync_apply is the
+     * only writer of the live store, and it never blocks — a dead backend
+     * simply stops producing. */
+    tr_event_t ev;
+    while (tr_poll(&ev, 1) > 0) {
+        sync_apply(&ev);
+    }
+    if (sync_take_dirty()) {
+        /* The store changed under the running UI: refresh the pages that
+         * render it. Both are no-ops when their screen is not built/open. */
+        ui_messaging_refresh();
+        ui_chatview_refresh();
+    }
+
     lv_timer_handler();
 }
 
-/* One battery value, three readers (the status bar, HOME's widget row,
- * and the harness's web_state): the simulator has no battery HAL, so the
- * bench owns it — default 76, settable live. */
-static int g_battery_pct = 76;
-
 int ui_shell_battery_pct(void)
 {
-    return g_battery_pct;
-}
-
-void ui_shell_set_battery_pct(int pct)
-{
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
-    g_battery_pct = pct;
-    char buf[8];
-    snprintf(buf, sizeof buf, "%d%%", pct);
-    if (sb_n > 3 && sb_lbl[3]) {
-        lv_label_set_text(sb_lbl[3], buf);
-    }
-    ui_home_set_battery(pct);
-}
-
-/* The status bar's network label: one glyph font has no per-bar icons, so
- * the bench shows the band as text (honest with what the fonts carry). */
-static int g_signal_bars = 4;
-
-int ui_shell_signal_bars(void)
-{
-    return g_signal_bars;
-}
-
-void ui_shell_set_signal(int bars)
-{
-    if (bars < 0) bars = 0;
-    if (bars > 5) bars = 5;
-    g_signal_bars = bars;
-    static const char *bands[] = { "--", "2G", "2G", "3G", "4G", "4G" };
-    if (sb_n > 1 && sb_lbl[1]) {
-        lv_label_set_text(sb_lbl[1], bands[bars]);
-    }
-}
-
-/* Time dilation for the bench: 0 freezes the seeded clock, 1 is real time,
- * N>1 shortens the tick timer to 1 s / N. */
-static int g_clock_speed = 1;
-
-int ui_shell_clock_speed(void)
-{
-    return g_clock_speed;
-}
-
-void ui_shell_set_clock_speed(int x)
-{
-    if (x < 0) {
-        x = 0;
-    }
-    if (x > 10) {
-        x = 10;
-    }
-    g_clock_speed = x;
-    clock_frozen = (x == 0);
-    if (!clock_timer) {
-        return;   /* shell not built yet */
-    }
-    uint32_t period = (x > 1) ? 1000u / (uint32_t)x : 1000u;
-    lv_timer_set_period(clock_timer, period);
+    /* The simulator has no battery HAL: one honest value, two readers —
+     * the status bar and HOME's widget row. */
+    return 76;
 }
 
 bool ui_shell_quit_requested(void)

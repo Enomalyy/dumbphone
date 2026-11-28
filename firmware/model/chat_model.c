@@ -7,9 +7,11 @@
  * (spec §9) through the same types.
  */
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "model/chat_model.h"
+#include "model/messages.h"
 
 int model_chats_slice(const ui_chat_list_t *list, model_chat_cat_t cat,
                       model_chat_row_t *rows, int max)
@@ -87,4 +89,139 @@ int model_chats_unread_total(const ui_chat_list_t *list)
         total += list->chats[i].unread;
     }
     return total;
+}
+
+/* ------------------------------------------------------------------ */
+/* The live chat list — written by the transport seam (spec §9 /      */
+/* issue #20) through model/sync.c, read as a snapshot by the UI.     */
+/* ------------------------------------------------------------------ */
+
+static ui_chat_t g_live[UI_CHAT_MAX];
+static char g_live_id[UI_CHAT_MAX][UI_CHAT_ID_LEN];
+static int  g_live_count = 0;
+static int  g_live_archived = 0;
+
+void model_chats_live_reset(void)
+{
+    memset(g_live, 0, sizeof g_live);
+    memset(g_live_id, 0, sizeof g_live_id);
+    g_live_count = 0;
+    g_live_archived = 0;
+}
+
+int model_chats_snapshot(ui_chat_list_t *out)
+{
+    if (!out) {
+        return -1;
+    }
+    memset(out, 0, sizeof *out);
+    if (g_live_count <= 0) {
+        return -1;   /* no transport data yet */
+    }
+    for (int i = 0; i < g_live_count; i++) {
+        out->chats[i] = g_live[i];
+    }
+    out->count = g_live_count;
+    out->archived_count = g_live_archived;
+    return 0;
+}
+
+int model_chat_upsert(const char *id, const char *name, bool group)
+{
+    if (!id || !id[0]) {
+        return -1;
+    }
+    for (int i = 0; i < g_live_count; i++) {
+        if (strcmp(g_live_id[i], id) == 0) {
+            if (name && name[0]) {
+                snprintf(g_live[i].name, sizeof g_live[i].name, "%s", name);
+            }
+            return i;
+        }
+    }
+    if (g_live_count >= UI_CHAT_MAX) {
+        return -1;
+    }
+    int i = g_live_count++;
+    memset(&g_live[i], 0, sizeof g_live[i]);
+    snprintf(g_live_id[i], sizeof g_live_id[i], "%s", id);
+    if (name && name[0]) {
+        snprintf(g_live[i].name, sizeof g_live[i].name, "%s", name);
+    }
+    g_live[i].group = group;
+    return i;
+}
+
+int model_chat_index_by_id(const char *id)
+{
+    if (!id || !id[0]) {
+        return -1;
+    }
+    for (int i = 0; i < g_live_count; i++) {
+        if (strcmp(g_live_id[i], id) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+const char *model_chat_id(int idx)
+{
+    return (idx >= 0 && idx < g_live_count) ? g_live_id[idx] : "";
+}
+
+void model_chat_set_last(int idx, const ui_message_t *m)
+{
+    if (idx < 0 || idx >= g_live_count || !m) {
+        return;
+    }
+    ui_chat_t *c = &g_live[idx];
+    /* The row snippet truncates long bodies (the bubble wraps them). */
+    snprintf(c->last, sizeof c->last, "%.127s", m->body);
+    /* The row shows plain HH:MM (the full "yest 14:05" form is the
+     * conversation divider's, model/messages.c). */
+    int hh = (m->ts / 60) % 24;
+    int mm = m->ts % 60;
+    snprintf(c->time, sizeof c->time, "%02d:%02d", hh, mm);
+    c->mine = m->mine;
+}
+
+void model_chat_bump_unread(int idx)
+{
+    if (idx < 0 || idx >= g_live_count) {
+        return;
+    }
+    ui_chat_t *c = &g_live[idx];
+    if (c->unread < 9999) {
+        c->unread++;
+    }
+}
+
+void model_chat_set_row(int idx, const char *last, const char *time,
+                        uint16_t unread, bool mine, bool family,
+                        bool favorite)
+{
+    if (idx < 0 || idx >= g_live_count) {
+        return;
+    }
+    ui_chat_t *c = &g_live[idx];
+    snprintf(c->last, sizeof c->last, "%.127s", last ? last : "");
+    snprintf(c->time, sizeof c->time, "%.*s",
+             (int)(sizeof c->time) - 1, time ? time : "");
+    c->unread = unread;
+    c->mine = mine;
+    c->family = family;
+    c->favorite = favorite;
+}
+
+void model_chat_clear_unread(int idx)
+{
+    if (idx >= 0 && idx < g_live_count) {
+        g_live[idx].unread = 0;
+    }
+}
+
+void model_chats_live_set_archived(int n)
+{
+    g_live_archived = (n > 0) ? n : 0;
 }

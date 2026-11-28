@@ -39,6 +39,10 @@ const keymap_t *ui_chatview_keymap(void);
  * message. A chat with no messages shows an honest empty state. */
 void ui_chatview_open(int chat_idx, const char *name);
 
+/* Re-load the open conversation from the model (a transport event was
+ * applied while it was on screen). No-op when nothing is open. */
+void ui_chatview_refresh(void);
+
 /* Re-wear palette roles + font faces after a theme/font change (the shell's
  * appearance pass calls this). */
 void ui_chatview_restyle(void);

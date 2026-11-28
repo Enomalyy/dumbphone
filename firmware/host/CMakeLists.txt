@@ -94,6 +94,7 @@ add_executable(dumbphone-desktop
     src/bezel.c
     src/frame_server.c
     src/chat_source_json.c
+    src/transport_fixture.c
     src/hal_stubs.c
 )
 

@@ -8,9 +8,8 @@
 
 #include "model/messages.h"
 
-#include <string.h>
-
 #include <stdio.h>
+#include <string.h>
 
 #include "model/chat_model.h"   /* UI_CHAT_MAX: one slot per chat */
 
@@ -47,6 +46,62 @@ void model_messages_set(int chat_idx, const ui_message_t *msgs, int n)
         s->msgs[j + 1] = key;
     }
     s->count = n;
+}
+
+int model_messages_append(int chat_idx, const ui_message_t *m)
+{
+    if (!m || chat_idx < 0 || chat_idx >= UI_CHAT_MAX) {
+        return -1;
+    }
+    ui_chat_msgs_t *s = &g_store[chat_idx];
+
+    /* A duplicate id is a no-op (the seam may redeliver). */
+    for (int i = 0; i < s->count; i++) {
+        if (m->id[0] && strcmp(s->msgs[i].id, m->id) == 0) {
+            return -2;
+        }
+    }
+
+    /* Insert in ts order (stable: equal stamps go after existing). */
+    int pos = s->count;
+    for (int i = 0; i < s->count; i++) {
+        if (s->msgs[i].ts > m->ts) {
+            pos = i;
+            break;
+        }
+    }
+    if (pos >= UI_MSG_MAX_PER_CHAT) {
+        /* Slot full: drop the oldest, shift the rest down. */
+        memmove(&s->msgs[0], &s->msgs[1],
+                (size_t)(UI_MSG_MAX_PER_CHAT - 1) * sizeof s->msgs[0]);
+        pos = UI_MSG_MAX_PER_CHAT - 1;
+    } else if (pos < s->count) {
+        memmove(&s->msgs[pos + 1], &s->msgs[pos],
+                (size_t)(s->count - pos) * sizeof s->msgs[0]);
+    }
+    s->msgs[pos] = *m;
+    if (s->count < UI_MSG_MAX_PER_CHAT) {
+        s->count++;
+    }
+    return 0;
+}
+
+int model_messages_ack(int chat_idx, const char *msg_id, uint8_t ack)
+{
+    if (!msg_id || !msg_id[0] || chat_idx < 0 || chat_idx >= UI_CHAT_MAX) {
+        return 0;
+    }
+    ui_chat_msgs_t *s = &g_store[chat_idx];
+    for (int i = 0; i < s->count; i++) {
+        if (strcmp(s->msgs[i].id, msg_id) == 0) {
+            if (ack > s->msgs[i].ack) {
+                s->msgs[i].ack = ack;
+                return 1;
+            }
+            return 0;   /* unknown id or no advance */
+        }
+    }
+    return 0;
 }
 
 int ui_chat_messages_load(int chat_idx, ui_chat_msgs_t *out)

@@ -31,6 +31,11 @@ const keymap_t *ui_messaging_keymap(void);
 /* Step the category strip by `dir` (-1/1) and re-render the rows. */
 void ui_messaging_cycle_cat(int dir);
 
+/* Re-resolve the rows after the live store changed (a transport event was
+ * applied). The current category is kept. Safe to call from the shell's
+ * iteration loop. */
+void ui_messaging_refresh(void);
+
 /* Total unread across all categories (0 when the source is unavailable).
  * Static per boot — the desktop source is a file read once at build time. */
 int ui_messaging_unread_total(void);
