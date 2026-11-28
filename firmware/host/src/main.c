@@ -117,6 +117,14 @@ static int write_ppm(const char *path)
     return 0;
 }
 
+#ifdef DUMBPHONE_PANEL_ONLY
+/* Panel-only web build: no bezel, so shot-mode key presses do not exist. */
+static bool press_key_by_id(const char *id)
+{
+    (void)id;
+    return false;
+}
+#else
 /* Synthesize a click on a physical key, at its centre in window pixels.
  * Goes through the real path: SDL event -> hit test -> HAL key -> UI. */
 static bool press_key_by_id(const char *id)
@@ -137,6 +145,7 @@ static bool press_key_by_id(const char *id)
     }
     return false;
 }
+#endif
 
 /* Map a named HAL key (the bezel's button-id vocabulary) to its hal_key_t.
  * Returns 0 on success. */
@@ -404,10 +413,17 @@ int main(int argc, char **argv)
     }
 
 #ifdef __EMSCRIPTEN__
+#ifdef DUMBPHONE_PANEL_ONLY
+    /* Panel-only demo (issue #19): the window is panel × integer scale, so
+     * the canvas is a crisp whole-pixel multiple of the device pixels and
+     * the page's fit math stays deterministic. */
+    scale = 3.0f;
+#else
     /* The web page scales the canvas with CSS; keep the logical window at
      * its native size so input mapping and the page's fit math are
      * deterministic (408x789 at scale 1.0). */
     scale = 1.0f;
+#endif
 #endif
     hal_display_set_scale(scale);
 

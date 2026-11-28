@@ -15,9 +15,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifndef DUMBPHONE_PANEL_ONLY
 #include "bezel.h"
+#endif
 #include "hal/hal_input.h"
 #include "hal_sdl_host.h"
+#include "ui/ui_geometry.h"
 
 #define RING_SIZE 64
 
@@ -26,6 +29,17 @@ static volatile int ring_head;   /* producer (SDL thread) */
 static volatile int ring_tail;   /* consumer (UI thread)  */
 static SDL_mutex *ring_mutex;
 static bool initialized = false;
+
+#ifdef DUMBPHONE_PANEL_ONLY
+/* Panel-only: window = panel × integer scale, so the mapping is a uniform
+ * divide — no bezel rect, no hit table. */
+static float panel_scale(void)
+{
+    int ww, wh;
+    hal_display_window_size(&ww, &wh);
+    return (ww > 0) ? (float)ww / (float)ui_geom_w() : 1.0f;
+}
+#endif
 
 /* Interaction state owned by the SDL (main) thread. */
 static int held_key = -1;        /* bezel key index currently held, -1 none */
@@ -81,6 +95,34 @@ static void push_key(bool down, hal_key_t key)
     push(&ev);
 }
 
+#ifdef DUMBPHONE_PANEL_ONLY
+static void push_touch(hal_input_type_t type, int wx, int wy)
+{
+    float scale = panel_scale();
+    int x = (int)((float)wx / scale);
+    int y = (int)((float)wy / scale);
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x >= ui_geom_w()) x = ui_geom_w() - 1;
+    if (y >= ui_geom_h()) y = ui_geom_h() - 1;
+
+    hal_input_event_t ev = { .type = type };
+    ev.u.touch.x = (uint16_t)x;
+    ev.u.touch.y = (uint16_t)y;
+    push(&ev);
+}
+
+static bool in_panel(int wx, int wy)
+{
+    return true;   /* the whole window is the panel */
+}
+
+static int bezel_at(int wx, int wy)
+{
+    (void)wx; (void)wy;
+    return -1;    /* no bezel in a panel-only build */
+}
+#else
 static void push_touch(hal_input_type_t type, int wx, int wy)
 {
     int px, py, pw, ph;
@@ -112,6 +154,7 @@ static int bezel_at(int wx, int wy)
     float scale = bezel_scale();
     return bezel_hit((float)wx / scale, (float)wy / scale);
 }
+#endif
 
 /* Named key injected from outside (browser viewport). Same queue as the
  * keyboard and the bezel, so the UI cannot tell the source apart. */
@@ -147,6 +190,7 @@ void hal_input_inject_touch(uint16_t x, uint16_t y, bool down)
     push(&ev);
 }
 
+#ifndef DUMBPHONE_PANEL_ONLY
 /* Presses a bezel key: same named event the keyboard produces. */
 static void press_bezel_key(int idx)
 {
@@ -171,6 +215,7 @@ static void release_bezel_key(void)
     hal_display_set_key_pressed(held_key, false);
     held_key = -1;
 }
+#endif
 
 /* ---- SDL event translation --------------------------------------- */
 
@@ -253,6 +298,12 @@ void hal_input_sdl_event(const SDL_Event *e)
         if (e->button.button != SDL_BUTTON_LEFT) {
             return;
         }
+#ifdef DUMBPHONE_PANEL_ONLY
+        if (in_panel(e->button.x, e->button.y)) {
+            touch_active = true;
+            push_touch(HAL_INPUT_TOUCH_DOWN, e->button.x, e->button.y);
+        }
+#else
         int key = bezel_at(e->button.x, e->button.y);
         if (key >= 0) {
             press_bezel_key(key);
@@ -260,6 +311,7 @@ void hal_input_sdl_event(const SDL_Event *e)
             touch_active = true;
             push_touch(HAL_INPUT_TOUCH_DOWN, e->button.x, e->button.y);
         }
+#endif
         break;
     }
 
@@ -267,8 +319,10 @@ void hal_input_sdl_event(const SDL_Event *e)
         if (e->button.button != SDL_BUTTON_LEFT) {
             return;
         }
+#ifndef DUMBPHONE_PANEL_ONLY
         /* A held key always releases, even if the pointer drifted off it. */
         release_bezel_key();
+#endif
         if (touch_active) {
             touch_active = false;
             push_touch(HAL_INPUT_TOUCH_UP, e->button.x, e->button.y);
@@ -276,9 +330,11 @@ void hal_input_sdl_event(const SDL_Event *e)
         break;
 
     case SDL_MOUSEMOTION:
+#ifndef DUMBPHONE_PANEL_ONLY
         if (held_key >= 0 && !(e->motion.state & SDL_BUTTON_LMASK)) {
             release_bezel_key();              /* button lost, no release event */
         }
+#endif
         if (touch_active && (e->motion.state & SDL_BUTTON_LMASK)) {
             push_touch(HAL_INPUT_TOUCH_MOVE, e->motion.x, e->motion.y);
         }

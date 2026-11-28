@@ -31,10 +31,12 @@ static SDL_Surface *bezel_bg;         /* cached bezel + unpressed keys */
 static float requested_scale;         /* <=0: auto-fit */
 static bool quit_requested = false;
 
+#ifndef DUMBPHONE_PANEL_ONLY
 /* Which physical keys are currently held (drawn pressed). Must cover the
  * whole bezel table, or the draw loop reads past the end. */
 #define MAX_BEZEL_KEYS 64
 static bool key_held[MAX_BEZEL_KEYS];
+#endif
 
 /* Compose+present runs from two threads: LVGL flushes on the UI thread, key
  * press/release redraws arrive on the main (event) thread. One lock keeps the
@@ -60,10 +62,22 @@ int hal_display_init(void)
         return -1;
     }
 
+#ifdef DUMBPHONE_PANEL_ONLY
+    /* Panel-only demo build (issue #19): no bezel — the window IS the panel
+     * at an integer presentation scale, so the canvas is a crisp whole-pixel
+     * multiple of the device pixels. The page draws the case in HTML. */
+    int pres_scale = (requested_scale > 0.0f) ? (int)(requested_scale + 0.5f) : 1;
+    if (pres_scale < 1) {
+        pres_scale = 1;
+    }
+    int win_w = s_fb_w * pres_scale;
+    int win_h = s_fb_h * pres_scale;
+#else
     bezel_init(s_fb_w, s_fb_h, requested_scale);
 
     int win_w = bezel_window_w();
     int win_h = bezel_window_h();
+#endif
 
     char title[96];
     snprintf(title, sizeof title, "dumbphone — %dx%d panel + bezel",
@@ -78,18 +92,27 @@ int hal_display_init(void)
 
     compose = SDL_CreateRGBSurfaceWithFormat(0, win_w, win_h, 32,
                                              SDL_PIXELFORMAT_ARGB8888);
+#ifndef DUMBPHONE_PANEL_ONLY
     bezel_bg = SDL_CreateRGBSurfaceWithFormat(0, win_w, win_h, 32,
                                               SDL_PIXELFORMAT_ARGB8888);
     if (!compose || !bezel_bg) {
         SDL_Log("surface allocation failed: %s", SDL_GetError());
         return -1;
     }
+#else
+    if (!compose) {
+        SDL_Log("surface allocation failed: %s", SDL_GetError());
+        return -1;
+    }
+#endif
     gfx_lock = SDL_CreateMutex();
     if (!gfx_lock) {
         SDL_Log("mutex allocation failed: %s", SDL_GetError());
         return -1;
     }
+#ifndef DUMBPHONE_PANEL_ONLY
     bezel_draw_background(bezel_bg);
+#endif
 
     fb_surface = SDL_CreateRGBSurfaceFrom(frame, s_fb_w, s_fb_h, 16,
                                           s_fb_w * 2, 0xF800, 0x07E0, 0x001F, 0);
@@ -98,8 +121,13 @@ int hal_display_init(void)
         return -1;
     }
 
+#ifdef DUMBPHONE_PANEL_ONLY
+    SDL_Log("panel-only demo: panel %dx%d at scale %d -> canvas %dx%d",
+            s_fb_w, s_fb_h, pres_scale, win_w, win_h);
+#else
     SDL_Log("desktop simulator: panel %dx%d, bezel x%.2f -> window %dx%d",
             s_fb_w, s_fb_h, (double)bezel_scale(), win_w, win_h);
+#endif
 
     /* Prime the composition. hal_display_blit_area() only re-composes the
      * dirty recess region (that is the whole point of the region blit), so
@@ -120,6 +148,21 @@ void hal_display_info(hal_display_info_t *out)
  * re-compose; NULL re-composes the whole window, bezel included. */
 static int compose_and_present(const SDL_Rect *panel_area)
 {
+#ifdef DUMBPHONE_PANEL_ONLY
+    /* Panel-only: the whole window is the panel — scale and blit it.
+     * The panel is small (176x220 in the demo), a full re-blit per frame
+     * costs nothing and keeps this path free of bezel math. */
+    SDL_Rect dst = { 0, 0, compose->w, compose->h };
+    if (SDL_BlitScaled(fb_surface, NULL, compose, &dst) != 0) {
+        return -1;
+    }
+    SDL_Surface *ws = SDL_GetWindowSurface(window);
+    if (ws) {
+        SDL_BlitSurface(compose, NULL, ws, NULL);
+        SDL_UpdateWindowSurface(window);
+    }
+    return 0;
+#else
     if (!panel_area) {
         /* 1. bezel + unused keys (cached) */
         SDL_BlitSurface(bezel_bg, NULL, compose, NULL);
@@ -172,6 +215,7 @@ static int compose_and_present(const SDL_Rect *panel_area)
         }
     }
     return 0;
+#endif
 }
 
 int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
@@ -222,6 +266,12 @@ void hal_display_set_scale(float scale)
     requested_scale = scale;
 }
 
+#ifdef DUMBPHONE_PANEL_ONLY
+void hal_display_set_key_pressed(int index, bool pressed)
+{
+    (void)index; (void)pressed;   /* no bezel to draw a held key on */
+}
+#else
 void hal_display_set_key_pressed(int index, bool pressed)
 {
     if (index < 0 || index >= (int)(sizeof key_held / sizeof key_held[0])) {
@@ -234,6 +284,7 @@ void hal_display_set_key_pressed(int index, bool pressed)
     compose_and_present(NULL);
     SDL_UnlockMutex(gfx_lock);
 }
+#endif
 
 void hal_display_pump(void)
 {

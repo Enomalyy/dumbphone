@@ -93,6 +93,15 @@ void ui_shell_show_stub(page_id_t id);
  * — one value, two readers (the simulator has no battery HAL). */
 int ui_shell_battery_pct(void);
 
+/* Bench seams (issue #19): the web harness's status devices. The device
+ * will implement the same seam later (brightness is a PWM register there,
+ * a multiplier here). */
+void ui_shell_set_battery_pct(int pct);  /* 0..100, live in bar + HOME widget */
+int  ui_shell_signal_bars(void);
+void ui_shell_set_signal(int bars);      /* 0..5, shown as the band text     */
+int  ui_shell_clock_speed(void);
+void ui_shell_set_clock_speed(int x);    /* 0 = frozen, 1 = real, N = N×     */
+
 #ifdef __cplusplus
 }
 #endif

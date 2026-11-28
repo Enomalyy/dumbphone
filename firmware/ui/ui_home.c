@@ -33,6 +33,7 @@
 
 static lv_obj_t *g_root;
 static lv_obj_t *g_date_val;    /* widget value labels (updated at runtime) */
+static lv_obj_t *g_batt_val;
 static lv_obj_t *g_unread_val;
 
 /* Every painted piece of HOME, so the appearance pass can restyle it. */
@@ -131,9 +132,9 @@ lv_obj_t *ui_home_build(lv_obj_t *parent)
                                "UNREAD", buf);
 
     snprintf(buf, sizeof buf, "%d%%", ui_shell_battery_pct());
-    widget_card(g_root,
-                UI_HOME_WIDGET_INSET + 2 * (UI_HOME_CARD_W + UI_HOME_WIDGET_GAP),
-                "BATTERY", buf);
+    g_batt_val = widget_card(g_root,
+                             UI_HOME_WIDGET_INSET + 2 * (UI_HOME_CARD_W + UI_HOME_WIDGET_GAP),
+                             "BATTERY", buf);
 
     /* Key affordance line: what the two non-obvious keys do from here. */
     lv_obj_t *hint = lv_label_create(g_root);
@@ -201,4 +202,14 @@ void ui_home_set_date(const char *date)
     if (g_date_val) {
         lv_label_set_text(g_date_val, date);
     }
+}
+
+void ui_home_set_battery(int pct)
+{
+    if (!g_batt_val) {
+        return;
+    }
+    char buf[8];
+    snprintf(buf, sizeof buf, "%d%%", pct);
+    lv_label_set_text(g_batt_val, buf);
 }
