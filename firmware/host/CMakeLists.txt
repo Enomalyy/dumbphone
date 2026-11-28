@@ -75,9 +75,10 @@ add_subdirectory(${FW_DIR}/ui ${CMAKE_BINARY_DIR}/dp_ui)
 add_subdirectory(${FW_DIR}/model ${CMAKE_BINARY_DIR}/dp_model)
 add_subdirectory(${FW_DIR}/hal ${CMAKE_BINARY_DIR}/dp_hal)
 
-# The simulator's side of the port seam (ui/ui_port.h). The device side lives in
+# The simulator's side of the port seam (ui/ui_port.h): its own implementation
+# plus the shared seam sources from ../sources.cmake. The device side lives in
 # hal/esp32s3/ and is compiled only by the IDF build.
-add_library(dp_port STATIC src/ui_port_host.c)
+add_library(dp_port STATIC src/ui_port_host.c ${DP_SEAM_SRCS})
 target_include_directories(dp_port PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${FW_DIR})
 target_link_libraries(dp_port PUBLIC lvgl dp_hal pthread)
 # Font assets are resolved at runtime; bake the source-tree path in. A device

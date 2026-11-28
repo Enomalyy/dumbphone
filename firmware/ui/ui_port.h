@@ -27,12 +27,17 @@
 #include "lvgl.h"
 
 /* Wire LVGL to the target: lv_init, the tick source, the display, the draw
- * buffer (PSRAM on the device) and the region flush into hal_display_blit_area().
- * The target is expected to have brought the HAL backends up first. */
+ * buffer (PSRAM on the device) and the flush callback. The target is expected
+ * to have brought the HAL backends up first. */
 int ui_port_init(void);
 
 /* The display the port created — the UI never creates one. */
 lv_display_t *ui_port_display(void);
+
+/* The flush itself: LVGL's dirty rectangle straight to hal_display_blit_area().
+ * Shared by both targets (ui_port_flush.c) — it only speaks the HAL contract, so
+ * a target's port hands this function to lv_display_set_flush_cb(). */
+void ui_port_flush(lv_display_t *disp, const lv_area_t *area, uint8_t *px);
 
 /* One face at one size. Host: tiny_ttf reading host/assets/fonts. Device: the
  * same face read straight out of the copy embedded in the image. NULL when the
@@ -48,3 +53,10 @@ bool ui_port_self_is_ui_thread(void);
 /* The cross-thread request slot: producers write, the UI thread consumes. */
 void ui_port_lock(void);
 void ui_port_unlock(void);
+
+#ifdef UI_FLUSH_STATS
+/* Counters kept by ui_port_flush.c; the host prints them at exit. */
+extern uint64_t ui_port_flush_bytes;
+extern uint32_t ui_port_flush_count;
+extern uint16_t ui_port_flush_max_w, ui_port_flush_max_h;
+#endif

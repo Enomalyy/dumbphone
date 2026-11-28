@@ -10,8 +10,16 @@
 
 get_filename_component(DP_ROOT ${CMAKE_CURRENT_LIST_DIR} ABSOLUTE)
 
+# Seam sources: the part of the port that is pure contract, so it is identical
+# in both targets and is named here once. Each target's port implementation
+# (host/src/ui_port_host.c for the simulator, hal/esp32s3/ui_port_esp32.c for
+# the chip) compiles these files as part of itself. They must therefore stay
+# out of the boundary glob below — the same file cannot be in two libraries.
+set(DP_SEAM_SRCS ${DP_ROOT}/ui/ui_port_flush.c)
+
 function(dp_boundary_sources boundary out_var)
     file(GLOB found CONFIGURE_DEPENDS ${DP_ROOT}/${boundary}/*.c)
+    list(REMOVE_ITEM found ${DP_SEAM_SRCS})
     set(${out_var} "${found}" PARENT_SCOPE)
 endfunction()
 
