@@ -246,3 +246,29 @@ text cannot spill over its border. Frames that moved: every non-320 geometry sce
 3 px (`UI_BUBBLE_GAP_SAME`), a change of side 8 px (`UI_BUBBLE_GAP_GROUP`) — and a meaningful
 time gap still draws its divider. The six `conv-*` frames were re-shot for it; this is the
 first frame move since R1 that the spec already described but the code did not do.
+
+## 22. The S3 embeds all eight faces as rodata (28/11, issue #17)
+
+The device has no assets filesystem — the app is a single factory image on 16 MB flash,
+and nothing on the board mounts a volume — so the seam's font source reads from flash:
+every TTF in `host/assets/fonts/` is embedded via IDF's `EMBED_FILES`, and a
+CMake-generated table (`dp_font_table.c`, built by `components/dp_hal/CMakeLists.txt`) maps
+face name → `_binary_*` symbol. The directory stays the single source of truth: add or drop
+a file there and the next build carries exactly that set.
+
+- **The sizes are literals, not pointer differences.** Pointer arithmetic between two
+distinct extern objects is not a constant expression, and `g_fonts[]` is static — so the
+generator writes each face's byte size (from `file(SIZE)`) into the entry. The `_end`
+symbols are not declared at all.
+- **The cost is 1,605,400 B (~1.53 MB) of flash for all eight faces**, on top of the baked
+  Pixelify 16 px bitmap (~40 KiB rodata, a UI source file). The app image is 2.35 MB in a
+  4 MB factory partition (`partitions.csv`) — 44% headroom. Nothing was pruned this round;
+  the per-face table in `host/assets/fonts/README.md` is unchanged and remains the reference
+  when pruning does happen. NotoEmoji-Subset (753 KB) is by far the largest single asset and
+  the first cut if the partition gets tight — the README lists the exact subset ranges to
+drop.
+- **The CMake that generates the table is list-hostile.** Three separate traps, all hit in
+  this work: adjacent quoted arguments in one `set()` become `;`-joined list elements;
+a string element *ending* in `;` loses it to the separator; and `string(JOIN)` splits its
+  input on semicolons. The table is therefore built with `string(APPEND)` only, one quoted
+  argument per call.

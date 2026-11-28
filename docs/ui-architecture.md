@@ -633,6 +633,18 @@ Also: LVGL pinned once for both builds (submodule or IDF component), the draw bu
 and the `ui_port.h` seam from 16.2 implemented for the chip. This is the work that turns the
 simulator into a device.
 
+**R5a built (28/11, issue #17).** Each boundary directory is registered once: one
+`CMakeLists.txt` per directory drives both builds through `sources.cmake`'s `dp_boundary()`,
+so the host static library and the IDF component share one source list. LVGL is a single
+checkout at `vendor/lvgl` (v9.4.0, pinned by tag); the device consumes it through a thin
+wrapper component (`components/lvgl`) that globs `src/` and owns the device `lv_conf.h` —
+no fork, no second checkout. The seam's font source is rodata: all eight TTFs in
+`host/assets/fonts/` are embedded via `EMBED_FILES`, a CMake-generated table maps face name
+→ `_binary_*` symbol (there is no filesystem on the device, so embedding is the only way —
+decisions §22). The draw buffer is the PSRAM shadow of §11 (`hal_display_esp32.c`,
+`psram_dma_direct`). The app is 2.35 MB in a 4 MB factory partition on the N16R8's
+16 MB flash (`partitions.csv`).
+
 ### 16.6 Rules that come with the fold
 
 - **A change that moves pixels names the frames it moves.** Golden frames stay AE=0 unless the
