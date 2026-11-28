@@ -17,7 +17,9 @@
 
 #include "hal/hal_storage.h"
 #include "model/chat_model.h"
+#include "model/messages.h"
 #include "model/settings.h"
+#include "model/sync.h"
 #include "ui/ui_theme.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_input.h"
@@ -381,12 +383,180 @@ static void test_model_settings(void)
     model_settings_reset();
 }
 
+/* ------------------------------------------------------------------ */
+/* sync — transport events applied to the live store. A fake transport  */
+/* is just a sequence of tr_event_t fed to sync_apply, which is exactly */
+/* what the UI thread does one level up (tr_poll -> sync_apply).        */
+/* ------------------------------------------------------------------ */
+
+static void test_sync_reset(void)
+{
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+static tr_event_t ev_chat(const char *id, const char *name)
+{
+    tr_event_t e;
+    memset(&e, 0, sizeof e);
+    e.kind = TR_EV_CHAT;
+    snprintf(e.chat_id, sizeof e.chat_id, "%s", id);
+    snprintf(e.name, sizeof e.name, "%s", name);
+    return e;
+}
+
+static tr_event_t ev_msg(const char *id, const char *chat, const char *body,
+                         uint16_t ts, bool mine, bool fresh)
+{
+    tr_event_t e;
+    memset(&e, 0, sizeof e);
+    e.kind = TR_EV_MESSAGE;
+    snprintf(e.msg_id, sizeof e.msg_id, "%s", id);
+    snprintf(e.chat_id, sizeof e.chat_id, "%s", chat);
+    snprintf(e.body, sizeof e.body, "%s", body);
+    e.ts = ts;
+    e.mine = mine;
+    e.fresh = fresh;
+    return e;
+}
+
+static void test_sync(void)
+{
+    /* CHAT: upsert creates the row with its full state. */
+    test_sync_reset();
+    tr_event_t e = ev_chat("c1", "Sam");
+    snprintf(e.last, sizeof e.last, "hi");
+    snprintf(e.time, sizeof e.time, "08:00");
+    e.unread = 2; e.mine = false; e.favorite = true;
+    CHECK(!sync_take_dirty(), "sync: clean before any event");
+    sync_apply(&e);
+    CHECK(sync_take_dirty(), "sync: CHAT marks dirty");
+
+    ui_chat_list_t list;
+    CHECK(model_chats_snapshot(&list) == 0 && list.count == 1,
+          "sync: one chat after CHAT");
+    CHECK(strcmp(list.chats[0].name, "Sam") == 0, "sync: name applied");
+    CHECK(list.chats[0].unread == 2, "sync: unread from the event");
+    CHECK(list.chats[0].favorite, "sync: curation flag applied");
+    CHECK(model_chat_index_by_id("c1") == 0, "sync: id lookup");
+
+    /* CHAT again for the same id: update in place, no new slot. */
+    e = ev_chat("c1", "Sam W.");
+    e.unread = 0;
+    sync_apply(&e);
+    CHECK(model_chats_snapshot(&list) == 0 && list.count == 1,
+          "sync: re-CHAT does not duplicate");
+    CHECK(strcmp(list.chats[0].name, "Sam W.") == 0, "sync: name updated");
+    CHECK(list.chats[0].unread == 0, "sync: unread overwritten");
+
+    /* MESSAGE: lands in the chat's slot and drives the row. */
+    e = ev_msg("m1", "c1", "hello there", 9 * 60 + 30, false, true);
+    sync_apply(&e);
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "sync: message appended");
+    CHECK(strcmp(msgs.msgs[0].body, "hello there") == 0, "sync: body kept");
+    model_chats_snapshot(&list);
+    CHECK(strcmp(list.chats[0].last, "hello there") == 0,
+          "sync: row snippet from the message");
+    CHECK(strcmp(list.chats[0].time, "09:30") == 0, "sync: row time from ts");
+    CHECK(list.chats[0].unread == 1, "sync: fresh incoming bumps unread");
+
+    /* Redelivery: the dedup table drops the same id. */
+    sync_apply(&e);
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "sync: redelivered id dropped");
+
+    /* History (fresh=false) never bumps unread. */
+    e = ev_msg("m2", "c1", "older news", 8 * 60 + 0, false, false);
+    sync_apply(&e);
+    model_chats_snapshot(&list);
+    CHECK(list.chats[0].unread == 1, "sync: replayed history no bump");
+
+    /* A message for a chat that was never announced creates it. */
+    e = ev_msg("m3", "c2", "surprise", 10 * 60, false, true);
+    sync_apply(&e);
+    CHECK(model_chats_snapshot(&list) == 0 && list.count == 2,
+          "sync: unknown chat created by its message");
+
+    /* ACK: forward only. (m1 sorts after m2 by ts — look it up by id.) */
+    const ui_message_t *m1 = NULL;
+    for (int i = 0; i < msgs.count; i++) {
+        if (strcmp(msgs.msgs[i].id, "m1") == 0) {
+            m1 = &msgs.msgs[i];
+        }
+    }
+    CHECK(m1 != NULL, "sync: m1 found in the slot");
+
+    tr_event_t a;
+    memset(&a, 0, sizeof a);
+    a.kind = TR_EV_ACK;
+    snprintf(a.chat_id, sizeof a.chat_id, "c1");
+    snprintf(a.msg_id, sizeof a.msg_id, "m1");
+    a.ack = UI_MSG_ACK_SERVER;
+    sync_apply(&a);
+    ui_chat_messages_load(0, &msgs);
+    for (int i = 0; i < msgs.count; i++) {
+        if (strcmp(msgs.msgs[i].id, "m1") == 0) {
+            m1 = &msgs.msgs[i];
+        }
+    }
+    CHECK(m1 && m1->ack == UI_MSG_ACK_SERVER, "sync: ack advances to SERVER");
+    a.ack = UI_MSG_ACK_READ;
+    sync_apply(&a);
+    ui_chat_messages_load(0, &msgs);
+    for (int i = 0; i < msgs.count; i++) {
+        if (strcmp(msgs.msgs[i].id, "m1") == 0) {
+            m1 = &msgs.msgs[i];
+        }
+    }
+    CHECK(m1 && m1->ack == UI_MSG_ACK_READ, "sync: ack advances to READ");
+    a.ack = UI_MSG_ACK_SERVER;   /* regression attempt */
+    sync_apply(&a);
+    ui_chat_messages_load(0, &msgs);
+    for (int i = 0; i < msgs.count; i++) {
+        if (strcmp(msgs.msgs[i].id, "m1") == 0) {
+            m1 = &msgs.msgs[i];
+        }
+    }
+    CHECK(m1 && m1->ack == UI_MSG_ACK_READ, "sync: ack never regresses");
+
+    /* STATUS / ERROR: no store state, no dirty flag. */
+    sync_take_dirty();
+    tr_event_t s;
+    memset(&s, 0, sizeof s);
+    s.kind = TR_EV_ERROR;
+    snprintf(s.status, sizeof s.status, "backend down");
+    sync_apply(&s);
+    CHECK(!sync_take_dirty(), "sync: ERROR leaves state untouched");
+    model_chats_snapshot(&list);
+    CHECK(list.count == 2, "sync: ERROR does not touch the store");
+
+    /* Store ownership: a JSON fallback that ran first is cleared when the
+     * transport's first CHAT arrives. */
+    test_sync_reset();
+    ui_message_t seeded;
+    memset(&seeded, 0, sizeof seeded);
+    snprintf(seeded.body, sizeof seeded.body, "stale json");
+    model_messages_set(3, &seeded, 1);
+    CHECK(ui_chat_messages_load(3, &msgs) == 0 && msgs.count == 1,
+          "sync: fallback data present before transport");
+    tr_event_t late = ev_chat("c9", "Late");
+    sync_apply(&late);
+    CHECK(ui_chat_messages_load(3, &msgs) != 0,
+          "sync: first CHAT clears the fallback store");
+
+    test_sync_reset();
+}
+
 int main(void)
 {
     test_ui_text();
     test_ui_geometry();
     test_key_repeat();
     test_model_chats();
+    test_sync();
     test_ui_font_prefs();
     test_model_settings();
 
