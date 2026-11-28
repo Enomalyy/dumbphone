@@ -133,7 +133,8 @@ int hal_display_init(void)
         .sclk_io_num     = DP_PIN_CLK,
         .max_transfer_sz = (int)shadow_len,
     };
-    if (spi_bus_initialize(DP_SPI_HOST, &bus, SPI_DMA_MEM_DEFAULT) != ESP_OK) {
+    /* IDF 5.5's third argument is the DMA channel selector, not a memory type. */
+    if (spi_bus_initialize(DP_SPI_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) {
         ESP_LOGE(TAG, "spi bus %d failed", (int)DP_SPI_HOST);
         return -1;
     }

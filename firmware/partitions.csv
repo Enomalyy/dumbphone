@@ -1,0 +1,7 @@
+# N16R8: 16 MB quad flash. The app (LVGL + embedded fonts) is ~2.4 MB at
+# -Og, so the default 1 MB factory partition cannot hold it. 4 MB leaves
+# headroom and keeps ~11 MB free for OTA slots when Phase 2 gets them.
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  24K,
+phy_init, data, phy,     0xf000,  4K,
+factory,  app,  factory, 0x10000, 4M,

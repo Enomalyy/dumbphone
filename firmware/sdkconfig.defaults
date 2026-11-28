@@ -2,10 +2,14 @@
 CONFIG_IDF_TARGET="esp32s3"
 
 # Dev board: Waveshare ESP32-S3-Touch-LCD-3.5, module N16R8 =
-# 16 MB quad flash + 8 MB octal PSRAM. Boot/OTA partition layout is still the
-# IDF default (Phase 1 scaffold only).
+# 16 MB quad flash + 8 MB octal PSRAM.
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+# The app outgrew the default 1 MB factory partition; partitions.csv gives it
+# 4 MB (layout rationale in that file).
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
 # PSRAM: the draw buffers and other large allocations are planned to live here
 # (ui-architecture.md section 11), so it must be enabled from the start.

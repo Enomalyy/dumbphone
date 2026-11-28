@@ -126,14 +126,14 @@ int hal_storage_remove(hal_storage_part_t part, const char *path)
     return err == ESP_OK ? 0 : -1;
 }
 
-int hal_storage_info(hal_storage_part_t part, long long *total, long long *free)
+int hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_bytes)
 {
     const esp_partition_t *part_nvs =
-        esp_partition_findfirst(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
     if (!part_nvs) return -1;
 
-    if (total) *total = (long long)part_nvs->size;
-    if (free) *free = 0;            /* NVS has no free-bytes figure (see the header note) */
+    if (total_bytes) *total_bytes = part_nvs->size;
+    if (free_bytes) *free_bytes = 0;   /* NVS has no free-bytes figure (see the header note) */
     (void)part;
     return 0;
 }

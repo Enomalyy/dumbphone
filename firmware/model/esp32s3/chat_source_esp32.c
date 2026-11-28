@@ -12,8 +12,6 @@
 
 #include "model/chat_model.h"
 
-static const char *g_path;
-
 int ui_chat_source_load(ui_chat_list_t *out)
 {
     (void)out;
@@ -22,5 +20,5 @@ int ui_chat_source_load(ui_chat_list_t *out)
 
 void ui_chat_source_set_path(const char *path)
 {
-    g_path = path;                  /* kept for parity with the host source */
+    (void)path;                     /* the device source has no file to point at yet */
 }
