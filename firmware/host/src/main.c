@@ -45,6 +45,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "bezel.h"
 #ifndef __EMSCRIPTEN__
@@ -259,6 +260,10 @@ static void inject_tap(int x, int y)
 
 int main(int argc, char **argv)
 {
+    /* Line-buffer stdout so diagnostic lines appear in real time even when
+     * piped (block buffering would hold them until exit). */
+    setvbuf(stdout, NULL, _IOLBF, 0);
+
     const char *shot_path = NULL;
     const char *shot_win_path = NULL;
     const char *screen = NULL;
@@ -276,6 +281,8 @@ int main(int argc, char **argv)
     const char *font_prefs = NULL;    /* "role:face[:px][,role:face[:px]]" */
     const char *data_path = NULL;     /* explicit chat source file   */
     const char *transport_name = "fixture";  /* "fixture" | "waha"  */
+    const char *send_test_chat = NULL;  /* --send-test <chat_id> <text> */
+    const char *send_test_text = NULL;
     const char *geom = NULL;          /* "WxH" panel geometry          */
     /* Loopback by default: the viewport is a dev tool and should not be
      * reachable from other machines unless asked. To drive it from a phone
@@ -356,6 +363,9 @@ int main(int argc, char **argv)
             data_path = argv[++i];
         } else if (!strcmp(argv[i], "--transport") && i + 1 < argc) {
             transport_name = argv[++i];
+        } else if (!strcmp(argv[i], "--send-test") && i + 2 < argc) {
+            send_test_chat = argv[++i];
+            send_test_text = argv[++i];   /* one word (no spaces) */
         } else if ((!strcmp(argv[i], "--geom") || !strcmp(argv[i], "--geometry"))
                    && i + 1 < argc) {
             geom = argv[++i];
@@ -381,6 +391,7 @@ int main(int argc, char **argv)
                     "[--hold <ms>] [--settle N] "
                     "[--menu-style carousel|grid] "
                     "[--data <chats.json>] [--transport fixture|waha] "
+                    "[--send-test <chat_id> <text>] "
                     "[--geom WxH] [--scale N] [--frames N] "
                     "[--no-server] [--server-bind IP] [--server-port N] "
                     "[--server-fps N]\n", argv[0]);
@@ -536,23 +547,56 @@ int main(int argc, char **argv)
 
 #ifdef __EMSCRIPTEN__
         /* The web build may only use the fixture (no sockets there). */
-        tr_set_ops(&tr_fixture_ops);
+        int use_waha = 0;
 #else
-        if (!strcmp(transport_name, "fixture")) {
-            fprintf(stderr,
-                    "[main] --transport '%s' not built yet (fixture|waha); "
-                    "using fixture\n", transport_name);
-            tr_set_ops(&tr_fixture_ops);
-        } else {
-            tr_set_ops(&tr_fixture_ops);
-        }
+        int use_waha = strcmp(transport_name, "waha") == 0;
 #endif
+        tr_set_ops(use_waha ? &tr_waha_ops : &tr_fixture_ops);
         tr_start(&tcfg);
         printf("[main] transport: %s\n", tr_status());
 
         /* The status bar shows a real backend's short name; the fixture
          * draws nothing, so the golden frames are untouched. */
-        ui_shell_set_transport("");
+        ui_shell_set_transport(use_waha ? "WA" : "");
+
+        /* --send-test <chat_id> <text>: prove the send path end-to-end —
+         * tr_send() into the transport, then watch the event stream for
+         * the message coming back under its real id (the WAHA response's
+         * key.id). Prints what it saw and continues into the UI. */
+        if (send_test_chat) {
+            char pending[TR_MSG_ID_LEN];
+            int rc = tr_send(send_test_chat, send_test_text,
+                             pending, sizeof pending);
+            printf("[main] send-test: tr_send -> %d (pending id %s)\n",
+                   rc, rc == 0 ? pending : "-");
+            if (rc == 0) {
+                struct timespec t0;
+                clock_gettime(CLOCK_MONOTONIC, &t0);
+                int seen = 0;
+                for (;;) {
+                    struct timespec tn;
+                    clock_gettime(CLOCK_MONOTONIC, &tn);
+                    if ((tn.tv_sec - t0.tv_sec) * 1000L +
+                        (tn.tv_nsec - t0.tv_nsec) / 1000000L > 10000) {
+                        break;
+                    }
+                    tr_event_t ev;
+                    if (tr_poll(&ev, 1) > 0 && ev.kind == TR_EV_MESSAGE &&
+                        ev.mine &&
+                        strncmp(ev.body, send_test_text, UI_MSG_BODY_LEN) == 0) {
+                        printf("[main] send-test: round trip OK — message "
+                               "back under id %s\n", ev.msg_id);
+                        seen = 1;
+                        break;
+                    }
+                    usleep(50 * 1000);
+                }
+                if (!seen) {
+                    printf("[main] send-test: no round-trip event within "
+                           "10 s\n");
+                }
+            }
+        }
     }
 
 #ifdef __EMSCRIPTEN__
