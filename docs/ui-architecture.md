@@ -231,15 +231,49 @@ Everything below runs in the Tier-1 simulator today; it is not yet compiled for 
   fall to LVGL's tofu box. Arabic has bidi support but no bundled face.
 - `ui/` + LVGL are not in the S3 build yet (see §11).
 
-## 9. Roadmap — WAHA as the messaging backbone (AFTER the UI)
+## 9. The messaging transport seam (BUILT, #20)
 
-- The phone will **function through WAHA directly**: incoming and outgoing messages via
-  the WAHA API over Wi-Fi — exactly how the real device will run, as fast/efficient as possible.
-- **Chat info is stored locally** (on-device store); WAHA is pushed to / pulled from it
-  (sync model), so the UI reads local state and stays responsive offline.
-- Sequencing: finish the UI first (pages, keymaps, theme layer) — then wire the transport.
-  The desktop simulator's mock chat data (`firmware/host/data/chats.json`) is the stand-in
-  for this local store until the WAHA backend lands.
+The phone **functions through WAHA directly**: incoming and outgoing messages via the
+WAHA API over Wi-Fi — exactly how the real device will run. Chat info is stored locally
+(in the model layer's live store); WAHA is pulled from / pushed to it, so the UI reads
+local state and stays responsive offline.
+
+**The seam.** `model/transport.h` defines a network-shaped interface the whole app
+calls — `tr_start`, `tr_poll`, `tr_send`, `tr_mark_read`, `tr_status` — implemented by a
+pluggable `tr_ops_t` vtable selected at startup (`tr_set_ops`). The UI thread never
+touches sockets: it drains `tr_poll()` each iteration and hands events to `sync.c`
+(`model/sync.c`), which applies them to the live store (`model_chats_live_*`,
+`model_messages_append/ack`). Events are value types (`tr_event_t`) — chat rows,
+messages, acks, status — with a `fresh` flag so replayed history never bumps unread.
+Two transports exist:
+
+- **fixture** (default) — replays `fixtures/chats.sample.json` as events; the
+deterministic source for all 90 golden scenes and the sync unit tests.
+- **waha** — `host/src/transport_waha.c`, a self-contained client (hand-rolled JSON
+  parser, HTTP GET/POST, masked-client WebSocket; no new dependencies) against a local
+  WAHA server. A background worker does the initial overview pull, then streams WS
+  events (`message`, `message.any`, `message.ack`, `message.ack.group`) into a 256-slot
+  ring; sends and mark-reads go through a 16-slot command ring to that worker. Dead
+  server = ERROR status and a reconnect loop, never a hang.
+
+**CLI:** `--transport fixture|waha` selects the implementation (fixture is the default,
+so goldens are deterministic); `--send-test <chat_id> <text>` proves the send path
+end-to-end (`tr_send` -> HTTP 201 -> WS `message.any` round trip). The WAHA API key is
+read from the `WAHA_API_KEY` environment variable at runtime and never committed.
+
+**WAHA wire facts** (gows engine, verified live): WS auth is the key in the query string
+(`/ws?x-api-key=…`) — header auth gets an "Unauthorized" close. Event payloads are flat:
+`{id:"{fromMe}_{chatJid}_{keyId}[_{participant}]", timestamp(seconds), from, fromMe,
+body, ack, ackName}`; `message` carries others' messages, `message.any` all of them;
+group acks carry the 4-segment id. Send is `POST /api/sendText {session, chatId, text}`
+(the response `key.id` is the short hex id); read is
+`POST /api/default/chats/:chatId/messages/read`. Jids are normalised (`.device` suffix
+stripped, `@s.whatsapp.net` mapped to `@c.us`) so message ids match chat ids; a small
+msg_id->chat_id table resolves acks for our own messages.
+
+**Not built yet (later stage):** the compose box — it would move the conversation
+goldens, so it lands in its own issue on top of this seam. The send path is proven via
+the CLI demo flag until then.
 
 ## 10. Adding a page — the exact checklist
 
@@ -414,9 +448,9 @@ Selecting a chat in Messaging currently does nothing beyond selection. It must o
 conversation: message bubbles, sender grouping, timestamps, scrollback, and the reading pane the
 concept art describes — see `concept-art/07-gemini-innerchat-concept.jpg` and the chat-list
 reference `concept-art/gen-08-chatlist-clean.png` for the visual language (dark charcoal, flat,
-green/cyan accents, no gradients). This needs a real message model (`chat_model.h` today only
-describes rows), a per-chat message source (the desktop JSON fixture grows a messages array; the
-WAHA source comes later per §9), and a new page built on the existing `menu_t`/renderer where
+green/cyan accents, no gradients). This needs a real message model — **built** (`model/messages.h`, the live store behind the
+§9 transport seam) — a per-chat message source (the fixture replays it as events; WAHA
+delivers it live, per §9), and a new page built on the existing `menu_t`/renderer where
 possible — do not fork the renderer for it. RTL/Hebrew and emoji must work in bubbles; long
 messages wrap; the page scrolls with §14.4's rules.
 

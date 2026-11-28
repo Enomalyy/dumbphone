@@ -53,4 +53,6 @@ drag-scrolling, which has to be as smooth as the panel allows because a stutter 
 - R5 — wire the S3 HAL backends (display flush is already region-based and bounded), then the UI
   compiles and runs on the chip.
 - Integrate cellular, battery, and the physical keypad.
-- Move the messaging backbone onto WAHA (spec §9) — the UI currently runs on a JSON fixture of real chats.
+- ~~Move the messaging backbone onto WAHA (spec §9)~~ **DONE (28/11, #20)** — the
+  `tr_*` seam + WAHA transport are built and proven live; the UI runs on WAHA via
+  `--transport waha` (fixture remains the deterministic default).
