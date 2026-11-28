@@ -18,12 +18,27 @@ get_filename_component(DP_ROOT ${CMAKE_CURRENT_LIST_DIR} ABSOLUTE)
 set(DP_SEAM_SRCS ${DP_ROOT}/ui/ui_port_flush.c)
 
 function(dp_boundary_sources boundary out_var)
-    file(GLOB found CONFIGURE_DEPENDS ${DP_ROOT}/${boundary}/*.c)
+    # A boundary's device backend lives in <boundary>/esp32s3/, so the same glob
+    # covers both targets without naming a file. It is added only for the IDF
+    # build: the desktop and web builds must never pick up IDF code.
+    if(ESP_PLATFORM)
+        # IDF reads component files in script mode, where CONFIGURE_DEPENDS is
+        # not allowed.
+        file(GLOB found ${DP_ROOT}/${boundary}/*.c)
+        file(GLOB device ${DP_ROOT}/${boundary}/esp32s3/*.c)
+        list(APPEND found ${device})
+    else()
+        file(GLOB found CONFIGURE_DEPENDS ${DP_ROOT}/${boundary}/*.c)
+    endif()
     list(REMOVE_ITEM found ${DP_SEAM_SRCS})
     set(${out_var} "${found}" PARENT_SCOPE)
 endfunction()
 
-function(dp_boundary boundary)
+# A macro, not a function: IDF reads each component CMakeLists in script mode,
+# where idf_component_register sets its results in the calling scope and returns.
+# Wrapped in a function, those sets would stop inside dp_boundary and the
+# component would come back registered with nothing in it.
+macro(dp_boundary boundary)
     dp_boundary_sources(${boundary} srcs)
 
     if(ESP_PLATFORM)
@@ -31,11 +46,17 @@ function(dp_boundary boundary)
             # A source-less boundary is the contract itself: an IDF component
             # carrying only its headers (see libs.txt for hal/).
             idf_component_register(INCLUDE_DIRS "${DP_ROOT}/${boundary}" ${DP_ROOT} ${ARGN})
-            return()
+        else()
+            idf_component_register(SRCS ${srcs}
+                                   INCLUDE_DIRS "${DP_ROOT}/${boundary}" ${DP_ROOT}
+                                   ${ARGN})
         endif()
-        idf_component_register(SRCS ${srcs}
-                               INCLUDE_DIRS "${DP_ROOT}/${boundary}" ${DP_ROOT}
-                               ${ARGN})
+
+        # Zero warnings in our code on both build paths. Guarded because in IDF
+        # script mode there is no target yet — only the requirements being read.
+        if(DEFINED COMPONENT_LIB)
+            target_compile_options(${COMPONENT_LIB} PRIVATE "-Wall;-Wextra")
+        endif()
         return()
     endif()
 
@@ -43,10 +64,11 @@ function(dp_boundary boundary)
         add_library(dp_${boundary} STATIC ${srcs})
         target_include_directories(dp_${boundary} PUBLIC ${DP_ROOT}/${boundary} ${DP_ROOT})
         target_link_libraries(dp_${boundary} PUBLIC ${ARGN})
+        target_compile_options(dp_${boundary} PRIVATE -Wall -Wextra)
     else()
         # Headers only: the target supplies the backends.
         add_library(dp_${boundary} INTERFACE)
         target_include_directories(dp_${boundary} INTERFACE ${DP_ROOT}/${boundary} ${DP_ROOT})
         target_link_libraries(dp_${boundary} INTERFACE ${ARGN})
     endif()
-endfunction()
+endmacro()

@@ -227,7 +227,7 @@ static int label_width(const menu_item_t *it, int row_w)
         }
     }
     if (it->badge > 0) {
-        char b[8];
+        char b[16]; /* "[%d]" of an int can be 12 bytes */
         snprintf(b, sizeof b, "[%d]", it->badge);
         int bx = BADGE_X + BADGE_W - text_px(b, ui_font_chrome_s());
         if (bx < right) {
@@ -580,7 +580,7 @@ static void rebuild_rows(list_page_t *p)
                 p->row_meta[i] = t;
             }
             if (it->badge > 0) {
-                char b[8];
+                char b[16]; /* "[%d]" of an int can be 12 bytes */
                 snprintf(b, sizeof b, "[%d]", it->badge);
                 lv_obj_t *bd = mk_label(row, b, ui_font_chrome_s(), C_ACCENT,
                                         BADGE_X, 4, BADGE_W);

@@ -1,0 +1,213 @@
+/*
+ * hal_display_esp32.c — the S3 display backend (hal/hal_display.h).
+ *
+ * Panel: the 3.5" module of Prototype #1 — ST7796U + GT911 over 4-wire SPI
+ * (datasheets/HP35001-DCT-3.5in-IPS-cap-touch-datasheet.pdf). IDF core carries
+ * no vendor driver for ST7796U, so this backend drives the controller through
+ * esp_lcd's panel-IO layer directly: window commands (CASET/RASET) plus one
+ * color transaction per region. That is exactly the contract hal_display.h
+ * defines — LVGL hands a dirty rectangle, the backend sends only that window —
+ * so the region path is the real path here, not a full-frame fallback.
+ *
+ * Two buffers, both in PSRAM:
+ *   - the draw buffer the port allocates (ui_port_esp32.c), which LVGL renders
+ *     into and may reuse as soon as the flush returns;
+ *   - this backend's own shadow panel, which is what the DMA reads.
+ * The region is copied (and byte-swapped: the controller takes RGB565 MSB-first
+ * while LVGL's buffer is native-endian) into the shadow before the transaction
+ * is queued, so LVGL is free to overwrite its buffer immediately — that is why
+ * the flush does not have to wait for the transfer. The shadow is safe against
+ * being overwritten mid-DMA because the next region's CASET is a tx_param
+ * transaction, and esp_lcd waits for the queue to drain before a command
+ * (see esp_lcd_panel_io.h).
+ *
+ * What is NOT proven here: nothing. Issue #17 puts flush throughput, PSRAM
+ * bandwidth and panel timing out of scope; this file has compiled and never
+ * run. The pin table is the Waveshare ESP32-S3-Touch-LCD-3.5 module's published
+ * LVGL support map (SCK 5, MOSI 1, MISO 2, DC 3, backlight 6, I2C 7/8). Its CS
+ * is not on a GPIO and its reset sits behind a TCA9554 expander, so there is no
+ * GPIO reset to drive here: the init below is only the unambiguous subset —
+ * Sleep Out, COLMOD = RGB565, Display On. The ST7796U vendor power table and the
+ * verified pin map land with the board bring-up.
+ */
+
+#include <string.h>
+
+#include "driver/ledc.h"
+#include "driver/spi_master.h"
+#include "esp_err.h"
+#include "esp_heap_caps.h"
+#include "esp_lcd_panel_commands.h"
+#include "esp_lcd_panel_io.h"
+#include "esp_lcd_io_spi.h"
+#include "esp_log.h"
+
+#include "hal/hal_display.h"
+
+static const char *TAG = "dp-display";
+
+/* Module map — see the header note. -1 = not driven from a GPIO. */
+#define DP_SPI_HOST    SPI2_HOST
+#define DP_PIN_CLK     5
+#define DP_PIN_MOSI    1
+#define DP_PIN_MISO    2
+#define DP_PIN_CS      14      /* not wired on the module; placeholder until the board is measured */
+#define DP_PIN_DC      3
+#define DP_PIN_BL      6
+
+#define DP_PANEL_W     320
+#define DP_PANEL_H     480
+#define DP_BYTES_PP    2       /* RGB565 */
+
+static esp_lcd_panel_io_handle_t panel_io;
+static uint8_t *shadow;                     /* backend-owned, DMA source */
+static size_t   shadow_len;
+static int      shadow_w, shadow_h;
+static bool     ready;
+
+/* Byte-swap a region into the shadow, row by row, packed. */
+static void shadow_put(int x, int y, int w, int h, const uint8_t *px)
+{
+    for (int row = 0; row < h; row++) {
+        const uint8_t *src = px + (size_t)row * (size_t)w * DP_BYTES_PP;
+        uint8_t *dst = shadow + ((size_t)(y + row) * (size_t)shadow_w + (size_t)x) * DP_BYTES_PP;
+        for (int col = 0; col < w; col++) {
+            dst[col * 2]     = src[col * 2 + 1];
+            dst[col * 2 + 1] = src[col * 2];
+        }
+    }
+}
+
+static esp_err_t send_window(int x, int y, int w, int h)
+{
+    int x2 = x + w - 1, y2 = y + h - 1;
+    const uint8_t case_param[4] = { (uint8_t)(x >> 8), (uint8_t)(x & 0xFF),
+                                    (uint8_t)(x2 >> 8), (uint8_t)(x2 & 0xFF) };
+    const uint8_t raset_param[4] = { (uint8_t)(y >> 8), (uint8_t)(y & 0xFF),
+                                     (uint8_t)(y2 >> 8), (uint8_t)(y2 & 0xFF) };
+    esp_err_t err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_CASET, case_param, sizeof case_param);
+    if (err) return err;
+    return esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_RASET, raset_param, sizeof raset_param);
+}
+
+static int backlight_init(void)
+{
+    ledc_timer_config_t timer = {
+        .speed_mode      = LEDC_LOW_SPEED_MODE,
+        .duty_resolution = LEDC_TIMER_10_BIT,
+        .timer_num       = LEDC_TIMER_0,
+        .freq_hz         = 5000,
+        .clk_cfg         = LEDC_AUTO_CLK,
+    };
+    if (ledc_timer_config(&timer) != ESP_OK) return -1;
+
+    ledc_channel_config_t ch = {
+        .gpio_num   = DP_PIN_BL,
+        .speed_mode = LEDC_LOW_SPEED_MODE,
+        .channel    = LEDC_CHANNEL_0,
+        .timer_sel  = LEDC_TIMER_0,
+        .duty       = 0,          /* backlight off until the UI asks (hal_display.h) */
+    };
+    return ledc_channel_config(&ch) == ESP_OK ? 0 : -1;
+}
+
+int hal_display_init(void)
+{
+    if (ready) return 0;
+
+    shadow_w = DP_PANEL_W;
+    shadow_h = DP_PANEL_H;
+    shadow_len = (size_t)shadow_w * shadow_h * DP_BYTES_PP;
+
+    /* The DMA reads from the shadow, so it must be in PSRAM: a full-frame
+     * panel image does not fit in internal RAM. */
+    shadow = heap_caps_malloc(shadow_len, MALLOC_CAP_SPIRAM);
+    if (!shadow) {
+        ESP_LOGE(TAG, "no PSRAM for the shadow panel (%zu bytes)", shadow_len);
+        return -1;
+    }
+
+    spi_bus_config_t bus = {
+        .mosi_io_num     = DP_PIN_MOSI,
+        .miso_io_num     = DP_PIN_MISO,
+        .sclk_io_num     = DP_PIN_CLK,
+        .max_transfer_sz = (int)shadow_len,
+    };
+    if (spi_bus_initialize(DP_SPI_HOST, &bus, SPI_DMA_MEM_DEFAULT) != ESP_OK) {
+        ESP_LOGE(TAG, "spi bus %d failed", (int)DP_SPI_HOST);
+        return -1;
+    }
+
+    esp_lcd_panel_io_spi_config_t io_config = {
+        .cs_gpio_num       = DP_PIN_CS,
+        .dc_gpio_num       = DP_PIN_DC,
+        .spi_mode          = 0,
+        .pclk_hz           = 40000000,
+        .trans_queue_depth = 4,
+        .lcd_cmd_bits      = 8,
+        .lcd_param_bits    = 8,
+        .flags.psram_dma_direct = 1,   /* the shadow lives in PSRAM */
+    };
+    if (esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)DP_SPI_HOST, &io_config, &panel_io) != ESP_OK) {
+        ESP_LOGE(TAG, "panel io failed");
+        return -1;
+    }
+
+    /* Unambiguous subset only — see the header note about the vendor table. */
+    static const uint8_t colmod_rgb565[1] = { 0x55 };
+    esp_err_t err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_SLPOUT, NULL, 0);
+    if (err) ESP_LOGW(TAG, "SLPOUT failed (%s)", esp_err_to_name(err));
+    err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_COLMOD, colmod_rgb565, 1);
+    if (err) ESP_LOGW(TAG, "COLMOD failed (%s)", esp_err_to_name(err));
+    err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_DISPON, NULL, 0);
+    if (err) ESP_LOGW(TAG, "DISPON failed (%s)", esp_err_to_name(err));
+
+    if (backlight_init() != 0) ESP_LOGW(TAG, "backlight pwm failed");
+
+    ready = true;
+    return 0;
+}
+
+void hal_display_info(hal_display_info_t *out)
+{
+    if (!out) return;
+    out->width  = (uint16_t)shadow_w;
+    out->height = (uint16_t)shadow_h;
+    out->bpp    = DP_BYTES_PP * 8;
+}
+
+int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
+                          uint16_t w, uint16_t h)
+{
+    if (!ready || !pixels) return -1;
+    if (x + w > (uint16_t)shadow_w || y + h > (uint16_t)shadow_h) return -1;
+
+    /* Copy first, then queue: the copy is what lets LVGL reuse its draw buffer
+     * without waiting for the DMA (see the header note). */
+    shadow_put((int)x, (int)y, (int)w, (int)h, (const uint8_t *)pixels);
+
+    if (send_window((int)x, (int)y, (int)w, (int)h) != ESP_OK) return -1;
+    return esp_lcd_panel_io_tx_color(panel_io, LCD_CMD_RAMWR,
+                                     shadow + (((size_t)y * (size_t)shadow_w + (size_t)x) * DP_BYTES_PP),
+                                     (size_t)w * h * DP_BYTES_PP) == ESP_OK ? 0 : -1;
+}
+
+int hal_display_blit(const void *pixels, size_t len_bytes)
+{
+    if (len_bytes != shadow_len) return -1;
+    return hal_display_blit_area(pixels, 0, 0, (uint16_t)shadow_w, (uint16_t)shadow_h);
+}
+
+int hal_display_set_backlight(uint8_t percent)
+{
+    if (!ready) return -1;
+    if (percent > 100) percent = 100;
+    uint32_t duty = ((1u << 10) - 1) * percent / 100;
+    return ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (int)duty) == ESP_OK &&
+           ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0) == ESP_OK ? 0 : -1;
+}
+
+const void *hal_display_framebuffer(void)
+{
+    return shadow;
+}

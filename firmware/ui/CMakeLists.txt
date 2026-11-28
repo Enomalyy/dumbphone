@@ -6,10 +6,12 @@
 #
 # Include dirs carry both the boundary itself ("ui_menu.h") and the firmware
 # root ("hal/hal_display.h", "ui/ui_port.h") — the two styles the UI uses.
+# The HAL is spelled dp_hal on the IDF side: IDF has its own component called
+# hal, so ours is registered under the name the desktop build already uses.
 include(${CMAKE_CURRENT_LIST_DIR}/../sources.cmake)
 
 if(ESP_PLATFORM)
-    dp_boundary(ui REQUIRES lvgl hal model)
+    dp_boundary(ui REQUIRES lvgl dp_hal model)
 else()
     dp_boundary(ui lvgl dp_hal dp_model)
 endif()

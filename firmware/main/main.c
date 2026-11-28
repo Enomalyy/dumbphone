@@ -1,39 +1,67 @@
 /*
- * dumbphone firmware — minimal ESP-IDF scaffold app.
+ * main.c — the device entry point.
  *
- * Phase 1: boots, prints a banner on UART0, and runs one FreeRTOS task that
- * ticks a counter. No HAL backends, no LVGL, no OS shell yet.
+ * The app IS the UI: bring up the three backends the seam talks to (storage,
+ * display, input), then run the one task that owns LVGL (spec §16.2). Everything
+ * else — the tick, the flush, the fonts — is behind ui_port.h, so there is
+ * nothing here but the order of operations.
+ *
+ * Order matters: hal_display_init() before ui_shell_init(), because ui_shell_init
+ * calls ui_port_init() and the port asks the display backend for its geometry
+ * before it creates the draw buffer.
  */
-
-#include <stdio.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "esp_chip_info.h"
+
+#include "esp_err.h"
 #include "esp_log.h"
-#include "esp_system.h"
+
+#include "hal/hal_display.h"
+#include "hal/hal_input.h"
+#include "hal/hal_storage.h"
+#include "model/settings.h"
+#include "ui/ui_shell.h"
 
 static const char *TAG = "dumbphone";
 
-static void heartbeat_task(void *arg)
+static void ui_task(void *arg)
 {
     (void)arg;
-    uint32_t tick = 0;
-    while (true) {
-        ESP_LOGI(TAG, "alive tick=%lu heap=%lu", (unsigned long)tick++,
-                 (unsigned long)esp_get_free_heap_size());
-        vTaskDelay(pdMS_TO_TICKS(1000));
+
+    if (ui_shell_init() != 0) {
+        ESP_LOGE(TAG, "ui_shell_init failed — the port or the draw buffer");
+        vTaskDelete(NULL);
     }
+
+    /* The UI task is the only thing that touches LVGL. A source that runs
+     * off-thread hands work to ui_post_work(); it does not touch the tree. */
+    while (!ui_shell_quit_requested()) {
+        ui_shell_run_iteration();
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+
+    ESP_LOGI(TAG, "ui task leaving");
+    vTaskDelete(NULL);
 }
 
 void app_main(void)
 {
-    esp_chip_info_t chip;
-    esp_chip_info(&chip);
+    ESP_LOGI(TAG, "dumbphone boot (esp32s3 image)");
 
-    ESP_LOGI(TAG, "dumbphone scaffold booting");
-    ESP_LOGI(TAG, "chip: %d core(s), silicon rev %d.%d",
-             chip.cores, chip.revision / 100, chip.revision % 100);
+    if (hal_storage_init() != 0) ESP_LOGW(TAG, "storage backend failed");
+    model_settings_load();
 
-    xTaskCreate(heartbeat_task, "heartbeat", 3072, NULL, 5, NULL);
+    if (hal_display_init() != 0) {
+        ESP_LOGE(TAG, "display backend failed — no UI without a panel");
+        return;
+    }
+    if (hal_input_init() != 0) ESP_LOGW(TAG, "input backend failed");
+
+    /* 8 KB: LVGL's redraw plus the shell's layout pass, on a task that is not
+     * the default one. The default task's stack is raised in sdkconfig.defaults. */
+    if (xTaskCreate(ui_task, "ui", 8192, NULL, 5, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "could not create the ui task");
+        return;
+    }
 }
