@@ -59,6 +59,38 @@ int hal_net_tcp_close(int fd) { (void)fd; return 0; }
 
 #define STORAGE_ROOT "data"
 
+/* ---- fault injection (host tests only, issue #41 B7) ----------------
+ *
+ * Three knobs the store's crash-consistency tests drive. They exist because
+ * the properties under test are about a backend that fails *during* a write
+ * and about backends whose read/replace semantics differ from a directory:
+ *
+ *  - cut_writes(n): the next n write_file/append calls behave like a brownout
+ *    in the middle of the write — the file is opened (truncated, as a real
+ *    in-place rewrite would be), half the bytes land, the call fails. That is
+ *    the exact moment B7 says can turn the journal into a 0-byte file.
+ *  - strict_read(on): read_file() returns -1 when the file is longer than the
+ *    buffer, which is what the NVS backend does (nvs_get_blob needs the exact
+ *    length). The plain host backend silently truncates instead, and that
+ *    difference is what hid the "oversize journal is deleted" path.
+ *  - capacity(bytes): what hal_storage_capacity() reports; 0 = no limit. */
+static int    s_cut_writes;
+static int    s_strict_read;
+static size_t s_capacity;
+
+void hal_storage_test_cut_writes(int n) { s_cut_writes = n; }
+void hal_storage_test_strict_read(int on) { s_strict_read = on ? 1 : 0; }
+void hal_storage_test_set_capacity(size_t bytes) { s_capacity = bytes; }
+
+static int cut_take(void)
+{
+    if (s_cut_writes <= 0) {
+        return 0;
+    }
+    s_cut_writes--;
+    return 1;
+}
+
 static const char *part_dir(hal_storage_part_t part)
 {
     return part == HAL_STORAGE_SYSTEM ? STORAGE_ROOT "/system" : STORAGE_ROOT "/user";
@@ -89,10 +121,43 @@ int hal_storage_read_file(hal_storage_part_t part, const char *path,
     if (!f) {
         return -1;
     }
+    if (s_strict_read) {
+        struct stat st;
+        if (stat(fp, &st) == 0 && (size_t)st.st_size > buf_len) {
+            fclose(f);
+            return -1;       /* the NVS backend's answer for a short buffer */
+        }
+    }
     size_t n = fread(buf, 1, buf_len, f);
     fclose(f);
     if (out_len) {
         *out_len = n;
+    }
+    return 0;
+}
+
+int hal_storage_read_head(hal_storage_part_t part, const char *path,
+                          void *buf, size_t buf_len, size_t *out_len)
+{
+    char fp[512];
+    full_path(part, path, fp, sizeof fp);
+    FILE *f = fopen(fp, "rb");
+    if (!f) {
+        return -1;
+    }
+    size_t n = fread(buf, 1, buf_len, f);
+    fclose(f);
+    if (out_len) {
+        *out_len = n;
+    }
+    return 0;
+}
+
+int hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes)
+{
+    (void)part;
+    if (max_file_bytes) {
+        *max_file_bytes = s_capacity;   /* 0: a directory fs has no cheap bound */
     }
     return 0;
 }
@@ -104,6 +169,11 @@ int hal_storage_write_file(hal_storage_part_t part, const char *path,
     full_path(part, path, fp, sizeof fp);
     FILE *f = fopen(fp, "wb");
     if (!f) {
+        return -1;
+    }
+    if (cut_take()) {
+        fwrite(buf, 1, len / 2, f);   /* the brownout: truncate, write half */
+        fclose(f);
         return -1;
     }
     size_t n = fwrite(buf, 1, len, f);
@@ -125,6 +195,11 @@ int hal_storage_append(hal_storage_part_t part, const char *path,
     full_path(part, path, fp, sizeof fp);
     FILE *f = fopen(fp, "ab");
     if (!f) {
+        return -1;
+    }
+    if (cut_take()) {
+        fwrite(buf, 1, len / 2, f);   /* torn tail: the reader drops it */
+        fclose(f);
         return -1;
     }
     size_t n = fwrite(buf, 1, len, f);

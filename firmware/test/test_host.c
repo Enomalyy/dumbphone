@@ -917,8 +917,156 @@ static void test_store_torn_tail(void)
     store_set_path(NULL);
 }
 
-/* ------------------------------------------------------------------ */
-/* model/messages — the ts scale (issue #35 item 3): unix seconds,      */
+/* Host fault-injection seams (host/src/hal_stubs.c), #41 B7: cut a write in
+ * half, make a short read an error, and report a replaceable-size limit. */
+void hal_storage_test_cut_writes(int n);
+void hal_storage_test_strict_read(int on);
+void hal_storage_test_set_capacity(size_t bytes);
+
+/* #41 B7 defect 1: repairing a torn tail must never truncate the only copy.
+ * The seam cuts the next write in half — the brownout the audit describes.
+ * Pre-fix, repair_tail() opened the journal with "wb" first, so the same cut
+ * left a partial (in flash, often 0-byte) file where the cache had been. */
+static void test_store_repair_atomic(void)
+{
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+    store_init();
+
+    tr_event_t e = ev_chat("c1", "Sam");
+    sync_apply(&e);
+    e = ev_msg("m1", "c1", "first", ui_msg_ts_from_local(0, 8, 0), false, true);
+    sync_apply(&e);
+    e = ev_msg("m2", "c1", "second", ui_msg_ts_from_local(0, 8, 1), false, true);
+    sync_apply(&e);
+
+    size_t full = 0;
+    store_log_size(&full);
+    static uint8_t buf[64 * 1024];
+    size_t got = 0;
+    CHECK(full > 20 && full < sizeof buf, "store-repair: journal fits the test buffer");
+    CHECK(hal_storage_read_file(HAL_STORAGE_USER, TEST_STORE_PATH, buf, sizeof buf,
+                                &got) == 0 && got == full,
+          "store-repair: journal readable for the tear");
+    size_t cut = full - 5;
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, TEST_STORE_PATH, buf, cut) == 0,
+          "store-repair: one torn record left in the journal");
+
+    /* Boot with the repair's own write cut in half. */
+    hal_storage_test_cut_writes(1);
+    store_test_reboot();
+    hal_storage_test_cut_writes(0);
+
+    size_t after_cut = 0;
+    store_log_size(&after_cut);
+    CHECK(after_cut == cut,
+          "store-repair: a cut while repairing leaves the journal untouched");
+    CHECK(store_errors() > 0, "store-repair: the failed repair is counted");
+    ui_chat_msgs_t msgs;
+    CHECK(model_chats_live_count() == 1 &&
+          ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "store-repair: replay is unaffected by the failed repair");
+
+    /* The next boot, uninterrupted, trims the tail for real. */
+    store_test_reboot();
+    size_t repaired = 0;
+    store_log_size(&repaired);
+    CHECK(repaired < cut && repaired > 0, "store-repair: the next boot trims the tail");
+
+    size_t junk = 1;
+    CHECK(hal_storage_size(HAL_STORAGE_USER, "store_test.tmp", &junk) != 0,
+          "store-repair: no stale .tmp survives");
+
+    store_test_reset();
+    store_set_path(NULL);
+}
+
+/* #41 B7 defect 2: a journal longer than the cap used to be deleted outright —
+ * the NVS backend refuses a short-buffer read, and store_init() took its
+ * "unreadable" branch, which removes the file. It must replay what fits and
+ * rewrite a snapshot instead. */
+static void test_store_oversize(void)
+{
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+    store_init();
+
+    tr_event_t e = ev_chat("c1", "Sam");
+    sync_apply(&e);
+    e = ev_msg("m1", "c1", "first", ui_msg_ts_from_local(0, 8, 0), false, true);
+    sync_apply(&e);
+    e = ev_msg("m2", "c1", "second", ui_msg_ts_from_local(0, 8, 1), false, true);
+    sync_apply(&e);
+
+    /* Pad it past the cap with bytes that are not records: a journal an older
+     * build left too large (or one written under a bigger cap). */
+    static uint8_t junk[4096];
+    memset(junk, 0xA5, sizeof junk);
+    size_t size = 0;
+    store_log_size(&size);
+    while (size < STORE_MAX_BYTES + sizeof junk) {
+        CHECK(hal_storage_append(HAL_STORAGE_USER, TEST_STORE_PATH, junk,
+                                 sizeof junk) == 0,
+              "store-oversize: the oversized journal is built");
+        size += sizeof junk;
+    }
+
+    /* The NVS read semantics: a buffer shorter than the file is an error. The
+     * host backend truncates quietly, which is how this path stayed hidden. */
+    hal_storage_test_strict_read(1);
+    store_test_reboot();
+    hal_storage_test_strict_read(0);
+
+    CHECK(model_chats_live_count() == 1,
+          "store-oversize: the cache survives, not just the file");
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 2,
+          "store-oversize: the valid head replays");
+    size_t normalised = 0;
+    store_log_size(&normalised);
+    CHECK(normalised > 0 && normalised <= STORE_MAX_BYTES,
+          "store-oversize: the journal is rewritten under the cap");
+
+    e = ev_msg("m3", "c1", "after the shrink", ui_msg_ts_from_local(0, 8, 5), false, true);
+    sync_apply(&e);
+    store_test_reboot();
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 3,
+          "store-oversize: appends after the repair replay");
+
+    store_test_reset();
+    store_set_path(NULL);
+}
+
+/* #41 B7 defect 3: NVS is a key-value store, not a filesystem (64 KB partition,
+ * ~60 KB per value, and a replace needs two copies). The store asks the backend
+ * how large a file it can hold and replace, and refuses when the answer cannot
+ * hold the journal — instead of failing appends halfway through the day. */
+static void test_store_capacity_refusal(void)
+{
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+
+    hal_storage_test_set_capacity(30 * 1024);   /* what the 64 KB NVS reports */
+    CHECK(store_init() == STORE_INIT_NO_ROOM, "store-cap: a tiny backend is refused");
+    CHECK(!store_ready(), "store-cap: the store stays off");
+    tr_event_t e = ev_chat("c1", "Sam");
+    CHECK(store_journal(&e) == 1, "store-cap: journaling is a no-op when off");
+    size_t size = 1;
+    store_log_size(&size);
+    CHECK(size == 0, "store-cap: a refused backend is left untouched");
+
+    /* The same path starts once the medium reports it can hold the journal. */
+    hal_storage_test_set_capacity(0);
+    CHECK(store_init() == 0 && store_ready(),
+          "store-cap: it starts when the backend can hold it");
+    CHECK(store_journal(&e) == 0, "store-cap: and then journals");
+    store_log_size(&size);
+    CHECK(size > 0, "store-cap: the record reached the medium");
+
+    hal_storage_test_set_capacity(0);
+    store_test_reset();
+    store_set_path(NULL);
+}
 /* sortable, local-rendered, no day clamp.                              */
 /* ------------------------------------------------------------------ */
 
@@ -2609,6 +2757,9 @@ int main(void)
     test_sync();
     test_store_replay();
     test_store_torn_tail();
+    test_store_repair_atomic();
+    test_store_oversize();
+    test_store_capacity_refusal();
     test_ui_font_prefs();
     test_model_settings();
     test_shortcuts_ui();

@@ -56,6 +56,7 @@ static DP_BIG_BSS ui_chat_msgs_t g_snap_msgs;
 
 static const char *g_path = STORE_PATH;
 static char   g_tmp_path[64] = STORE_PATH ".tmp";
+static size_t  g_cap = STORE_MAX_BYTES;   /* lowered to the backend's replaceable size */
 static size_t  g_used;        /* valid bytes at the head of g_buf/the file */
 static bool    g_ready;
 static bool    g_replaying;
@@ -319,14 +320,26 @@ static int apply_record(uint16_t kind, const uint8_t *p, size_t len)
 }
 
 /* Drop a torn or corrupt tail so the next append starts on a record
- * boundary. The live model already holds everything the valid prefix said. */
+ * boundary. The live model already holds everything the valid prefix said.
+ *
+ * Written under the temporary name and renamed in (#41 B7). Repairing in place
+ * ("wb" over the journal) truncates the only copy before the new bytes land, so
+ * a brownout while the display and Wi-Fi come up — the worst moment for one —
+ * left a 0-byte file where every cached chat had been. Now a cut costs a stale
+ * temporary file, which the next boot removes, and the old journal is intact. */
 static void repair_tail(void)
 {
     if (g_used == 0) {
         hal_storage_remove(HAL_STORAGE_USER, g_path);
         return;
     }
-    if (hal_storage_write_file(HAL_STORAGE_USER, g_path, g_buf, g_used) != 0) {
+    if (hal_storage_write_file(HAL_STORAGE_USER, g_tmp_path, g_buf, g_used) != 0) {
+        hal_storage_remove(HAL_STORAGE_USER, g_tmp_path);   /* torn temp: drop it */
+        g_errors++;
+        return;
+    }
+    if (hal_storage_rename(HAL_STORAGE_USER, g_tmp_path, g_path) != 0) {
+        hal_storage_remove(HAL_STORAGE_USER, g_tmp_path);
         g_errors++;
     }
 }
@@ -339,8 +352,28 @@ int store_init(void)
     g_errors = 0;
     g_evicted = 0;
     g_restored = 0;
+    g_cap = STORE_MAX_BYTES;
 
     hal_storage_init();      /* idempotent; the caller may have done it */
+    /* A compaction that died before its rename leaves this behind; it is never
+     * the live journal, so boot may always drop it. */
+    hal_storage_remove(HAL_STORAGE_USER, g_tmp_path);
+
+    /* The medium decides the cap (#41 B7): a backend that cannot hold and
+     * replace the journal must not be half-used — NVS would fail appends
+     * silently once old and new blobs compete for its pages, leaving a cache
+     * that is stale in a way the user cannot see. Refusing means the phone
+     * runs without a cache until the real filesystem backend exists, which is
+     * the honest state, and the caller logs which one it got. */
+    size_t backend_cap = 0;
+    if (hal_storage_capacity(HAL_STORAGE_USER, &backend_cap) == 0 &&
+        backend_cap != 0 && backend_cap < g_cap) {
+        g_cap = backend_cap;
+    }
+    if (g_cap < STORE_MIN_BYTES) {
+        g_replaying = false;
+        return STORE_INIT_NO_ROOM;
+    }
 
     size_t len = 0;
     if (hal_storage_size(HAL_STORAGE_USER, g_path, &len) != 0 || len == 0) {
@@ -349,9 +382,8 @@ int store_init(void)
         return 0;            /* fresh device: an empty store, not an error */
     }
 
-    size_t want = len < STORE_MAX_BYTES ? len : STORE_MAX_BYTES;
     size_t got = 0;
-    if (hal_storage_read_file(HAL_STORAGE_USER, g_path, g_buf, want, &got) != 0 ||
+    if (hal_storage_read_head(HAL_STORAGE_USER, g_path, g_buf, g_cap, &got) != 0 ||
         got == 0) {
         /* Unreadable: start over rather than leaving the device unable to
          * cache. The live model is untouched (it is a cache, not the only
@@ -362,6 +394,11 @@ int store_init(void)
         g_ready = true;
         return -1;
     }
+    /* The journal is longer than the cap — written by an older build or after
+     * a cap shrank. Its head is all we can hold; the tail was never replayed.
+     * (read_file() would have refused this file outright and the old code
+     * deleted it: #41 B7.) */
+    bool oversize = len > got;
 
     size_t off = 0;
     while (off + STORE_HDR_LEN <= got) {
@@ -390,10 +427,15 @@ int store_init(void)
     g_restored = model_chats_live_count();
 
     /* A cut or a full file: normalise it now, while we still hold the bytes,
-     * so the next append has room without an extra read. */
-    if (off != got) {
+     * so the next append has room without an extra read. An oversize journal
+     * is rewritten as the snapshot of what its head replayed — the excess is
+     * dropped, but the cache survives, which is what the old delete-the-file
+     * answer got wrong. */
+    if (oversize) {
+        store_compact();
+    } else if (off != got) {
         repair_tail();
-    } else if (off + STORE_REC_MAX + STORE_HDR_LEN > STORE_MAX_BYTES) {
+    } else if (off + STORE_REC_MAX + STORE_HDR_LEN > g_cap) {
         store_compact();
     }
     return g_restored;
@@ -446,8 +488,8 @@ static int append_framed(uint16_t kind, const uint8_t *pl, size_t len)
         return -1;
     }
     size_t need = STORE_HDR_LEN + len;
-    if (g_used + need > STORE_MAX_BYTES) {
-        if (store_compact() != 0 || g_used + need > STORE_MAX_BYTES) {
+    if (g_used + need > g_cap) {
+        if (store_compact() != 0 || g_used + need > g_cap) {
             g_errors++;
             return -1;
         }
@@ -599,7 +641,7 @@ int store_compact(void)
 
     bool keep[UI_CHAT_MAX];        /* indexed by model position, not order[] */
     memset(keep, 0, sizeof keep);
-    size_t budget = STORE_MAX_BYTES - (STORE_HDR_LEN + 2);   /* META record */
+    size_t budget = g_cap - (STORE_HDR_LEN + 2);   /* META record */
     for (int k = 0; k < n; k++) {
         int idx = order[k];
         size_t need = chat_snapshot_bytes(idx, &g_snap_msgs);
@@ -613,7 +655,7 @@ int store_compact(void)
 
     /* Pass 2 — emit in MODEL order, so a compaction never reshuffles the
      * list the user is looking at; only the set of chats can shrink. */
-    wr_t w = { g_buf, STORE_MAX_BYTES, 0, true };
+    wr_t w = { g_buf, g_cap, 0, true };
 
     uint8_t meta[2];
     meta[0] = (uint8_t)(model_chats_live_archived() & 0xFF);

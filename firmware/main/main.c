@@ -60,6 +60,13 @@ void app_main(void)
         int restored = store_init();
         if (restored > 0) {
             ESP_LOGI(TAG, "offline store: %d cached chat(s)", restored);
+        } else if (restored == STORE_INIT_NO_ROOM) {
+            /* #41 B7: this image's only storage backend is NVS (a key-value
+             * store), which cannot hold or replace the journal. Running with
+             * no cache beats a half-written one; the fix is the filesystem
+             * backend on the `littlefs` partition, not a bigger NVS. */
+            ESP_LOGW(TAG, "offline store off: the storage backend cannot hold "
+                          "the journal (needs the flash filesystem backend)");
         }
     }
 

@@ -15,10 +15,24 @@
  *                   not collide;
  *   - one file = one blob. A read into a buffer smaller than the stored blob
  *     returns -1 rather than truncating, because model/settings.c treats a
- *     short read as corrupt data;
+ *     short read as corrupt data; hal_storage_read_head() is the "give me what
+ *     fits" call the journal needs (#41 B7);
  *   - NVS reports no free-bytes figure, so hal_storage_info reports the
  *     partition size as total and 0 as free: callers must not gate a write on
- *     it. The real limit is NVS's 4000-byte blob, well above any file here.
+ *     it. The real per-value limit is nvs.h's: 508000 bytes or 97.6% of the
+ *     partition minus 4000, whichever is lower — 60 KB on this table's 64 KB
+ *     NVS. hal_storage_capacity() halves it (a replace needs two copies) and
+ *     that is still a size the journal cannot live with: see below.
+ *
+ * This backend is a settings store, not a filesystem (#41 B7). model/store.c
+ * keeps a 512 KB append-only journal and rewrites it wholesale on compaction,
+ * so it asks hal_storage_capacity() first and refuses a backend that cannot
+ * hold it — the S3 image therefore runs without an offline cache until the
+ * 5.3 MB `littlefs` partition gets a real filesystem backend. Writing the
+ * journal here instead cost O(N) per message (read-grow-rewrite, one page pair
+ * per append) and failed with ESP_ERR_NVS_NOT_ENOUGH_SPACE once the blob and
+ * its successor competed for the available pages — while the filesystem
+ * partition sat unused.
  *
  * The host build keeps its own backend (host/src/hal_storage_file.c); nothing
  * in model/ knows which one it is talking to.
@@ -95,6 +109,43 @@ int hal_storage_read_file(hal_storage_part_t part, const char *path,
     return 0;
 }
 
+/* The head of a blob. NVS has no partial-blob read (nvs_get_blob wants the
+ * exact length), so this reads the whole value and copies the prefix. Only
+ * model/store.c calls it, and only for a journal that outgrew its cap — at
+ * most one blob for the length of that recovery. */
+int hal_storage_read_head(hal_storage_part_t part, const char *path,
+                          void *buf, size_t buf_len, size_t *out_len)
+{
+    char key[NVS_NAME_MAX + 1];
+    key_of(path, key);
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(namespace_of(part), NVS_READONLY, &h);
+    if (err != ESP_OK) return -1;
+
+    size_t size = 0;
+    err = nvs_get_blob(h, key, NULL, &size);
+    if (err != ESP_OK) { nvs_close(h); return -1; }
+
+    if (size <= buf_len) {
+        err = nvs_get_blob(h, key, buf, &size);
+        nvs_close(h);
+        if (err != ESP_OK) return -1;
+        if (out_len) *out_len = size;
+        return 0;
+    }
+
+    uint8_t *whole = malloc(size);
+    if (!whole) { nvs_close(h); return -1; }
+    err = nvs_get_blob(h, key, whole, &size);
+    nvs_close(h);
+    if (err != ESP_OK) { free(whole); return -1; }
+    memcpy(buf, whole, buf_len);
+    free(whole);
+    if (out_len) *out_len = buf_len;
+    return 0;
+}
+
 int hal_storage_write_file(hal_storage_part_t part, const char *path,
                            const void *buf, size_t len)
 {
@@ -128,11 +179,12 @@ int hal_storage_remove(hal_storage_part_t part, const char *path)
 }
 
 /* Append: NVS has no append primitive, so this is read-grow-write. It is
- * correct but costly, and it is bounded by the 4 KB blob cap in the header
- * note — i.e. it is a stopgap for a small settings blob, not the store's
- * long-term home. model/store.c's journal is the caller that needs LittleFS
- * (issue #38): its records are far past 4 KB, which is why the partition
- * table already carries a 5.3 MB `littlefs` area for the real backend. */
+ * correct but costly, and it is bounded by the nvs.h value limit — i.e. it is
+ * a stopgap for a small settings blob, not the store's long-term home.
+ * model/store.c's journal is the caller that needs a real filesystem (issue
+ * #38 / #41 B7): its records are far past what one value can hold sanely, which
+ * is why the partition table already carries a 5.3 MB `littlefs` area for the
+ * real backend, and why the store refuses this backend in the meantime. */
 int hal_storage_append(hal_storage_part_t part, const char *path,
                        const void *buf, size_t len)
 {
@@ -219,5 +271,26 @@ int hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_
     if (total_bytes) *total_bytes = part_nvs->size;
     if (free_bytes) *free_bytes = 0;   /* NVS has no free-bytes figure (see the header note) */
     (void)part;
+    return 0;
+}
+
+/* Largest journal NVS can replace atomically, per nvs.h: a value is capped at
+ * min(508000, 97.6% of the partition - 4000). A whole-file replace (the
+ * journal's compaction) needs the old and the new value at once, and NVS keeps
+ * erased pages as its working room, so the honest figure is half the value
+ * cap. 64 KB partition -> ~30 KB, i.e. below model/store.c's minimum, which is
+ * exactly the answer that keeps the journal off this backend. */
+int hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes)
+{
+    (void)part;
+    const esp_partition_t *p =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
+    if (!p) return -1;
+
+    size_t value_max = p->size / 1000 * 976;   /* 97.6%, rounded down */
+    value_max = value_max > 4000 ? value_max - 4000 : 0;
+    if (value_max > 508000) value_max = 508000;
+
+    if (max_file_bytes) *max_file_bytes = value_max / 2;
     return 0;
 }

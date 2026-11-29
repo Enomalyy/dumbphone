@@ -15,6 +15,12 @@
  *   - append-only writes; the file stays bounded by compacting a snapshot
  *     of the live model into a temporary file and renaming it into place
  *     (rename is atomic, so a cut leaves the old log intact);
+ *   - the same rule for the boot repair of a torn tail (#41 B7): the trimmed
+ *     copy is built under the temporary name and renamed in, so no code path
+ *     ever truncates the journal before its replacement exists;
+ *   - a journal longer than the cap is replayed as far as it fits and then
+ *     rewritten as a snapshot — never deleted — and a backend that cannot
+ *     hold the journal at all is refused at boot rather than used halfway;
  *   - the model's own capacities bound a snapshot (UI_CHAT_MAX chats,
  *     UI_MSG_MAX_PER_CHAT messages), so compaction always fits; if the
  *     limits were ever raised past the file cap, the snapshot keeps the
@@ -44,8 +50,9 @@ extern "C" {
 /* Boot: read the journal and replay it into the live model. Safe to call
  * when the file does not exist (a fresh device): the model stays empty and
  * the caller falls back to its own source exactly as before. Returns the
- * number of chats restored, or -1 when the backend itself failed (the
- * caller keeps running — the store is a cache, not a dependency). */
+ * number of chats restored, STORE_INIT_BACKEND when the backend itself failed,
+ * or STORE_INIT_NO_ROOM when the medium cannot hold the journal (the store
+ * stays off; the caller keeps running — it is a cache, not a dependency). */
 int store_init(void);
 
 /* True once store_init() has run and the backend answered. Journalling is a
@@ -86,8 +93,20 @@ uint32_t store_evicted(void);
  * NULL restores STORE_PATH. */
 void store_set_path(const char *path);
 
-/* Cap on the journal, in bytes. Compaction triggers at this size. */
+/* Cap on the journal, in bytes. Compaction triggers at this size. The store
+ * lowers it to hal_storage_capacity() when the backend reports less (#41 B7).
+ */
 #define STORE_MAX_BYTES (512u * 1024u)
+
+/* The smallest journal the store will start on. Below this the backend is not
+ * a filesystem: hal_storage_capacity() reports what it can hold *and replace*,
+ * and a key-value store (NVS) comes back far under this once both copies of a
+ * replace are accounted for. The store then refuses — see STORE_INIT_NO_ROOM. */
+#define STORE_MIN_BYTES (48u * 1024u)
+
+/* store_init() results other than "chats restored" (>= 0). */
+#define STORE_INIT_BACKEND (-1)   /* the backend failed to read/answer */
+#define STORE_INIT_NO_ROOM (-2)   /* the medium cannot hold the journal */
 
 #ifdef __cplusplus
 }

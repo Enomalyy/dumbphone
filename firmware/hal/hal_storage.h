@@ -23,6 +23,17 @@ int  hal_storage_init(void);
 /* Whole-file helpers (paths are absolute within the partition). */
 int  hal_storage_read_file(hal_storage_part_t part, const char *path,
                            void *buf, size_t buf_len, size_t *out_len);
+
+/* Read at most `buf_len` bytes from the start of `path`; *out_len gets how
+ * many were read. Returns 0 when the file exists, -1 otherwise.
+ *
+ * read_file() refuses a buffer smaller than the file (model/settings.c reads a
+ * short answer as corrupt data), so a backend that cannot stream must reject
+ * it. A caller that keeps a bounded copy of a possibly larger file —
+ * model/store.c's journal cap — needs the head instead, so it can replay what
+ * fits rather than deleting the file it could not size. */
+int  hal_storage_read_head(hal_storage_part_t part, const char *path,
+                           void *buf, size_t buf_len, size_t *out_len);
 int  hal_storage_write_file(hal_storage_part_t part, const char *path,
                             const void *buf, size_t len);
 int  hal_storage_remove(hal_storage_part_t part, const char *path);
@@ -44,6 +55,20 @@ int  hal_storage_size(hal_storage_part_t part, const char *path,
 
 /* Free/total bytes in the partition. */
 int  hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_bytes);
+
+/* Largest file this backend can hold *and replace atomically*, in bytes;
+ * 0 means "no known limit" (a real directory filesystem).
+ *
+ * The bound is the replacement, not the read: this project's writers build a
+ * new copy under a temporary name and rename it over the old one (see the
+ * rename contract above and model/store.c's compaction), so the old and the
+ * new copy have to fit at once. A key-value backend pays for both copies of
+ * the same value, which is why NVS reports far less than its capacity.
+ *
+ * A caller whose own cap must be honoured by the medium (the journal) lowers
+ * its cap to this figure and refuses to start when it is too small to be
+ * useful, instead of writing until the backend fails mid-journal. */
+int  hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes);
 
 #ifdef __cplusplus
 }
