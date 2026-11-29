@@ -190,10 +190,16 @@ void ui_home_restyle(void)
             lv_obj_clear_flag(g_motif, LV_OBJ_FLAG_HIDDEN);
         }
     }
-    /* The wallpaper canvas is re-drawn every appearance pass: the palette
-     * change moves its pixels, not just the chrome. */
+    /* The wallpaper: attach on demand, then re-draw. The build-time attach
+     * only covered a choice that was already stored at boot, so selecting a
+     * wallpaper in Settings (the restyle path) used to call redraw() on a
+     * canvas that did not exist and the screen never changed. Going back to
+     * NONE detaches, so the old frame is not left alive behind the motif. */
     if (ui_wallpaper_get() != UI_WP_NONE) {
+        ui_wallpaper_attach(g_root);
         ui_wallpaper_redraw();
+    } else {
+        ui_wallpaper_detach();
     }
     if (g_hint) {
         lv_obj_set_style_text_color(g_hint, C_TEXT_DIM, 0);

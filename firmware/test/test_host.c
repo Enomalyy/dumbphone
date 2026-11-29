@@ -80,6 +80,11 @@ static void test_ui_wallpaper(void)
     CHECK(ui_wallpaper_seed() == 1234u, "wallpaper: seed pin applied");
     ui_wallpaper_set_seed(0);   /* restore date-derived */
 
+    /* Detach before anything was attached (the runtime NONE path) and twice
+     * in a row: no LVGL object, no double free, no crash (#31 fix). */
+    ui_wallpaper_detach();
+    ui_wallpaper_detach();
+
     /* Set automata without a canvas: must not touch LVGL or crash. */
     ui_wallpaper_set(UI_WP_AUTOMATA);
     CHECK(ui_wallpaper_get() == UI_WP_AUTOMATA, "wallpaper: select automata");

@@ -267,6 +267,24 @@ lv_obj_t *ui_wallpaper_attach(lv_obj_t *home_root)
     return g_canvas;
 }
 
+/* Drop the canvas and its buffer (HOME switching back to NONE). Without this
+ * the last drawn frame stayed in the tree behind the motif and the 8-bit-per-
+ * pixel buffer stayed allocated for the life of the app. Idempotent. */
+void ui_wallpaper_detach(void)
+{
+    if (g_canvas) {
+        lv_obj_del(g_canvas);
+        g_canvas = NULL;
+    }
+    if (g_buf) {
+        free(g_buf);
+        g_buf = NULL;
+    }
+    g_buf_w = 0;
+    g_buf_h = 0;
+    g_auto_init = false;
+}
+
 static int quiet_cells(int gy)
 {
     /* quiet band = 88 px (px), converted to cells (round up) */
