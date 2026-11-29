@@ -1184,6 +1184,93 @@ static void test_store_full_flash_capped(void)
     store_set_path(NULL);
 }
 
+
+/* #38 remainder proof: power cut during compaction. The tmp write is cut
+ * half-way; the previous journal must survive untouched, replay, and the
+ * stray tmp must be reaped by the next boot. */
+static void test_store_power_cut_during_compact(void)
+{
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+    store_init();
+
+    tr_event_t e = ev_chat("c1", "Sam");
+    sync_apply(&e);
+    e = ev_msg("m1", "c1", "first", ui_msg_ts_from_local(0, 8, 0), false, true);
+    sync_apply(&e);
+    size_t before = 0;
+    CHECK(store_log_size(&before) == 0 && before > 0, "compact-cut: journal has records");
+
+    hal_storage_test_cut_writes(1);   /* brownout inside the tmp write */
+    CHECK(store_compact() != 0, "compact-cut: the cut compaction fails honestly");
+    hal_storage_test_cut_writes(0);
+
+    size_t after = 0;
+    CHECK(store_log_size(&after) == 0, "compact-cut: journal still readable");
+    CHECK(after == before, "compact-cut: the journal is untouched by the failed compaction");
+
+    store_test_reboot();
+    CHECK(model_chats_live_count() == 1, "compact-cut: chat replays after the cut");
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "compact-cut: messages replay after the cut");
+
+    size_t junk = 1;
+    CHECK(hal_storage_size(HAL_STORAGE_USER, "store_test.tmp", &junk) != 0,
+          "compact-cut: no stale tmp survives a reboot");
+
+    /* The next, uninterrupted compaction succeeds and shrinks nothing away. */
+    CHECK(store_compact() == 0, "compact-cut: a clean compaction works after the cut");
+
+    store_test_reset();
+    store_set_path(NULL);
+}
+
+/* #38 remainder proof: a mid-write eject keeps the records. The model has
+ * no in-flight write, so this drives the fault seam during the append path:
+ * the journal append is cut half-way (the journal is truncated to a torn
+ * tail), the prior records must still replay, and the refusal must be
+ * counted — never a silent half-append. */
+static void test_store_mid_write_eject_keeps_records(void)
+{
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+    store_init();
+
+    tr_event_t e = ev_chat("c1", "Sam");
+    sync_apply(&e);
+    e = ev_msg("m1", "c1", "first", ui_msg_ts_from_local(0, 8, 0), false, true);
+    sync_apply(&e);
+    size_t before = 0;
+    CHECK(store_log_size(&before) == 0 && before > 0, "mid-eject: journal has records");
+
+    size_t errors_before = store_errors();
+    hal_storage_test_cut_writes(1);   /* brownout inside the append */
+    e = ev_msg("m2", "c1", "second", ui_msg_ts_from_local(0, 8, 1), false, true);
+    int res = store_journal(&e);
+    hal_storage_test_cut_writes(0);
+    CHECK(res != 0, "mid-eject: the cut append refuses");
+    CHECK(store_errors() > errors_before, "mid-eject: the refusal is counted");
+
+    /* Replay: the records that landed before the cut survive. */
+    store_test_reboot();
+    CHECK(model_chats_live_count() == 1, "mid-eject: chat replays after the cut");
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "mid-eject: the first message survives a cut append");
+    CHECK(strcmp(msgs.msgs[0].body, "first") == 0, "mid-eject: the surviving record is right");
+
+    /* And the store recovers for the next append. */
+    e = ev_msg("m3", "c1", "third", ui_msg_ts_from_local(0, 8, 2), false, true);
+    CHECK(store_journal(&e) == 0, "mid-eject: the next append lands");
+    store_test_reboot();
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 2,
+          "mid-eject: the repaired store appends and replays");
+
+    store_test_reset();
+    store_set_path(NULL);
+}
+
 static void test_store_capacity_refusal(void)
 {
     store_set_path(TEST_STORE_PATH);
@@ -3405,6 +3492,8 @@ int main(void)
     test_store_oversize();
     test_store_capacity_refusal();
     test_store_full_flash_capped();
+    test_store_power_cut_during_compact();
+    test_store_mid_write_eject_keeps_records();
     test_ui_font_prefs();
     test_model_settings();
     test_ui_wallpaper();
