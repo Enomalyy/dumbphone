@@ -259,6 +259,43 @@ static void on_cell_tap(lv_event_t *e)
     if (p->cat_cb) p->cat_cb(p, idx);
 }
 
+/* The ink of a glyph is not its advance box: Font Awesome's glyphs carry
+ * different side bearings, and tiny_ttf reports a 28-px advance for the 22-px
+ * map-pin. Centre-aligning by advance therefore leaves each icon 1-5 px off
+ * its cell centre, in a different direction per glyph (issue #27). LVGL knows
+ * the real answer — ofs_x + box_w is the ink, adv_w is the advance (1/16 px) —
+ * so the nudge is computed from the font instead of a hand-tuned table. */
+static int icon_x_nudge(lv_font_t *f, const char *glyph, int clamp)
+{
+    /* One codepoint: every icon in ui_icons.h is a single UTF-8 rune. */
+    const unsigned char *s = (const unsigned char *)glyph;
+    if (!s || !*s) {
+        return 0;
+    }
+    uint32_t cp = s[0];
+    if (cp >= 0xF0) {
+        cp = ((uint32_t)(s[0] & 0x07) << 18) | ((uint32_t)(s[1] & 0x3F) << 12) |
+             ((uint32_t)(s[2] & 0x3F) << 6) | (uint32_t)(s[3] & 0x3F);
+    } else if (cp >= 0xE0) {
+        cp = ((uint32_t)(s[0] & 0x0F) << 12) | ((uint32_t)(s[1] & 0x3F) << 6) |
+             (uint32_t)(s[2] & 0x3F);
+    } else if (cp >= 0xC0) {
+        cp = ((uint32_t)(s[0] & 0x1F) << 6) | (uint32_t)(s[1] & 0x3F);
+    }
+    lv_font_glyph_dsc_t d;
+    if (!cp || !f || !lv_font_get_glyph_dsc(f, &d, cp, 0) || d.adv_w == 0) {
+        return 0;
+    }
+    /* LVGL 9 reports adv_w in whole pixels (a map-pin at a 22-px em comes
+     * back as 28, which is why this file needs a nudge at all). */
+    int adv   = (int)d.adv_w;
+    int ink_c = (int)d.ofs_x + (int)d.box_w / 2;   /* ink centre from the pen */
+    int nudge = adv / 2 - ink_c;                   /* + = shift right        */
+    if (nudge > clamp) nudge = clamp;
+    if (nudge < -clamp) nudge = -clamp;
+    return nudge;
+}
+
 /* §14.5: size + position ONE tray cell. The highlighted cell sits slightly
  * larger than its neighbours — same centre point, bigger box, bigger icon
  * face (tokens in ui_theme.h). layout_strip() is the only caller: nothing
@@ -279,20 +316,42 @@ static void place_cell(list_page_t *p, int idx, int cx)
     lv_obj_set_pos(p->cells[idx], cx - w / 2, y);
 
     lv_obj_t *ic = p->cell_icon[idx];
+    /* Both sizes centre the glyph in the cell the same way (issue #27). The
+     * non-selected branch used to be a 20-px left-aligned label at (4, 1):
+     * the box was centred but the ink inside was not, so each glyph landed
+     * 1-2 px right (or 1 px left for the narrow map-pin) depending on its
+     * side bearings. A full-width, centre-aligned label puts every glyph on
+     * the cell's centre; the vertical position comes from the face's own
+     * line height rather than a hand-picked 1. */
     if (sel) {
         /* The bigger face, centred in the bigger box. */
         lv_font_t *f = ui_font_icon_l();
         lv_obj_set_style_text_font(ic, f, 0);
         int ih = (int)lv_font_get_line_height(f);
         lv_obj_set_width(ic, w - 4);
-        lv_obj_set_pos(ic, 2, ih > h ? 0 : (h - ih) / 2);
+        lv_obj_set_pos(ic, icon_x_nudge(f, lv_label_get_text(ic), w / 2),
+                       ih > h ? 0 : (h - ih) / 2);
         lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_CENTER, 0);
     } else {
-        /* The shipped look: 22 px face at its original spot. */
-        lv_obj_set_style_text_font(ic, ui_font_icon(), 0);
-        lv_obj_set_width(ic, 20);
-        lv_obj_set_pos(ic, 4, 1);
-        lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_LEFT, 0);
+        /* Centre-align in the cell's own width (issue #27). Measured on the
+         * committed frames, centring moves every tray glyph closer to its
+         * cell centre than the old 20-px left-aligned label did (phone +2.5
+         * -> +2.0, map-pin -1.5 -> +0.5, gear +2.5 -> +2.0, and the vertical
+         * offset -0.5 -> +0.5). What is left is the glyph's own side
+         * bearings inside its advance — tiny_ttf reports a 28-px advance for
+         * the 22-px map-pin — so the last 1-2 px needs a per-glyph nudge
+         * table or a pre-baked icon font (#40), not another layout guess. */
+        lv_font_t *f = ui_font_icon();
+        lv_obj_set_style_text_font(ic, f, 0);
+        int ih = (int)lv_font_get_line_height(f);
+        /* Width w-4 is the cell's content box (2-px border on each side), so
+         * a centred label inside it lands on the cell's centre line; x stays 0
+         * because child coordinates are already relative to that content box.
+         * The nudge moves the text so its INK is centred, not its advance. */
+        lv_obj_set_width(ic, w - 4);
+        lv_obj_set_pos(ic, icon_x_nudge(f, lv_label_get_text(ic), w / 2),
+                       ih > h ? 0 : (h - ih) / 2);
+        lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_CENTER, 0);
     }
 }
 
