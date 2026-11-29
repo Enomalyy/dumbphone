@@ -204,17 +204,17 @@ static int cand_cmp(const void *pa, const void *pb)
     return strcmp(a->word, b->word);
 }
 
-/* Keep the best SCAN_CAP candidates: when the buffer is full, the worst is
+/* Keep the best `cap` candidates: when the buffer is full, the worst is
  * replaced only if the newcomer ranks better. Buckets are small enough that
  * this never loses a winner. */
-static void cand_add(t9_cand_t *buf, int *n, const t9_cand_t *c)
+static void cand_add_cap(t9_cand_t *buf, int *n, int cap, const t9_cand_t *c)
 {
-    if (*n < SCAN_CAP) {
+    if (*n < cap) {
         buf[(*n)++] = *c;
         return;
     }
     int worst = 0;
-    for (int i = 1; i < *n; i++) {
+    for (int i = 1; i < cap; i++) {
         if (cand_cmp(&buf[i], &buf[worst]) > 0) {
             worst = i;
         }
@@ -222,6 +222,11 @@ static void cand_add(t9_cand_t *buf, int *n, const t9_cand_t *c)
     if (cand_cmp(c, &buf[worst]) < 0) {
         buf[worst] = *c;
     }
+}
+
+static void cand_add(t9_cand_t *buf, int *n, const t9_cand_t *c)
+{
+    cand_add_cap(buf, n, SCAN_CAP, c);
 }
 
 static int boost_of(const t9_t *t9, const char *word)
@@ -297,63 +302,91 @@ static bool cand_from_entry(const t9_dict_t *d, uint32_t idx, int len,
     return true;
 }
 
-static void scan_dictionary(const t9_dict_t *d, const char *digits, int len,
-                            t9_cand_t *buf, int *n)
+static int gather_dictionary(const t9_dict_t *d, const char *digits, int len,
+                             t9_cand_t *buf, int cap)
 {
-    if (!d || d->status != T9_DICT_OK) {
-        return;
+    if (!d || d->status != T9_DICT_OK || len <= 0) {
+        return 0;
     }
     t9_cand_t c;
+    int n = 0;
 
-    if (len <= 3) {
+    uint32_t lo, hi;
+    if (len < 4) {
+        /* 1-3 digits: the prefix table supplies the fast first page (top
+         * candidates, ordered), as documented in the design note; the bucket
+         * scan then supplies everything after it (#45). Short keys (<4
+         * digits) sort at the head of the bucket region and are unreachable
+         * by the bucket scan; they remain reachable through the prefix
+         * table page 0. */
         uint32_t code = t9_dict_code(digits, len);
-        for (int slot = 0; slot < T9_DICT_PREFIX_TOP; slot++) {
+        for (int slot = 0; slot < T9_DICT_PREFIX_TOP && n < cap; slot++) {
             int idx = t9_dict_prefix(d, len, code, slot);
             if (idx < 0) {
                 break;
             }
+            t9_cand_t c;
             if (cand_from_entry(d, (uint32_t)idx, len, &c)) {
-                cand_add(buf, n, &c);
+                buf[n++] = c;
             }
         }
-        return;
-    }
-
-    uint32_t code = t9_dict_code(digits, 4);
-    uint32_t lo = t9_dict_lut(d, code);
-    uint32_t hi = code + 1 < T9_DICT_LUT_N ? t9_dict_lut(d, code + 1) : d->word_count;
-    if (lo > d->word_count) {
-        lo = d->word_count;
-    }
-    if (hi > d->word_count) {
-        hi = d->word_count;
-    }
-
-    /* 5+ digits: binary search the bucket. 4 digits: the bucket is the answer. */
-    if (len > 4) {
-        uint32_t a = lo, b = hi;
-        while (a < b) {
-            uint32_t mid = a + (b - a) / 2;
-            t9_entry_t e;
-            if (t9_dict_entry(d, mid, &e) != 0) {
-                break;
-            }
-            if (cmp_entry_query(e.digits, e.keylen, digits, len) < 0) {
-                a = mid + 1;
-            } else {
-                b = mid;
-            }
+        uint32_t mult = 1u << (3 * (4 - len));
+        lo = t9_dict_lut(d, code * mult);
+        uint32_t next = code + 1 < (1u << (3 * len)) ? code + 1 : 0;
+        hi = next == 0 ? d->word_count : t9_dict_lut(d, next * mult);
+        if (lo > d->word_count) {
+            lo = d->word_count;
         }
-        lo = a;
-    } else {
-        /* The LUT start can point at the bucket's first entry; a shorter key
-         * that sorts before it is not in the bucket. */
+        if (hi > d->word_count) {
+            hi = d->word_count;
+        }
+        /* The LUT start can point at a shorter-key interloper; skip those. */
         while (lo < hi) {
             t9_entry_t e;
             if (t9_dict_entry(d, lo, &e) != 0 || e.keylen < 4) {
                 lo++;
             } else {
                 break;
+            }
+        }
+    } else {
+        uint32_t code = t9_dict_code(digits, 4);
+        lo = t9_dict_lut(d, code);
+        hi = code + 1 < T9_DICT_LUT_N ? t9_dict_lut(d, code + 1) : d->word_count;
+        if (lo > d->word_count) {
+            lo = d->word_count;
+        }
+        if (hi > d->word_count) {
+            hi = d->word_count;
+        }
+
+        /* 5+ digits: binary search the bucket. 4 digits: the bucket is the
+         * answer. */
+        if (len > 4) {
+            uint32_t a = lo, b = hi;
+            while (a < b) {
+                uint32_t mid = a + (b - a) / 2;
+                t9_entry_t e;
+                if (t9_dict_entry(d, mid, &e) != 0) {
+                    break;
+                }
+                if (cmp_entry_query(e.digits, e.keylen, digits, len) < 0) {
+                    a = mid + 1;
+                } else {
+                    b = mid;
+                }
+            }
+            lo = a;
+        } else {
+            /* The LUT start can point at the bucket's first entry; a shorter
+             * key that sorts before it is not in the bucket. */
+            while (lo < hi) {
+                t9_entry_t e;
+                if (t9_dict_entry(d, lo, &e) != 0 || e.keylen < 4) {
+                    lo++;
+                } else {
+                    break;
+                }
             }
         }
     }
@@ -364,15 +397,22 @@ static void scan_dictionary(const t9_dict_t *d, const char *digits, int len,
             break;
         }
         if (e.keylen < 4) {
-            break;                    /* interloper between buckets */
+            continue;                 /* interloper between buckets */
         }
         if (!cont_matches(e.digits, e.keylen, digits, len)) {
             break;                    /* sorted: nothing further can match */
         }
         if (cand_from_entry(d, i, len, &c)) {
-            cand_add(buf, n, &c);
+            cand_add_cap(buf, &n, cap, &c);
         }
     }
+    return n;
+}
+
+static void scan_dictionary(const t9_dict_t *d, const char *digits, int len,
+                            t9_cand_t *buf, int *n)
+{
+    *n = gather_dictionary(d, digits, len, buf, SCAN_CAP);
 }
 
 /* ---- Hebrew prefix/suffix peeling -----------------------------------
@@ -425,7 +465,7 @@ static bool compose_word(char *dst, size_t dst_len, const char *a, const char *b
 }
 
 static void scan_peeled(const t9_dict_t *d, const char *digits, int len,
-                        t9_cand_t *buf, int *n)
+                        t9_cand_t *buf, int *n, int cap)
 {
     t9_cand_t sub[SCAN_CAP];
 
@@ -449,7 +489,7 @@ static void scan_peeled(const t9_dict_t *d, const char *digits, int len,
             c.flags = (uint8_t)((c.keylen == (uint8_t)len ? T9_CAND_EXACT : 0) |
                                 T9_CAND_PEELED);
             c.score = (int16_t)(sub[i].score + 24);
-            cand_add(buf, n, &c);
+            cand_add_cap(buf, n, cap, &c);
         }
     }
 
@@ -477,32 +517,20 @@ static void scan_peeled(const t9_dict_t *d, const char *digits, int len,
             c.flags = (uint8_t)((c.keylen == (uint8_t)len ? T9_CAND_EXACT : 0) |
                                 T9_CAND_PEELED);
             c.score = (int16_t)(sub[i].score + 24);
-            cand_add(buf, n, &c);
+            cand_add_cap(buf, n, cap, &c);
         }
     }
 }
 
 /* ---- query ---------------------------------------------------------- */
 
-int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
-                  t9_cand_t *out, int max)
-{
-    if (!t9 || !digits || !out || max <= 0) {
-        return 0;
-    }
-    size_t len = strlen(digits);
-    if (len == 0 || len > T9_QUERY_MAX) {
-        return 0;
-    }
-    for (size_t i = 0; i < len; i++) {
-        if (t9_dict_digit_value(digits[i]) < 0) {
-            return 0;
-        }
-    }
+#define T9_PAGE_CAP 4096
 
-    t9_cand_t buf[SCAN_CAP];
-    int n = 0;
-    scan_dictionary(dict, digits, (int)len, buf, &n);
+static int build_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
+                            t9_cand_t *buf, int cap)
+{
+    size_t len = strlen(digits);
+    int n = gather_dictionary(dict, digits, (int)len, buf, cap);
 
     /* User words whose key extends (or matches) the typed digits. */
     for (int i = 0; i < t9->user_n; i++) {
@@ -518,7 +546,7 @@ int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
         c.flags = T9_CAND_USER |
                   (u->keylen == (uint8_t)len ? T9_CAND_EXACT : 0);
         c.score = (int16_t)(-400 - (int)(u->uses < 99 ? u->uses : 99));
-        cand_add(buf, &n, &c);
+        cand_add_cap(buf, &n, cap, &c);
     }
 
     /* Hebrew has no exact surface form for many ordinary words: peel a
@@ -530,7 +558,7 @@ int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
             have_exact = (buf[i].flags & T9_CAND_EXACT) != 0;
         }
         if (!have_exact) {
-            scan_peeled(dict, digits, (int)len, buf, &n);
+            scan_peeled(dict, digits, (int)len, buf, &n, cap);
         }
     }
 
@@ -538,11 +566,11 @@ int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
     for (int i = 0; i < n; i++) {
         int b = boost_of(t9, buf[i].word);
         if (b > 0) {
-            int s = (int)buf[i].score - 12 * b;
-            if (s < -1000) {
-                s = -1000;
+            int sc = (int)buf[i].score - 12 * b;
+            if (sc < -1000) {
+                sc = -1000;
             }
-            buf[i].score = (int16_t)s;
+            buf[i].score = (int16_t)sc;
             buf[i].flags |= T9_CAND_BOOST;
         }
     }
@@ -569,10 +597,68 @@ int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
     }
     /* A merge can change a score; restore the order. */
     qsort(buf, (size_t)m, sizeof buf[0], cand_cmp);
+    return m;
+}
 
+static int valid_query(const char *digits, int *len_out)
+{
+    if (!digits) {
+        return 0;
+    }
+    size_t len = strlen(digits);
+    if (len == 0 || len > T9_QUERY_MAX) {
+        return 0;
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (t9_dict_digit_value(digits[i]) < 0) {
+            return 0;
+        }
+    }
+    *len_out = (int)len;
+    return 1;
+}
+
+int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
+                  t9_cand_t *out, int max)
+{
+    if (!t9 || !digits || !out || max <= 0) {
+        return 0;
+    }
+    int len = 0;
+    if (!valid_query(digits, &len)) {
+        return 0;
+    }
+    t9_cand_t buf[SCAN_CAP];
+    int m = build_candidates(t9, dict, digits, buf, SCAN_CAP);
     int out_n = m < max ? m : max;
     memcpy(out, buf, sizeof buf[0] * (size_t)out_n);
     return out_n;
+}
+
+int t9_candidates_page(t9_t *t9, const t9_dict_t *dict, const char *digits,
+                       int offset, t9_cand_t *out, int max)
+{
+    if (!t9 || !digits || !out || max <= 0) {
+        return 0;
+    }
+    int len = 0;
+    if (!valid_query(digits, &len)) {
+        return 0;
+    }
+    if (offset < 0) {
+        offset = 0;
+    }
+    t9_cand_t *buf = malloc(sizeof(t9_cand_t) * (size_t)T9_PAGE_CAP);
+    if (!buf) {
+        return 0;
+    }
+    int m = build_candidates(t9, dict, digits, buf, T9_PAGE_CAP);
+    int n = 0;
+    for (int i = offset; i < m && n < max; i++) {
+        out[n++] = buf[i];
+    }
+    free(buf);
+    return m;
 }
 
 /* ---- overlay -------------------------------------------------------- */

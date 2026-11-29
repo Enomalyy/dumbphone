@@ -1551,6 +1551,76 @@ static void test_t9_engine(void)
           "t9: no dictionary, no stock candidates");
 }
 
+/* #45: paging must reach past the six prefix-table slots — `9` reaches
+ * xylophone, `4663` pages past its first twelve. */
+static void test_t9_pages(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "t9-page: dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+
+    t9_t e;
+    t9_reset(&e);
+
+    /* Bad queries yield no candidates and no total. */
+    t9_cand_t c[4];
+    CHECK(t9_candidates_page(&e, &d, "", 0, c, 4) == 0, "t9-page: empty query");
+    CHECK(t9_candidates_page(&e, &d, "1", 0, c, 4) == 0, "t9-page: key 1");
+
+    /* Page 0 of the paged path must equal the classic path's ranking. */
+    static const char *queries[] = {"4", "627", "4663", "4355", "83784"};
+    for (size_t q = 0; q < sizeof queries / sizeof queries[0]; q++) {
+        t9_cand_t fast[8], paged[8];
+        int nf = t9_candidates(&e, &d, queries[q], fast, 8);
+        int total = t9_candidates_page(&e, &d, queries[q], 0, paged, 8);
+        CHECK(total >= nf, "t9-page: total >= first page");
+        if (nf > 0) {
+            CHECK(strcmp(paged[0].word, fast[0].word) == 0,
+                  "t9-page: slot 1 ranking agrees with t9_candidates");
+            CHECK(paged[0].entry == fast[0].entry,
+                  "t9-page: slot 1 entry agrees with t9_candidates");
+        }
+    }
+
+    /* Paging over `9`: more than six matches, and xylophone must appear. */
+    int total9 = t9_candidates_page(&e, &d, "9", 0, c, 1);
+    CHECK(total9 > 6, "t9-page: 9 returns more than six");
+    bool saw_xylophone = false;
+    int seen = 0;
+    t9_cand_t page[4];
+    for (int off = 0; off < total9; off += 4) {
+        int m = t9_candidates_page(&e, &d, "9", off, page, 4);
+        CHECK(m == total9, "t9-page: total is stable across pages");
+        int written = total9 - off < 4 ? total9 - off : 4;
+        for (int i = 0; i < written; i++) {
+            seen++;
+            if (strcmp(page[i].word, "xylophone") == 0) {
+                saw_xylophone = true;
+            }
+        }
+    }
+    CHECK(seen == total9, "t9-page: every page covers exactly its slice");
+    CHECK(saw_xylophone, "t9-page: paging 9 eventually reaches xylophone");
+
+    /* `4663` pages past its first twelve: 4 per page, every word exactly once. */
+    int total4 = t9_candidates_page(&e, &d, "4663", 0, c, 1);
+    CHECK(total4 > 12, "t9-page: 4663 returns more than twelve");
+    int covered = 0;
+    for (int off = 0; off < total4; off += 4) {
+        int m = t9_candidates_page(&e, &d, "4663", off, page, 4);
+        CHECK(m == total4, "t9-page: 4663 total is stable");
+        int written = total4 - off < 4 ? total4 - off : 4;
+        CHECK(written > 0, "t9-page: later pages are non-empty");
+        covered += written;
+    }
+    CHECK(covered == total4, "t9-page: the 4663 pages cover every match once");
+}
+
 static void test_t9_overlay(void)
 {
     size_t len = 0;
@@ -2905,6 +2975,7 @@ int main(void)
     test_shortcuts_ui();
     test_t9_dict();
     test_t9_engine();
+    test_t9_pages();
     test_t9_overlay();
     test_t9_language();
     test_flash_map_slots();

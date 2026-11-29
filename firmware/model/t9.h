@@ -113,6 +113,16 @@ int t9_digit_letters(t9_lang_t lang, char digit, char *out, size_t out_len);
 int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
                   t9_cand_t *out, int max);
 
+/* Paginated variant of the above (#45): the same ranking, but the caller can
+ * ask for one page of `max` candidates starting at `offset`. Returns the
+ * TOTAL number of candidates (best first), not the number written; write up
+ * to `max` entries into `out`. Short queries (1-3 digits) now use the
+ * bucket for the whole match set as well, so paging reaches past the six
+ * prefix-table slots. A result set larger than the internal cap (4096) is
+ * truncated best-first; the returned count is the truncated total. */
+int t9_candidates_page(t9_t *t9, const t9_dict_t *dict, const char *digits,
+                       int offset, t9_cand_t *out, int max);
+
 /* Overlay maintenance.
  *   t9_learn  — add (or refresh) a user word: this is what "Add" and a
  *               committed unknown word do; it outranks stock words next time.
