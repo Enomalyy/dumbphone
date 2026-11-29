@@ -73,7 +73,7 @@ static char g_chat_name[UI_CHAT_NAME_LEN];
 
 /* The header doubles as the page's touch back: with the softkey strip
  * replaced by the compose row (#25) there is no cap to press, so the caret +
- * name band goes back (the key path is BACK/SHOULDER-R as before). The page
+ * name band goes back (the key path is the right shoulder, BACK again (#46)). The page
  * does not navigate itself — the shell hands the callback in. */
 static void (*g_back_cb)(void);
 static lv_obj_t *g_hdr_tap;
@@ -81,12 +81,11 @@ static lv_obj_t *g_hdr_tap;
 /* The page's contextual keymap (spec §4). The compose row (#25) owns the
  * keys it needs through the page's raw-key hooks, so the keymap only keeps
  * the navigation the row declines: END goes home, and a BACK that the empty
- * editor did not take pops the page. SHOULDER-L is backspace and SHOULDER-R
- * is Whisper STT on this screen (issue #25's key map) — both consumed by
- * ui_compose before this table is consulted. */
+ * editor did not take pops the page. SHOULDER-L is backspace (consumed by
+ * ui_compose); SHOULDER-R is BACK (#46 — Whisper STT moved to `*`). */
 static const keymap_t km_conv = {
     .shoulder_l = ACT_NOOP,
-    .shoulder_r = ACT_NOOP,
+    .shoulder_r = ACT_GO_BACK,
     .center     = ACT_NOOP,
     .call       = ACT_NOOP,
     .end        = ACT_GOTO_HOME,

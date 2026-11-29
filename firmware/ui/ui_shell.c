@@ -27,6 +27,7 @@
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
 #include "model/contacts.h"   /* a shortcut that calls reads the book (#23)    */
+#include "model/call_log.h"    /* the call history (#46)                             */
 #include "model/messages.h"   /* ui_msg_set_clock: a frozen run stamps the seed */
 #include "model/settings.h"   /* the ringer glyph (#24) */
 #include "model/store.h"
@@ -620,6 +621,18 @@ static void show_typing_bar(void)
     lv_obj_center(sk_t_lbl[1]);
 }
 
+/* The strip's whole content, as one call: the typing bar if a field is
+ * focused, else the caps. All callers go through here so the two faces can
+ * never disagree. */
+static void sync_strip(void)
+{
+    if (g_typing_field) {
+        show_typing_bar();
+    } else {
+        update_softkeys(page_keymap());
+    }
+}
+
 static void build_softkey_bar(lv_obj_t *parent)
 {
     lv_obj_t *bar = lv_obj_create(parent);
@@ -685,18 +698,6 @@ static void build_softkey_bar(lv_obj_t *parent)
         lv_obj_set_style_text_font(sk_t_lbl[i], softkey_face(), 0);
         lv_obj_center(sk_t_lbl[i]);
         lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
-    }
-}
-
-/* The strip's whole content, as one call: the typing bar if a field is
- * focused, else the caps. All callers go through here so the two faces can
- * never disagree. */
-static void sync_strip(void)
-{
-    if (g_typing_field) {
-        show_typing_bar();
-    } else {
-        update_softkeys(page_keymap());
     }
 }
 
@@ -808,6 +809,26 @@ static lv_obj_t *page_contacts_build(void)
     return p ? ui_list_root(p) : NULL;
 }
 
+/* #46: CALL places the call on the selected row of the call history /
+ * contacts pages — the honest stub, same as the dial. */
+static void page_callhist_activate(void)
+{
+    list_page_t *p = page_lists[ROW_CALLHIST];
+    int sel = ui_list_sel(p);
+    if (sel < model_calls_count()) {
+        show_stub_title(model_call_name(sel));
+    }
+}
+
+static void page_contacts_activate(void)
+{
+    list_page_t *p = page_lists[ROW_CONTACTS];
+    int sel = ui_list_sel(p);
+    if (sel < model_contacts_count()) {
+        show_stub_title(model_contact_name(sel));
+    }
+}
+
 /* The stub page's content lives in ui_leaf.c; the push is navigation, so it
  * stays in a keymap/activate callback. */
 static lv_obj_t *page_stub_build(void)
@@ -903,10 +924,9 @@ static bool page_home_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     if (key >= HAL_KEY_UP && key <= HAL_KEY_RIGHT) {
         return fire_shortcut(key);   /* true only when one is assigned */
     }
-    /* #42 (Eli, 10:09): `0` is the quick-actions key wherever it is not a
-     * space, so on HOME it is the sheet's — 1-9 stay the dial's digits. A held
-     * digit is still the shortcut (#23). */
-    if (key <= HAL_KEY_DIGIT_0 || key > HAL_KEY_DIGIT_9) {
+    /* #46 (Eli, 13:11): on HOME `0` is a dial digit too — the sheet loses its
+     * HOME `0` trigger. A held digit is still the shortcut (#23). */
+    if (key < HAL_KEY_DIGIT_0 || key > HAL_KEY_DIGIT_9) {
         return false;
     }
     if (held_ms >= UI_LONG_PRESS_MS) {
@@ -1099,8 +1119,8 @@ const ui_page_t ui_pages[] = {
     { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL,               NULL,                NULL,                false,      NULL },
     { "shortcuts",  PAGE_SHORTCUTS,  UI_SCREEN_SHORTCUTS,page_shortcuts_build,page_shortcuts_keymap,page_shortcuts_activate,NULL,                ui_opts_shortcuts,    page_shortcuts_on_show,NULL,                 NULL,                NULL,                false,      NULL },
     { "shortcutpick",PAGE_SHORTCUT_PICK,UI_SCREEN_SHORTCUT_PICK,page_shortcutpick_build,page_shortcutpick_keymap,page_shortcutpick_activate,NULL,ui_opts_shortcuts,    page_shortcutpick_on_show,NULL,               NULL,                NULL,                false,      NULL },
-    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  NULL,                   NULL,                 ui_opts_callhist,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
-    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  NULL,                   NULL,                 ui_opts_contacts,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  page_callhist_activate,  NULL,                 ui_opts_callhist,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  page_contacts_activate,  NULL,                 ui_opts_contacts,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
     { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
     { "lock",       PAGE_NONE,       UI_SCREEN_LOCK,     page_lock_build,     ui_leaf_lock_keymap,  NULL,                   NULL,                 ui_opts_lock,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
     /* The conversation page (#25) replaces the softkey strip with the compose
@@ -1542,12 +1562,13 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
         /* configured long press (#23): the custom action already ran */
     } else if (key == HAL_KEY_DIGIT_0 && !ui_sidebar_is_open()) {
         /* #24 / #42: `0` opens the quick-actions sheet wherever it is not a
-         * space — on EVERY screen (HOME included; Eli settled the rule on
-         * 29/11 10:09), tap or hold. A configured shortcut still wins (it went
-         * first), and a page whose pad types a character (a focused field, the
-         * dial) consumed the key above — there `0` stays a space. A field that
-         * exists but is not focused does not count as typing: ui_messaging
-         * hands the unfocused `0` back for exactly this branch. */
+         * space — on every screen EXCEPT HOME (#46: `0` is a dial digit there,
+         * consumed by page_home_key above), tap or hold. A configured
+         * shortcut still wins (it went first), and a page whose pad types a
+         * character (a focused field, the dial) consumed the key above — there
+         * `0` stays a space. A field that exists but is not focused does not
+         * count as typing: ui_messaging hands the unfocused `0` back for
+         * exactly this branch. */
         ui_quick_open();
     } else {
         on_key(key);     /* short press, or unconfigured key         */

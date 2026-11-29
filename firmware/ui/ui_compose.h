@@ -11,12 +11,12 @@
  *
  *   OK            voice note   hold → record · double-press → lock · only
  *                               while the field is empty
- *   SHOULDER-R    Whisper STT  hold → dictate · double-press → lock; works
- *                               while a T9 word is being composed
+ *   *             Whisper STT  hold → dictate · double-press → lock; works
+ *                               while a T9 word is being composed (#46)
  *   SHOULDER-L    backspace, accelerated while held
  *   CALL (green)  send
- *   T9 keys       the shared field (ui_field): digits, 0, 1, *, #, OK-commit,
- *                 BACK-backspace
+ *   T9 keys       the shared field (ui_field): digits, 0, 1, #, OK-commit,
+ *                 BACK-backspace; `*` is dictation, candidates page on LEFT/RIGHT
  *
  * Every one of those also exists on the touch panel (see ui_capture.h for the
  * hold/lift/swipe-up/tap contract): the page is not done when only one path

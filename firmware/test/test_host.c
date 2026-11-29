@@ -1986,9 +1986,10 @@ static void lang_cb_stub(void *user)
 
 static void test_field_mode_cycle(void)
 {
-    /* #43: tap # cycles ABC -> T9 -> 123 -> ABC, in that order, and the
-     * composing word is kept across the cycle. The bar's left label is the
-     * same state. */
+    /* #43: tap # cycles T9 -> ABC -> 123 -> T9; the first step from the
+     * default is still the historical T9 -> ABC one, so every recipe that
+     * presses # once keeps landing on multi-tap. The bar's left label is
+     * the same state. */
     ui_field_t f;
     ui_field_init(&f, NULL, NULL);
 
@@ -1997,20 +1998,20 @@ static void test_field_mode_cycle(void)
           "field: the left label reads T9");
 
     ui_field_key(&f, HAL_KEY_HASH, 0, 0);
-    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_123,
-          "field: tap # from T9 lands on 123");
-    CHECK(strcmp(ui_field_mode_label(&f), "123") == 0,
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC,
+          "field: tap # from T9 lands on ABC");
+    CHECK(strcmp(ui_field_mode_label(&f), "ABC") == 0,
           "field: the label follows the mode");
 
     ui_field_key(&f, HAL_KEY_HASH, 0, 0);
-    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC,
-          "field: tap # from 123 lands on ABC");
-    CHECK(strcmp(ui_field_mode_label(&f), "ABC") == 0,
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_123,
+          "field: tap # from ABC lands on 123");
+    CHECK(strcmp(ui_field_mode_label(&f), "123") == 0,
           "field: the label follows the mode again");
 
     ui_field_key(&f, HAL_KEY_HASH, 0, 0);
     CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9,
-          "field: tap # from ABC lands back on T9");
+          "field: tap # from 123 lands back on T9");
     CHECK(strcmp(ui_field_mode_label(&f), "T9") == 0,
           "field: the label reads T9 again");
 }
@@ -2033,8 +2034,8 @@ static void test_field_mode_123(void)
 
     CHECK(ui_field_key(&f, HAL_KEY_HASH, 0, 400),
           "field: # is consumed in 123 mode");
-    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC,
-          "field: # in 123 mode cycles to ABC");
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9,
+          "field: # in 123 mode cycles to T9");
     CHECK(strcmp(ui_field_text(&f), "120") == 0,
           "field: the 123-mode digits are kept across the cycle");
 }
@@ -2088,11 +2089,10 @@ static void test_field_multitap(void)
     ui_field_t f;
     ui_field_init(&f, &e, &d);
 
-    /* ABC123: two taps take the cycle T9 -> 123 -> ABC, then 7 four times
-     * is s — cycling in place, not four letters. */
+    /* ABC: one tap takes the cycle T9 -> ABC, then 7 four times is s —
+     * cycling in place, not four letters. */
     field_key(&f, HAL_KEY_HASH, 1000);
-    field_key(&f, HAL_KEY_HASH, 1100);
-    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC, "field: two taps reach ABC");
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC, "field: one tap reaches ABC");
     uint32_t t = 1200;
     for (int i = 0; i < 4; i++) {
         field_key(&f, HAL_KEY_DIGIT_7, t);
@@ -2106,10 +2106,12 @@ static void test_field_multitap(void)
     field_key(&f, HAL_KEY_DIGIT_0, 9000);
     CHECK(strcmp(ui_field_text(&f), "sp ") == 0, "field: ABC space commits");
 
-    /* Back to T9 (one tap), then hold # on an UNRESOLVED word spells it —
-     * a resolved word is the language toggle now (test_field_lang_toggle). */
+    /* Back to T9 (ABC -> 123 -> T9: two taps), then hold # on an UNRESOLVED
+     * word spells it — a resolved word is the language toggle now
+     * (test_field_lang_toggle). */
+    field_key(&f, HAL_KEY_HASH, 9400);
     field_key(&f, HAL_KEY_HASH, 9500);
-    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9, "field: one tap returns to T9");
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9, "field: two taps return to T9");
     ui_field_clear(&f);
     field_type(&f, "9999", 10000);
     /* HOLD (not tap): the long press is what arms spelling. */

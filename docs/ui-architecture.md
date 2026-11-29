@@ -39,7 +39,7 @@ it matches the current model. Visual reference for the main-menu layout:
 
 | Page | How it opens | Contents / behaviour |
 |---|---|---|
-| **HOME** | boot / unlock / END from anywhere | Flat wallpaper + a widget row (DATE · UNREAD · BATTERY — real data only, no duplicated clock), **shortcuts** (#23): a **tap** on a T9 digit 1–9 opens the dial screen with that digit (#22), a **hold** is that digit's shortcut (a call or a page); an ASSIGNED arrow (← → ↑ ↓) fires its shortcut on a plain press and no longer navigates. `0` and the right shoulder (**back with nothing behind it**) open the quick-actions sheet, as does a pull-down from anywhere on HOME (#42). `CALL` key goes straight to the Calls page. `CENTER` opens the main menu; `END` ×2 = lock. |
+| **HOME** | boot / unlock / END from anywhere | Flat wallpaper + a widget row (DATE · UNREAD · BATTERY — real data only, no duplicated clock), **shortcuts** (#23): a **tap** on a T9 digit **0–9** opens the dial screen with that digit (#22), a **hold** is that digit's shortcut (a call or a page); an ASSIGNED arrow (← → ↑ ↓) fires its shortcut on a plain press and no longer navigates. The right shoulder (**back with nothing behind it**) opens the quick-actions sheet, as does a pull-down from anywhere on HOME (#42). `CALL` key goes straight to the Calls page. `CENTER` opens the main menu; `END` ×2 = lock. |
 | **MAIN MENU** | CENTER (OK) from HOME | Carousel **or** grid (toggle in settings; grid = classic 3×3 app layout). Top category strip cycled with **d-pad LEFT/RIGHT arrows**: **MESSAGING · CALLS · MAPS · SETTINGS**. **Messaging is the central/default selection.** Cycling a category live-swaps the item list below it (LG-VX reference layout: strip on top, items below). Up/Down + Center open items. |
 | — Messaging | | **Chats** (first option — straight into the unified WhatsApp chat-list interface from the concept art) · New Message · Others |
 | — Calls | | Call History · New Call · Contacts |
@@ -51,7 +51,7 @@ it matches the current model. Visual reference for the main-menu layout:
    both are just two renderings of the same `menu_t` data. |
 | **SETTINGS** | MAIN MENU category | Category tree; leaves are toggles/values. Includes: menu style (carousel/grid), call preference, the shortcut config. |
 | — Shortcuts | from SETTINGS, or the options sidebar | ONE canonical list page over the thirteen assignable keys (← → ↑ ↓, 1–9): the live assignment in each row's meta, CENTER opens a picker ((none) / five pages / the contact book), the picker's CENTER assigns and comes back. |
-| **DIAL** | a digit **tap** on HOME (#22) | The number line is the shared editor (NUM mode) over a ranked contact list: name found by its T9 key as well as by number, prefix matches first; OK / the right softkey / CALL place the call (the honest stub until R5b); BACK/END delete one digit, then leave for HOME. Empty number = the contact book. |
+| **DIAL** | a digit **tap** on HOME (#22) | The number line is the shared editor (NUM mode) over a ranked contact list: name found by its T9 key as well as by number, prefix matches first; OK and the green CALL key place the call (the honest stub until R5b); the right softkey is **back**; BACK/END delete one digit, then leave for HOME. Empty number = the contact book. |
 | **LOCKED** | END×2 on HOME | Flat readout (lock glyph, live clock, date, hint) — not a list. Any keypad key unlocks to HOME; every other key is inert. PIN entry is still open. |
 
 ## 3. App consolidation
@@ -656,10 +656,12 @@ Eli's key-map comments on the issue fix the behaviour.
   | control | key | behaviour |
   |---|---|---|
   | voice note | OK | hold → record · double-press → lock · only while the field is empty |
-  | Whisper STT | right shoulder | hold → dictate · double-press → lock; runs alongside T9 |
+  | Whisper STT | `*` | hold → dictate · double-press → lock; runs alongside T9 (#46) |
+  | back | right shoulder | pops the conversation (the header band is its touch twin) |
   | backspace | left shoulder | deletes; **repeats while held** through §14.8's engine (the page declares the key `repeatable`) |
   | send | green key | sends |
-  | T9 | the keypad | digits, `0`, `1`, `*`, `#`, OK-commit, BACK-backspace |
+  | T9 | the keypad | digits, `0`, `1`, `#`, OK-commit, BACK-backspace (candidate paging is LEFT/RIGHT) |
+  `*` is the dictation key on this page; candidate paging is LEFT/RIGHT (#46).
 - **Gestures are one state machine** (`ui/ui_capture.c`, display-free, 22 host checks): IDLE →
   RECORDING on the press; release → AWAITING for 350 ms (`UI_CAP_DOUBLE_MS`) — a press inside that
   window **locks** instead of stopping, and a press while locked stops and delivers. Touch is the
@@ -712,8 +714,7 @@ name is therefore found by typing the number a phone would encode it to — the 
 dialer.
 - **OK always has a target.** When nothing matches, the typed number is one row of its own
 ("Not saved"), so the call action is never inert; an empty number lists the whole book.
-- **The call is the honest stub.** OK, the green key and the right softkey (`ACT_CALL`) all reach
-the same activate path and open the titled stub the speed dials open. No audio, no modem, no call
+- **The call is the honest stub.** OK and the green CALL key reach the same activate path and open the titled stub the speed dials open; the right softkey is BACK (#46). No audio, no modem, no call
 written into the call log — that is R5b.
 - **Keys.** UP/DOWN never enter the number line (the row selection is the list's); BACK and END
 delete one digit and, on an empty number, leave for HOME (BACK pops, END goes home). Shoulder-L is
@@ -754,16 +755,16 @@ context-dependent, not per-screen special cases:
     system panel. HOME is the exception that proves the rule — it has nothing that scrolls, so its
     whole surface is the strip and a pull from anywhere on it is the sheet. That is the difference
     between a 28 px target and a phone-wide one.
-  - **`0`, wherever `0` is not a space.** A page whose pad types a character keeps the key (a focused
-    field, the dial); a field that merely EXISTS but is not focused (the messaging search box) hands
-    `0` back, and the shell opens the sheet. HOME included: there `0` is the sheet's key, while 1–9
-    stay the dial's digits. A configured shortcut still wins a hold (#23).
+  - **`0`, wherever `0` is not a space — except on HOME (#46).** A page whose pad types a character
+    keeps the key (a focused field, the dial); a field that merely EXISTS but is not focused (the
+    messaging search box) hands `0` back, and the shell opens the sheet. On HOME `0` is a dial digit
+    like 1–9 (#22). A configured shortcut still wins a hold (#23).
   - **Back where there is nothing to go back to.** The back key is the right shoulder; HOME is the
     bottom of the stack, so there the shoulder opens the sheet (its legend stays BACK).
 Closed by BACK, END, `0`, a shoulder press, or an upward swipe; a lock closes it.
 - **Golden scenes:** `quick` (the `0` tap), `quick-open-swipe` (the top-edge drag),
-`quick-from-home` (a held `0` on HOME), `quick-home-tap` / `quick-home-back` / `quick-home-swipe`
-(the three HOME triggers #42 added), `quick-bright` / `quick-volume` (touch on a track),
+`quick-from-home` (a held `0` on HOME), `quick-home-back` / `quick-home-swipe`
+(the HOME triggers #42 added; `dial-from-zero` is the `0` tap, #46), `quick-bright` / `quick-volume` (touch on a track),
 `quick-tap-icon` (a press on the speaker selects, does not zero), `quick-tap-sound` /
 `quick-silent` (the ringer tile), `quick-bar-vibrate` / `quick-bar-silent` (the status-bar glyph
 after closing), `quick-swipe-close` (the upward drag).

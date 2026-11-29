@@ -44,12 +44,11 @@ static DP_BIG_BSS ui_field_t   g_field;
 static list_page_t *g_page;
 static char g_number[UI_FIELD_NUM_MAX + 1];
 
-/* The dial page's keys. The right softkey and the green key both place the
- * call (issue #22: "the soft keys get a call action on the right"); going
- * back is BACK/END, which the key hook turns into digit deletion first. */
+/* The dial page's keys. The green key places the call (issue #22); the
+ * right softkey is BACK (#46 — the call key must not be duplicated there). */
 static const keymap_t km_dial = {
     .shoulder_l = ACT_OPEN_OPTIONS,
-    .shoulder_r = ACT_CALL,
+    .shoulder_r = ACT_GO_BACK,
     .center     = ACT_ACTIVATE,
     .call       = ACT_CALL,
     .end        = ACT_GOTO_HOME,

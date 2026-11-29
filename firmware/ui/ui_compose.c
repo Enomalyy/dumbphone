@@ -443,8 +443,9 @@ bool ui_compose_key_down(hal_key_t key, uint32_t now_ms)
         }
         return true;
     }
-    if (key == HAL_KEY_SHOULDER_R) {
-        /* Whisper STT: the right shoulder, and it runs alongside T9. */
+    if (key == HAL_KEY_STAR) {
+        /* Whisper STT: #46 (Eli, 13:11) moved this from the right shoulder
+         * onto `*` (hash was already T9; the shoulder is BACK again). */
         if (ui_capture_down(&g_stt_cap, now_ms)) {
             deliver_stt();   /* a locked dictation stops on this press (#41 B4) */
         } else {
@@ -471,7 +472,7 @@ bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
         return true;
     }
 
-    if (key == HAL_KEY_SHOULDER_R) {
+    if (key == HAL_KEY_STAR) {
         if (ui_capture_up(&g_stt_cap, now_ms)) {
             deliver_stt();
         } else {

@@ -91,18 +91,32 @@ static int cut_take(void)
     return 1;
 }
 
+/* The store's root directory. `DP_DATA_DIR` overrides it so several renders can
+ * run at once (the golden gate's worker pool): each process gets a private,
+ * empty store, exactly the state `rm -rf data/user` used to give a scene, and
+ * no two scenes share a directory. Unset — the normal run — it is ./data. */
+static const char *storage_root(void)
+{
+    const char *env = getenv("DP_DATA_DIR");
+    return (env && *env) ? env : STORAGE_ROOT;
+}
+
 static const char *part_dir(hal_storage_part_t part)
 {
-    return part == HAL_STORAGE_SYSTEM ? STORAGE_ROOT "/system" : STORAGE_ROOT "/user";
+    static char path[512];
+    snprintf(path, sizeof path, "%s/%s", storage_root(),
+             part == HAL_STORAGE_SYSTEM ? "system" : "user");
+    return path;
 }
 
 int hal_storage_init(void)
 {
-    char path[256];
-    snprintf(path, sizeof path, "%s/system", STORAGE_ROOT);
-    mkdir(STORAGE_ROOT, 0755);
+    char path[512];
+    const char *root = storage_root();
+    snprintf(path, sizeof path, "%s/system", root);
+    mkdir(root, 0755);
     mkdir(path, 0755);
-    snprintf(path, sizeof path, "%s/user", STORAGE_ROOT);
+    snprintf(path, sizeof path, "%s/user", root);
     mkdir(path, 0755);
     return 0;
 }

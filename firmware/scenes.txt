@@ -18,14 +18,6 @@
 # change). A line here is a promise: the frame exists and is made exactly
 # this way.
 #
-# Data is part of the recipe. Every scene whose screen renders chat data names
-# its own `--data` fixture: a scene must never read the machine's real, untracked
-# host/data/chats.json, or its committed frame could not be reproduced from a
-# clone (the gate's 38-frame hole, closed 29/11).
-# golden.sh pins fixtures/chats.sample.json for any scene that names none, so a
-# new recipe cannot quietly depend on the machine either. The RTL frame
-# (chat-hebrew) pins fixtures/chats.hebrew.json — invented Hebrew chats.
-#
 # EXCLUDED: browser-viewport.png — a live capture of just run-desktop's web
 # viewport (frame_server JPEG stream at 18 fps); it shows a running app, not
 # a frozen state, so it has no recipe and is not checked.
@@ -33,30 +25,30 @@
 # ---- panel frames (320x480 default geometry) ------------------------------
 home                    panel --screen home --data fixtures/chats.sample.json
 chat                    panel --screen chat --data fixtures/chats.sample.json
-family                  panel --screen chat --data fixtures/chats.sample.json --cycle right 1
-unread                  panel --screen chat --data fixtures/chats.sample.json --cycle right 2
-chat-tap-cat            panel --screen chat --data fixtures/chats.sample.json --tap 160 41
-favorites               panel --screen chat --data fixtures/chats.sample.json --cycle right 3
-archived                panel --screen chat --data fixtures/chats.sample.json --cycle right 4
-menu                    panel --screen menu
-menu-calls              panel --screen menu --cycle right 1
-menu-settings           panel --screen menu --cycle right 3
+family                  panel --screen chat --cycle right 1 --data fixtures/chats.sample.json
+unread                  panel --screen chat --cycle right 2 --data fixtures/chats.sample.json
+chat-tap-cat            panel --screen chat --tap 160 41 --data fixtures/chats.sample.json
+favorites               panel --screen chat --cycle right 3 --data fixtures/chats.sample.json
+archived                panel --screen chat --cycle right 4 --data fixtures/chats.sample.json
+menu                    panel --screen menu --data fixtures/chats.sample.json
+menu-calls              panel --screen menu --cycle right 1 --data fixtures/chats.sample.json
+menu-settings           panel --screen menu --cycle right 3 --data fixtures/chats.sample.json
 # Tappable category strip (spec §14.1): a tray-icon tap selects that
 # category through the same path as d-pad L/R, so these frames must match the
 # key-driven equivalents pixel-for-pixel.
-menu-tap-cat            panel --screen menu --tap 120 41
-menu-grid               panel --screen menu --menu-style grid
+menu-tap-cat            panel --screen menu --tap 120 41 --data fixtures/chats.sample.json
+menu-grid               panel --screen menu --menu-style grid --data fixtures/chats.sample.json
 # Grid style with the SHOULDER-L sidebar open — the §14.3 rework dropped the
 # old options-grid scene and left this combination uncovered; restored here.
-menu-grid-sidebar       panel --screen menu --menu-style grid --key shoulder-l
-menu-grid-maps          panel --screen menu --menu-style grid --cycle right 2
+menu-grid-sidebar       panel --screen menu --menu-style grid --key shoulder-l --data fixtures/chats.sample.json
+menu-grid-maps          panel --screen menu --menu-style grid --cycle right 2 --data fixtures/chats.sample.json
 # §14.2: the moving carousel — the selected category sits at panel centre.
 # Final states settle past the 200 ms slide (--settle 30); the mid-slide
 # frame freezes inside the settle window (--settle 8).
-menu-moving             panel --screen menu --menu-style moving
-menu-moving-calls       panel --screen menu --menu-style moving --cycle right 1 --settle 30
-menu-moving-mid         panel --screen menu --menu-style moving --key right --settle 8
-chat-moving             panel --screen chat --data fixtures/chats.sample.json --menu-style moving --cycle right 1 --settle 30
+menu-moving             panel --screen menu --menu-style moving --data fixtures/chats.sample.json
+menu-moving-calls       panel --screen menu --menu-style moving --cycle right 1 --settle 30 --data fixtures/chats.sample.json
+menu-moving-mid         panel --screen menu --menu-style moving --key right --settle 8 --data fixtures/chats.sample.json
+chat-moving             panel --screen chat --menu-style moving --cycle right 1 --settle 30 --data fixtures/chats.sample.json
 # The settings-tree screen is gone (spec §14.13, issue #15): the main menu's
 # SETTINGS category IS the settings list, so there is no `--screen settings`
 # — the old `settings`, `settings-grid` and `settings-light` frames were
@@ -70,26 +62,27 @@ shortcut-picker         panel --screen shortcuts --key down 4 --key ok
 # A hold that navigates: assign New Message to LEFT on the config page, go
 # home and press it — the shortcut, not navigation, is what runs.
 shortcut-arrow          panel --screen shortcuts --key ok --key down 1 --key ok --key end --key left --settle 20
-callhist                panel --screen callhist
-contacts                panel --screen contacts
-lock                    panel --screen lock
-stub                    panel --screen stub
-speeddial-mom           panel --screen home --data fixtures/chats.sample.json --key digit-1 --hold 800
-# The dial (#22) is a TAP on a digit; the hold above is the speed dial (#23).
-dial-from-home          panel --screen home --data fixtures/chats.sample.json --key digit-5
-call-key                panel --screen home --data fixtures/chats.sample.json --key call
-lock-from-chat          panel --screen chat --data fixtures/chats.sample.json --key end 2
-callhist-from-menu      panel --screen menu --cycle right 1 --activate 1
+callhist                panel --screen callhist --data fixtures/chats.sample.json
+contacts                panel --screen contacts --data fixtures/chats.sample.json
+lock                    panel --screen lock --data fixtures/chats.sample.json
+stub                    panel --screen stub --data fixtures/chats.sample.json
+heldpress-action        panel --screen home --key shoulder-l --hold 600 --data fixtures/chats.sample.json
+speeddial-mom           panel --screen home --key digit-1 --hold 800 --data fixtures/chats.sample.json
+# The dial (#22) is a TAP on a digit; the hold above is the speed dial.
+dial-from-home          panel --screen home --key digit-5 --data fixtures/chats.sample.json
+call-key                panel --screen home --key call --data fixtures/chats.sample.json
+lock-from-chat          panel --screen chat --key end 2 --data fixtures/chats.sample.json
+callhist-from-menu      panel --screen menu --cycle right 1 --activate 1 --data fixtures/chats.sample.json
 chat-hebrew             panel --screen chat --data fixtures/chats.hebrew.json --key down 1
-swipe-scroll            panel --screen chat --data fixtures/chats.sample.json --swipe up 120
+swipe-scroll            panel --screen chat --swipe up 120 --data fixtures/chats.sample.json
 # §14.4: uniform drag scroll — the other long lists, each scrolled past its
 # first screen with the same recipe (same dead zone, same 1:1 feel).
-callhist-scroll         panel --screen callhist --swipe up 120
-contacts-scroll         panel --screen contacts --swipe up 120
+callhist-scroll         panel --screen callhist --swipe up 120 --data fixtures/chats.sample.json
+contacts-scroll         panel --screen contacts --swipe up 120 --data fixtures/chats.sample.json
 # §14.8: held-down acceleration — DOWN held 1200 ms on the chat list; repeats
 # start after the dwell and accelerate to the floor, landing clamped on the
 # last row (jitter-safe: extra repeats only stay clamped).
-key-repeat              panel --screen chat --data fixtures/chats.sample.json --key down --hold 1200
+key-repeat              panel --screen chat --key down --hold 1200 --data fixtures/chats.sample.json
 # §14.7: the conversation page — opened from a chat row (--key down N
 # --key ok). --data pins the committed sample fixture so every thread is
 # deterministic on any machine (host/data/chats.json is real data, git-ignored).
@@ -150,79 +143,79 @@ compose-voice-touchlocked panel --screen chat --data fixtures/chats.compose.json
 # The number line is the SAME field (#34 P1b) in NUM mode: digits stay
 # digits, no ribbon, `*`/`#` reserved. Rows are the ranked matches from
 # model/dial.c — a name is found by its T9 key too (Mom = 666), prefix
-# matches first. CAPS read OPTIONS / OPEN / CALL.
+# matches first. CAPS read OPTIONS / OPEN / BACK (the green CALL key places the call).
 # Empty number: the whole contact book, best match first.
-dial                    panel --screen dial
+dial                    panel --screen dial --data fixtures/chats.sample.json
 # One digit: prefix-ranked names (School 724665, Rina 7462, Shmuel 746835)
 # outrank the numbers that merely contain a 7 (Mom, Dad, Work).
-dial-matches            panel --screen dial --key digit-7
+dial-matches            panel --screen dial --key digit-7 --data fixtures/chats.sample.json
 # Nothing matches: the typed number is the one row, so CALL always has a
 # target ("Not saved" is the honest second line).
-dial-nomatch            panel --screen dial --key digit-9 --key digit-9 --key digit-9
+dial-nomatch            panel --screen dial --key digit-9 --key digit-9 --key digit-9 --data fixtures/chats.sample.json
 # DOWN moves the row selection; the number line keeps the digits and keys.
-dial-selected           panel --screen dial --key digit-0 --key digit-5 --key down
+dial-selected           panel --screen dial --key digit-0 --key digit-5 --key down --data fixtures/chats.sample.json
 
-swipe-chat              panel --screen chat --data fixtures/chats.sample.json --swipe left 120
-swipe-menu              panel --screen menu --swipe left 120
-tap-row3                panel --screen chat --data fixtures/chats.sample.json --tap 160 217
-tap-menu-settings       panel --screen menu --cycle right 3 --tap 160 107
-key-down                panel --screen chat --data fixtures/chats.sample.json --key down
-options-home            panel --screen home --data fixtures/chats.sample.json --key shoulder-l
-options-menu            panel --screen menu --key shoulder-l
-options-menu-moved      panel --screen menu --key shoulder-l --key down
-options-callhist        panel --screen callhist --key shoulder-l
+swipe-chat              panel --screen chat --swipe left 120 --data fixtures/chats.sample.json
+swipe-menu              panel --screen menu --swipe left 120 --data fixtures/chats.sample.json
+tap-row3                panel --screen chat --tap 160 217 --data fixtures/chats.sample.json
+tap-menu-settings       panel --screen menu --cycle right 3 --tap 160 107 --data fixtures/chats.sample.json
+key-down                panel --screen chat --key down --data fixtures/chats.sample.json
+options-home            panel --screen home --key shoulder-l --data fixtures/chats.sample.json
+options-menu            panel --screen menu --key shoulder-l --data fixtures/chats.sample.json
+options-menu-moved      panel --screen menu --key shoulder-l --key down --data fixtures/chats.sample.json
+options-callhist        panel --screen callhist --key shoulder-l --data fixtures/chats.sample.json
 # The Display page, one press from the menu (issue #15's acceptance path):
 # cycle to the SETTINGS category, activate its first row.
-settings-display        panel --screen menu --cycle right 3 --key ok
+settings-display        panel --screen menu --cycle right 3 --key ok --data fixtures/chats.sample.json
 # Issue #21's acceptance: Brightness is the fifth row and its value column is
 # the duty the HAL reports — one press steps the lamp 100 -> 75 %.
-settings-brightness     panel --screen menu --cycle right 3 --key ok --key down --key down --key down --key down --key ok
+settings-brightness     panel --screen menu --cycle right 3 --key ok --key down --key down --key down --key down --key ok --data fixtures/chats.sample.json
 # The Theme submenu (issue #11): Display's Theme row is a menu entry now —
 # one more press opens the palette list, its rows named, ACTIVE marked.
-settings-theme          panel --screen menu --cycle right 3 --key ok --key ok
-settings-font           panel --screen menu --cycle right 3 --key ok --key down --key ok
-settings-font-header32  panel --screen menu --cycle right 3 --key ok --key down --key ok --font header:silk:32
+settings-theme          panel --screen menu --cycle right 3 --key ok --key ok --data fixtures/chats.sample.json
+settings-font           panel --screen menu --cycle right 3 --key ok --key down --key ok --data fixtures/chats.sample.json
+settings-font-header32  panel --screen menu --cycle right 3 --key ok --key down --key ok --font header:silk:32 --data fixtures/chats.sample.json
 # Issue #16's acceptance: the SAME face (Silkscreen) at two sizes at once —
 # Headers 32 and Text 20 — and its role page, where Face and Size are two
 # independent rows.
-settings-font-sizes     panel --screen menu --cycle right 3 --key ok --key down --key ok --font header:silk:32,text:silk:20
-settings-font-role      panel --screen menu --cycle right 3 --key ok --key down --key ok --key ok --font header:silk:32
-chat-light              panel --screen chat --data fixtures/chats.sample.json --theme light
-menu-light              panel --screen menu --theme light
+settings-font-sizes     panel --screen menu --cycle right 3 --key ok --key down --key ok --font header:silk:32,text:silk:20 --data fixtures/chats.sample.json
+settings-font-role      panel --screen menu --cycle right 3 --key ok --key down --key ok --key ok --font header:silk:32 --data fixtures/chats.sample.json
+chat-light              panel --screen chat --theme light --data fixtures/chats.sample.json
+menu-light              panel --screen menu --theme light --data fixtures/chats.sample.json
 # A new palette in situ on a rows page (issue #11): banded SURFACE, TEXT_DIM
 # and the selection fill all read off one table row — the light conversation
 # scene covers bubbles; rows prove the list renderer.
-menu-amber              panel --screen menu --theme amber
+menu-amber              panel --screen menu --theme amber --data fixtures/chats.sample.json
 # The MONO and SLATE palettes in situ on the rows page, same recipe as
 # menu-light/menu-amber — neither had a golden scene before.
-menu-mono               panel --screen menu --theme mono
-menu-slate              panel --screen menu --theme slate
-options-exec            panel --screen chat --data fixtures/chats.sample.json --key shoulder-l --key ok
+menu-mono               panel --screen menu --theme mono --data fixtures/chats.sample.json
+menu-slate              panel --screen menu --theme slate --data fixtures/chats.sample.json
+options-exec            panel --screen chat --key shoulder-l --key ok --data fixtures/chats.sample.json
 # §14.3: the one cycling Menu Style row, shown at its third value
 # (Display page: select Menu Style, activate twice from the CAROUSEL
 # default -> GRID -> MOVING).
-settings-menu-moving    panel --screen display --key down --key down --key ok --key ok
+settings-menu-moving    panel --screen display --key down --key down --key ok --key ok --data fixtures/chats.sample.json
 
 # ---- the T9 field (#34 P1b): docs/t9-keyboard-design.md §5 ---------------
 # Empty editor: the text line and its caret; no ribbon until a digit is typed.
-field                   panel --screen field
+field                   panel --screen field --data fixtures/chats.sample.json
 # 4663: exact collisions; slot 1 (good) is the exact group's best, so no
 # longer completion can ever take it.
-field-typing            panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3
+field-typing            panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3 --data fixtures/chats.sample.json
 # 466 has no exact match: the pills are prefix completions (drawn dimmed) and
 # the ribbon ends with + ADD.
-field-prefix            panel --screen field --key digit-4 --key digit-6 --key digit-6
+field-prefix            panel --screen field --key digit-4 --key digit-6 --key digit-6 --data fixtures/chats.sample.json
 # No candidate at all: the raw digits stay editable and + ADD is the only pill.
-field-add               panel --screen field --key digit-9 --key digit-9 --key digit-9 --key digit-9
+field-add               panel --screen field --key digit-9 --key digit-9 --key digit-9 --key digit-9 --data fixtures/chats.sample.json
 # HOLD # moves just this word into multi-tap: the ribbon steps aside, the mode
 # reads SPELL, and the space commits the word into the overlay.
-field-hold              panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key hash --hold 600
+field-hold              panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key hash --hold 600 --data fixtures/chats.sample.json
 # Backspace after a committed word deletes the space and re-hydrates 4663 (§5.3).
-field-back              panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-0 --key back
+field-back              panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-0 --key back --data fixtures/chats.sample.json
 # `1` pulls the auto-space back, attaches the mark and re-adds the space.
-field-punct             panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key digit-0 --key digit-1
+field-punct             panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key digit-0 --key digit-1 --data fixtures/chats.sample.json
 # ABC123: `#` switches the keyboard; each digit cycles its letters in place.
-field-abc               panel --screen field --key hash --key digit-4 2 --key digit-3 2 --key digit-5 3 --key digit-7
+field-abc               panel --screen field --key hash --key digit-4 2 --key digit-3 2 --key digit-5 3 --key digit-7 --data fixtures/chats.sample.json
 
 # ---- the messaging search box (#29) --------------------------------------
 # The box is the SAME field (#34 P1b) under the banner, bound to a live
@@ -249,34 +242,34 @@ search-pad              panel --screen chat --data fixtures/chats.sample.json --
 
 # ---- composed window frames (bezel + panel; the only check on the compose
 #      path — host/src/hal_sdl_display.c and host/src/bezel.c) --------------
-window-chat                     window --screen chat --data fixtures/chats.sample.json --press none --scale 1
-window-menu                     window --screen menu --press none --scale 1
-window-chat-digit-5             window --screen chat --data fixtures/chats.sample.json --press digit-5 --scale 1
-window-home-480x800             window --screen home --data fixtures/chats.sample.json --press none --scale 1 --geom 480x800
-window-chat-digit-5-240x320     window --screen chat --data fixtures/chats.sample.json --press digit-5 --scale 1 --geom 240x320
+window-chat                     window --screen chat --press none --scale 1 --data fixtures/chats.sample.json
+window-menu                     window --screen menu --press none --scale 1 --data fixtures/chats.sample.json
+window-chat-digit-5             window --screen chat --press digit-5 --scale 1 --data fixtures/chats.sample.json
+window-home-480x800             window --screen home --press none --scale 1 --geom 480x800 --data fixtures/chats.sample.json
+window-chat-digit-5-240x320     window --screen chat --press digit-5 --scale 1 --geom 240x320 --data fixtures/chats.sample.json
 
 # ---- non-default geometry frames (<name>-WxH.png, decisions §15) ----------
-home-240x320    panel --screen home --data fixtures/chats.sample.json --geom 240x320
-chat-240x320    panel --screen chat --data fixtures/chats.sample.json --geom 240x320
-menu-240x320    panel --screen menu --geom 240x320
-home-240x400    panel --screen home --data fixtures/chats.sample.json --geom 240x400
-chat-240x400    panel --screen chat --data fixtures/chats.sample.json --geom 240x400
-menu-240x400    panel --screen menu --geom 240x400
-home-320x240    panel --screen home --data fixtures/chats.sample.json --geom 320x240
-chat-320x240    panel --screen chat --data fixtures/chats.sample.json --geom 320x240
-menu-320x240    panel --screen menu --geom 320x240
-home-480x800    panel --screen home --data fixtures/chats.sample.json --geom 480x800
-chat-480x800    panel --screen chat --data fixtures/chats.sample.json --geom 480x800
-menu-480x800    panel --screen menu --geom 480x800
-home-480x640    panel --screen home --data fixtures/chats.sample.json --geom 480x640
-chat-480x640    panel --screen chat --data fixtures/chats.sample.json --geom 480x640
-menu-480x640    panel --screen menu --geom 480x640
-home-1280x720   panel --screen home --data fixtures/chats.sample.json --geom 1280x720
-chat-1280x720   panel --screen chat --data fixtures/chats.sample.json --geom 1280x720
-menu-1280x720   panel --screen menu --geom 1280x720
-home-200x350    panel --screen home --data fixtures/chats.sample.json --geom 200x350
-chat-200x350    panel --screen chat --data fixtures/chats.sample.json --geom 200x350
-menu-200x350    panel --screen menu --geom 200x350
+home-240x320    panel --screen home --geom 240x320 --data fixtures/chats.sample.json
+chat-240x320    panel --screen chat --geom 240x320 --data fixtures/chats.sample.json
+menu-240x320    panel --screen menu --geom 240x320 --data fixtures/chats.sample.json
+home-240x400    panel --screen home --geom 240x400 --data fixtures/chats.sample.json
+chat-240x400    panel --screen chat --geom 240x400 --data fixtures/chats.sample.json
+menu-240x400    panel --screen menu --geom 240x400 --data fixtures/chats.sample.json
+home-320x240    panel --screen home --geom 320x240 --data fixtures/chats.sample.json
+chat-320x240    panel --screen chat --geom 320x240 --data fixtures/chats.sample.json
+menu-320x240    panel --screen menu --geom 320x240 --data fixtures/chats.sample.json
+home-480x800    panel --screen home --geom 480x800 --data fixtures/chats.sample.json
+chat-480x800    panel --screen chat --geom 480x800 --data fixtures/chats.sample.json
+menu-480x800    panel --screen menu --geom 480x800 --data fixtures/chats.sample.json
+home-480x640    panel --screen home --geom 480x640 --data fixtures/chats.sample.json
+chat-480x640    panel --screen chat --geom 480x640 --data fixtures/chats.sample.json
+menu-480x640    panel --screen menu --geom 480x640 --data fixtures/chats.sample.json
+home-1280x720   panel --screen home --geom 1280x720 --data fixtures/chats.sample.json
+chat-1280x720   panel --screen chat --geom 1280x720 --data fixtures/chats.sample.json
+menu-1280x720   panel --screen menu --geom 1280x720 --data fixtures/chats.sample.json
+home-200x350    panel --screen home --geom 200x350 --data fixtures/chats.sample.json
+chat-200x350    panel --screen chat --geom 200x350 --data fixtures/chats.sample.json
+menu-200x350    panel --screen menu --geom 200x350 --data fixtures/chats.sample.json
 
 # Quick-actions sheet (#24): a full-panel overlay over whatever is on screen.
 # Opened by `0` on EVERY screen where `0` is not a space (#42, Eli's rule of
@@ -284,22 +277,22 @@ menu-200x350    panel --screen menu --geom 200x350
 # back to (HOME: its right shoulder), and by a downward pull — the status bar
 # on every screen, the whole surface on HOME, which has nothing that scrolls.
 # Closed by BACK/END/`0`, a shoulder press or an upward swipe.
-quick           panel --screen menu --key digit-0
-quick-open-swipe panel --screen menu --swipe down 200 4
-quick-from-home panel --screen home --data fixtures/chats.sample.json --key digit-0 --hold 600
-# The three HOME triggers #42 added, one frame each (before they landed the
-# tap opened the dial, the shoulder did nothing, and a pull from mid-screen
-# was not even a gesture).
-quick-home-tap   panel --screen home --data fixtures/chats.sample.json --key digit-0
-quick-home-back  panel --screen home --data fixtures/chats.sample.json --key shoulder-r
-quick-home-swipe panel --screen home --data fixtures/chats.sample.json --swipe down 200 100
-quick-bright    panel --screen menu --key digit-0 --tap 150 63
-quick-volume    panel --screen menu --key digit-0 --key down --tap 200 113
-quick-tap-sound panel --screen menu --key digit-0 --tap 277 198
+quick           panel --screen menu --key digit-0 --data fixtures/chats.sample.json
+quick-open-swipe panel --screen menu --swipe down 200 4 --data fixtures/chats.sample.json
+# (#46: a held `0` on HOME no longer opens the sheet — the frame is gone)
+# The two HOME triggers #42 added, one frame each (before they landed the
+# shoulder did nothing, and a pull from mid-screen was not even a gesture).
+# The `0` tap is NOT a sheet trigger any more (#46): it opens the dial.
+dial-from-zero    panel --screen home --key digit-0 --data fixtures/chats.sample.json
+quick-home-back  panel --screen home --key shoulder-r --data fixtures/chats.sample.json
+quick-home-swipe panel --screen home --swipe down 200 100 --data fixtures/chats.sample.json
+quick-bright    panel --screen menu --key digit-0 --tap 150 63 --data fixtures/chats.sample.json
+quick-volume    panel --screen menu --key digit-0 --key down --tap 200 113 --data fixtures/chats.sample.json
+quick-tap-sound panel --screen menu --key digit-0 --tap 277 198 --data fixtures/chats.sample.json
 # A press that lands on a slider's ICON selects the row and leaves the value
 # alone: the speaker at 70 %, not 0 % (the tap-target rule in ui_quick.c).
-quick-tap-icon panel --screen menu --key digit-0 --tap 20 113
-quick-silent    panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok
-quick-bar-vibrate panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok 2 --key back
-quick-bar-silent  panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok --key back
-quick-swipe-close panel --screen menu --key digit-0 --swipe up 200
+quick-tap-icon panel --screen menu --key digit-0 --tap 20 113 --data fixtures/chats.sample.json
+quick-silent    panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok --data fixtures/chats.sample.json
+quick-bar-vibrate panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok 2 --key back --data fixtures/chats.sample.json
+quick-bar-silent  panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok --key back --data fixtures/chats.sample.json
+quick-swipe-close panel --screen menu --key digit-0 --swipe up 200 --data fixtures/chats.sample.json

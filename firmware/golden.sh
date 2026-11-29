@@ -54,60 +54,85 @@ command -v magick >/dev/null 2>&1 || { echo "golden: ImageMagick (magick) not fo
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-n=0; fail=0; missing=0
-failed_scenes=""
+# ---- the worker pool -------------------------------------------------
+#
+# A scene is a whole process: boot the simulator, drive the keys, render one
+# frame, exit — and almost all of that wall time is the process sleeping
+# between simulated frames, not computing (a 132-scene run measures ~6 s of
+# CPU against ~2 min 15 s of wall clock). So the scenes run several at a time.
+# Each render gets its own empty store (`DP_DATA_DIR`), which is exactly what
+# the old `rm -rf data/user` per scene did — no scene can see another's state,
+# and the firmware/data/ directory is not touched at all any more.
+#
+# GOLDEN_JOBS overrides the width (default: one per core, at most 16).
+jobs=${GOLDEN_JOBS:-$(nproc 2>/dev/null || echo 4)}
+[ "$jobs" -gt 16 ] && jobs=16
+[ "$jobs" -lt 1 ] && jobs=1
 
+frames=(); kinds=(); flags_of=()
 while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|\#*) continue ;; esac
-    # read splits on any run of whitespace, so padded columns are fine;
-    # flags_str takes the rest of the line verbatim.
-    read -r frame kind flags_str <<< "$line"
-    [ -n "${flags_str:-}" ] || flags_str=""
+    read -r f_frame f_kind f_flags <<< "$line"
+    [ -n "${f_flags:-}" ] || f_flags=""
+    frames+=("$f_frame"); kinds+=("$f_kind"); flags_of+=("$f_flags")
+done < "$SCENES"
+n=${#frames[@]}
 
-    n=$((n + 1))
-    # Fresh user storage per scene: settings persist through hal_storage
-    # (spec §16.4), so a state-changing scene must not leak into the next.
-    rm -rf "$FW_DIR/data/user"
-
-    shot_flag=--shot
+# Seed every render with its own store and the pinned chat data (see the
+# header): a recipe that names no --data is rendered from the sample fixture.
+render_one() {
+    local idx=$1 frame=${frames[$1]} kind=${kinds[$1]} flags=${flags_of[$1]}
+    local shot_flag=--shot
     [ "$kind" = window ] && shot_flag=--shot-win
-
-    # Deterministic chat source (see the header): the machine's real list is
-    # never part of a frame. Scenes.txt names the source on its own lines; this
-    # is the safety net that keeps a future recipe from silently depending on
-    # whatever chats.json happens to be on this disk.
-    case " $flags_str " in
+    case " $flags " in
     *" --data "*) ;;
-    *) flags_str="$flags_str --data $FW_DIR/fixtures/chats.sample.json" ;;
+    *) flags="$flags --data $FW_DIR/fixtures/chats.sample.json" ;;
     esac
-
+    mkdir -p "$tmp/store-$idx"
     # shellcheck disable=SC2086  # flags are verbatim CLI words from scenes.txt
-    if ! "$BIN" $shot_flag "$tmp/frame.ppm" $flags_str --no-server >/dev/null 2>&1; then
+    if ! DP_DATA_DIR="$tmp/store-$idx" "$BIN" $shot_flag "$tmp/f$idx.ppm" \
+         $flags --no-server >/dev/null 2>"$tmp/err-$idx"; then
+        tail -3 "$tmp/err-$idx" > "$tmp/fail-$idx" 2>/dev/null || true
+    fi
+}
+
+running=0
+for ((i = 0; i < n; i++)); do
+    render_one "$i" &
+    running=$((running + 1))
+    if [ "$running" -ge "$jobs" ]; then
+        wait -n 2>/dev/null || wait
+        running=$((running - 1))
+    fi
+done
+wait
+
+# ---- verdicts, in scenes.txt order ----------------------------------
+fail=0
+failed_scenes=""
+
+for ((i = 0; i < n; i++)); do
+    frame=${frames[$i]}
+    ref="$SHOTS/$frame.png"
+    ppm="$tmp/f$i.ppm"
+
+    if [ -f "$tmp/fail-$i" ] || [ ! -f "$ppm" ]; then
         echo "FAIL $frame: render failed" >&2
         fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(render)"
         continue
     fi
-
-    ref="$SHOTS/$frame.png"
     # A scene with no committed frame yet is a failure when CHECKING (a frame
     # can never silently drop out) but not when UPDATING: update is the only
     # path allowed to name a frame, so it must be able to seed a new scene's
-    # frame too. (Before #41 B4 it could not, and the scene list could only
-    # grow by hand-writing a PNG outside the gate.)
+    # frame too.
     if [ ! -f "$ref" ] && [ "$mode" = check ]; then
         echo "FAIL $frame: no committed frame at $ref" >&2
         fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(missing)"
         continue
     fi
-    if [ -f "$ref" ]; then
-        magick "$ref" "$tmp/ref.ppm" >/dev/null 2>&1 || {
-            echo "FAIL $frame: cannot convert committed PNG to PPM" >&2
-            fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(convert)"
-            continue; }
-    fi
 
     if [ "$mode" = update ]; then
-        magick "$tmp/frame.ppm" -define png:exclude-chunk=date,time "$ref" \
+        magick "$ppm" -define png:exclude-chunk=date,time "$ref" \
             >/dev/null 2>&1 || {
             echo "FAIL $frame: cannot write $ref" >&2
             fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(write)"
@@ -116,21 +141,24 @@ while IFS= read -r line || [ -n "$line" ]; do
         continue
     fi
 
-    if ! cmp -s "$tmp/frame.ppm" "$tmp/ref.ppm"; then
+    magick "$ref" "$tmp/ref$i.ppm" >/dev/null 2>&1 || {
+        echo "FAIL $frame: cannot convert committed PNG to PPM" >&2
+        fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(convert)"
+        continue; }
+    if ! cmp -s "$ppm" "$tmp/ref$i.ppm"; then
         echo "FAIL $frame: differs from committed frame" >&2
         fail=$((fail + 1)); failed_scenes="$failed_scenes $frame"
     fi
-done < "$SCENES"
+done
 
 # Coverage: every committed frame must have a recipe (or be excluded).
 if [ "$mode" = check ]; then
     for png in "$SHOTS"/*.png; do
         name=${png##*/}
         covered=0
-        while IFS= read -r line || [ -n "$line" ]; do
-            case "$line" in ''|\#*) continue ;; esac
-            [ "${line%% *}" = "${name%.png}" ] && { covered=1; break; }
-        done < "$SCENES"
+        for frame in "${frames[@]}"; do
+            [ "$frame" = "${name%.png}" ] && { covered=1; break; }
+        done
         if [ "$covered" = 0 ]; then
             is_excluded=0
             for ex in $EXCLUDED; do

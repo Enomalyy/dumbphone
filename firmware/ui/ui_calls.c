@@ -33,6 +33,7 @@ static const keymap_t km_calls = {
     .end        = ACT_GOTO_HOME,
     .up         = ACT_MOVE_SEL_UP,
     .down       = ACT_MOVE_SEL_DOWN,
+    .call       = ACT_CALL,   /* #46: CALL places the call on the selection */
 };
 
 /* ------------------------------------------------------------------ */

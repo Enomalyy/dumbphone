@@ -549,3 +549,31 @@ buffer being one octet short.
 **Not yet written, deliberately:** `transport_sms.c` (needs `hal_modem.h`'s event contract on the
 board), the SMS compose/send seam (waits on #25's compose row), and reassembly policy — the codec
 reports `ref/total/seq`, the store decides what to do with parts that never complete.
+
+---
+
+## 27. The frames stop reading this machine's chats.json (29/11, issue #47)
+
+`firmware/host/data/chats.json` is git-ignored, holds Eli's **real** WAHA list (12 chats), and until
+now every scene with no `--data` rendered from it (`CHAT_DATA_PATH` in `host/CMakeLists.txt`). Two
+consequences, both bad: the committed `chat`/`home`/`unread` and panel-size frames were pictures of
+his correspondence — **published with the repo** — and from a clone the same scenes render the
+committed sample fixture instead, so 47 frames could not be reproduced and the gate was only green
+in this worktree (leg 25's finding).
+
+The cure (leg 26 started it before it was cut off): **`golden.sh` pins
+`fixtures/chats.sample.json`** for any recipe that names no `--data` — one place, so a new scene
+cannot quietly depend on this disk — and the recipes that read chat data say so themselves, because
+a line in `scenes.txt` is a promise about how its frame is made. `chat-hebrew` gets its own invented
+fixture (`fixtures/chats.hebrew.json`), so the RTL frame stops coming from real Hebrew messages.
+33 frames are re-shot from the sample data; that is a legitimate frame move (the data source is the
+change) and they are named in the commit.
+
+Rejected: passing `--data` on every recipe and no default (the belt is what makes the next recipe
+safe); and committing a "gate copy" of the real list (still his chats, still published).
+
+Measured: the tree renders identically with `host/data/chats.json` deleted; from a clean
+`git archive HEAD` checkout `just check` is 129 goldens AE=0 + 744 tests. Four dead scene lines
+(`speeddials`, `heldpress` and their `-cycled` variants) were dropped in the same commit: their pages
+left the registry with #23's slice and the lines had no committed frame, so they had been counting
+two permanent failures.
