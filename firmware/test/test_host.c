@@ -2208,6 +2208,28 @@ static void test_sms_pdu_deliver(void)
           "sms: TON 5 sender is unpacked as GSM-7 text");
     CHECK(strcmp(d.text, "How are you?") == 0, "sms: its body decodes too");
 
+    /* 6b. #41 B6: the septet count comes from the ADDRESS LENGTH (useful
+     * semi-octets), not from the octet count. 7 chars = 49 bits -> ndigits
+     * 13 -> 7 septets; the old (nbytes*8)/7 read 8 and appended the padding
+     * septet GSM-7 0x00 = '@' to every 7-character sender name. */
+    CHECK(sms_pdu_decode_deliver(
+              "00000DD0C3329B3D7EB70100006211924002218002C834",
+              &d) == SMS_PDU_OK, "sms: a 7-char alphanumeric sender decodes");
+    CHECK(strcmp(d.number, "Cellcom") == 0,
+          "sms: 7 chars stay 7 chars (no padding '@')");
+    CHECK(strcmp(d.text, "Hi") == 0 && d.ts == 1795918812u,
+          "sms: and the body still starts where it should");
+
+    /* 6c. #41 B6: Address-Length 0 still carries its Type-of-Address octet
+     * (TS 23.040 §9.1.2.5), so two octets are consumed, not one. Skipping one
+     * shifts PID/DCS/SCTS/UDL/UD by a byte and breaks the whole PDU. */
+    CHECK(sms_pdu_decode_deliver(
+              "0000000000006211924002218002C834",
+              &d) == SMS_PDU_OK, "sms: an empty sender address decodes");
+    CHECK(d.number[0] == '\0', "sms: an empty address is empty, not garbage");
+    CHECK(strcmp(d.text, "Hi") == 0 && d.ts == 1795918812u,
+          "sms: the empty address does not shift the rest of the PDU");
+
     /* 7. TP-STATUS-REPORT: the ack side of the store's scale. */
     CHECK(sms_pdu_decode_report(
               "0002070C91795214325476621192400221806211924002218000",

@@ -306,7 +306,10 @@ static int decode_address(const uint8_t *p, size_t avail, char *out, size_t out_
     out[0] = '\0';
     uint8_t ndigits = p[0];
     if (ndigits == 0) {
-        return 1;                       /* an empty address is legal */
+        /* TS 23.040 §9.1.2.5: Address-Length 0 still carries the one-octet
+         * Type-of-Address, so an empty address is two octets. Consuming one
+         * shifted PID/DCS/SCTS/UDL/UD by a byte (#41 B6). */
+        return avail < 2 ? SMS_PDU_ELEN : 2;
     }
     if (avail < 2) {
         return SMS_PDU_ELEN;
@@ -318,7 +321,11 @@ static int decode_address(const uint8_t *p, size_t avail, char *out, size_t out_
     }
 
     if (ton == 0x05) {                  /* alphanumeric: GSM-7 packed */
-        int septets = (int)((nbytes * 8) / 7);
+        /* The septet count is what the ADDRESS LENGTH counts: `ndigits` is
+         * the useful semi-octets, ceil(chars * 7 / 4), so chars =
+         * (ndigits * 4) / 7. Using the octet count instead added the padding
+         * septet — GSM-7 0x00 = '@' — to every 7-character sender (#41 B6). */
+        int septets = ((int)ndigits * 4) / 7;
         uint16_t len = 0;
         bool trunc = false;
         gsm7_to_utf8(p + 2, nbytes, 0, septets, out, out_max, &len, &trunc);
