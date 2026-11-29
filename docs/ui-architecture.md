@@ -606,6 +606,35 @@ values are refused by the model rather than clamped, so a corrupt file cannot le
 odd duty. The pixels are never pre-multiplied — that was #19's bug (it bit-truncated RGB565 and
 dirtied the golden buffer) — which also keeps every frame identical at the factory duty of 100 %.
 
+**14.15 The messaging search box (issue #29).**
+Messaging carries a search box **always**, directly under the banner, and it is the *same editor*
+as the compose row: `ui/ui_field.c` + `ui/ui_field_view.c`, bound to a live filter instead of a
+send. There is no second editor, no second caret and no second T9 state — that is the point of
+P1b, and the dial screen (#22) will be the third binding.
+
+- **One engine for the phone.** `ui/ui_typing.c` owns the `t9_t`, the base dictionary and the
+  language choice, so a word accepted in the lab page is a candidate in the search box and the
+  compose row. The field's overlay is the user's, not a page's.
+- **The band is the field's own footprint.** A page may reserve a header band through
+  `ui_list_set_head_h()`; the box reserves the text line (44 px) normally and line + ribbon
+  (96 px) while a T9 word is composing, so the rows take the rest of the panel and no font or row
+  token shrinks. `ui_list_head_y()` is where the band starts.
+- **Focus is visible.** While the list owns the keys the caret is not drawn (the box shows its
+  dim placeholder, "Search"); a tap on the line or any typing key focuses it. Keys while focused:
+  digits/`0`/`1`/`*`/`#`, OK (accept a candidate), `←`/`→` (move the pill — the category strip
+  keeps them while nothing is composing), BACK (backspace, then leave the box). **UP/DOWN never
+  enter the box** — the row selection is the list's, always. END leaves the page as everywhere.
+- **The filter is the matcher, not a second one.** `model/search.c` folds ASCII case and Hebrew
+  final forms and does a substring test; chats and contacts both match through it, and #22's dial
+  screen must reuse it. With a query active only hits survive: action and summary rows (New Chat,
+  Archived) step aside, a contact the query names with no conversation is its own row (inert until
+  #25's New Chat lands), and a category with no hit says "No matches" and echoes the query.
+- **A filter never outlives the screen**: the page's `on_show` clears the box, so returning from a
+  conversation never hides chats.
+- Golden scenes: `search-typing` (half-typed ABC query), `search-nomatch`, `search-focused` (the
+  tap), `search-ribbon` (the band growing for the ribbon), `search-contact`, `search-pad` (DOWN
+  moving the list while the box holds the query).
+
 ## 16. Structural work — folded from the outside review (26/11)
 
 `reorg-plan.md` was an outside proposal that sat *beside* the roadmap and did not count as plan.

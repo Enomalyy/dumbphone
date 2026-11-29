@@ -6,12 +6,17 @@
  * desktop) through the shared renderer as one item slice per category —
  * ALL / FAMILY / UNREAD / FAVORITES / ARCHIVED.
  *
- * Owns: the page's menu_t, its keymap, the category cycling state, and the
- * unread total (for widgets). Exposes: ui_messaging_build / page / keymap /
- * cycle_cat / unread_total (this header). Must not touch: the navigation
- * stack, the status/softkey bars, or any other screen.
+ * Owns: the page's menu_t, its keymap, the category cycling state, the unread
+ * total (for widgets), and the search box (#29) above the rows — the shared
+ * ui_field (#34 P1b) with a live filter bound to it. Exposes: ui_messaging_
+ * build / page / keymap / key / cycle_cat / unread_total (this header). Must
+ * not touch: the navigation stack, the status/softkey bars, or any other
+ * screen.
  */
 #pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
 
 #include "lvgl.h"
 #include "ui_keymap.h"
@@ -42,5 +47,29 @@ int ui_messaging_unread_total(void);
 
 /* The index (into the model's chat list) of the selected row in the
  * CURRENT category, or -1 for synthetic rows (New Chat / Archived /
- * no data). The shell uses it to open the conversation (spec §14.7). */
+ * no data / a contact hit / the empty search state). The shell uses it to
+ * open the conversation (spec §14.7). */
 int ui_messaging_selected_chat(void);
+
+/* ---- the search box (#29) ----------------------------------------------- */
+
+/* Raw-key hook, declared in the page's registry row (ui_pages.h): while the
+ * box holds the keys, digits/0/1/star/hash/OK/arrows/BACK go to it; UP/DOWN
+ * and (with nothing composing) LEFT/RIGHT stay the list's, and OK with
+ * nothing to accept still opens the selected chat. Typing a key with the
+ * list focused starts the search — tap is the finger's way in. */
+bool ui_messaging_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms);
+
+/* Empty the box and hand the keys back to the list — the page's on_show
+ * does this so a filter never hides chats behind a screen change. */
+void ui_messaging_clear_search(void);
+
+/* Is a query active (the box holds text, committed or composing)? */
+bool ui_messaging_search_active(void);
+
+/* The query the rows are filtered by ("" when the box is empty). */
+const char *ui_messaging_query(void);
+
+/* Appearance / geometry passes (the shell calls these with the rest). */
+void ui_messaging_restyle(void);
+void ui_messaging_relayout(void);

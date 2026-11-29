@@ -62,11 +62,36 @@ static void field_sync(ui_field_t *f)
         return;
     }
 
+    /* Footprint (#29): the caret is drawn only while the field has the keys,
+     * and the ribbon only while it has pills — the embedding page reserves
+     * exactly ui_field_height(), so the two can never disagree. */
+    if (f->focused) {
+        lv_obj_remove_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_set_height(f->root, ui_field_height(f));
+    if (ui_field_ribbon_shown(f)) {
+        lv_obj_remove_flag(f->ribbon, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(f->ribbon, LV_OBJ_FLAG_HIDDEN);
+    }
+
     /* The text line: committed text, then the word being composed. */
     char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
     snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
     ui_text_set(f->line, buf);
     lv_obj_update_layout(f->line);
+
+    /* The placeholder: shown only while the line is empty (committed text
+     * and composing word both empty), whatever the focus. */
+    if (f->placeholder && f->placeholder[0] && f->text[0] == '\0' &&
+        f->word[0] == '\0') {
+        ui_text_set(f->hint, f->placeholder);
+        lv_obj_remove_flag(f->hint, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(f->hint, LV_OBJ_FLAG_HIDDEN);
+    }
 
     int text_w = lv_obj_get_width(f->line);
     int cx = (ui_text_base_dir(buf) == LV_BASE_DIR_RTL)
@@ -86,6 +111,18 @@ static void field_sync(ui_field_t *f)
         } else {
             pill_apply(f, i, "", false, false, C_TEXT);
         }
+    }
+}
+
+static void on_line_tap(lv_event_t *e)
+{
+    /* A drag that started on the line is a scroll, not a tap. */
+    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+        return;
+    }
+    ui_field_t *f = (ui_field_t *)lv_event_get_user_data(e);
+    if (f && f->tap_cb) {
+        f->tap_cb(f, f->tap_user);
     }
 }
 
@@ -119,6 +156,17 @@ static void on_pill_tap(lv_event_t *e)
     field_sync(f);
 }
 
+static lv_obj_t *mk_hint(lv_obj_t *parent)
+{
+    lv_obj_t *lbl = lv_label_create(parent);
+    lv_obj_set_style_pad_all(lbl, 0, 0);
+    lv_obj_set_pos(lbl, FIELD_PAD_X, (FIELD_BOX_H - 20) / 2);
+    lv_obj_add_flag(lbl, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+    ui_text_set(lbl, "");
+    return lbl;
+}
+
 void ui_field_build(ui_field_t *f, lv_obj_t *parent, int x, int y, int w)
 {
     if (!f || !parent || f->root) {
@@ -137,6 +185,10 @@ void ui_field_build(ui_field_t *f, lv_obj_t *parent, int x, int y, int w)
     lv_obj_remove_flag(f->box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_style_radius(f->box, 0, 0);
     lv_obj_set_style_pad_all(f->box, 0, 0);
+    lv_obj_add_event_cb(f->box, on_line_tap, LV_EVENT_RELEASED, f);
+
+    /* The hint sits in the line's own spot and never takes a tap. */
+    f->hint = mk_hint(f->box);
 
     f->line = lv_label_create(f->box);
     lv_obj_set_style_text_font(f->line, ui_font_body_l(), 0);
@@ -185,6 +237,19 @@ void ui_field_build(ui_field_t *f, lv_obj_t *parent, int x, int y, int w)
     field_sync(f);
 }
 
+int ui_field_height(const ui_field_t *f)
+{
+    return ui_field_ribbon_shown(f) ? FIELD_BOX_H + FIELD_GAP_Y + PILL_H
+                                    : FIELD_BOX_H;
+}
+
+void ui_field_move(ui_field_t *f, int x, int y)
+{
+    if (f && f->root) {
+        lv_obj_set_pos(f->root, x, y);
+    }
+}
+
 void ui_field_refresh(ui_field_t *f)
 {
     if (!f || !f->root) {
@@ -204,6 +269,8 @@ void ui_field_restyle(ui_field_t *f)
     lv_obj_set_style_border_width(f->box, 2, 0);
     lv_obj_set_style_text_color(f->line, C_TEXT, 0);
     lv_obj_set_style_text_font(f->line, ui_font_body_l(), 0);
+    lv_obj_set_style_text_color(f->hint, C_TEXT_DIM, 0);
+    lv_obj_set_style_text_font(f->hint, ui_font_body_l(), 0);
     lv_obj_set_style_bg_color(f->caret, C_ACCENT, 0);
     lv_obj_set_style_bg_opa(f->caret, LV_OPA_COVER, 0);
     for (int i = 0; i < UI_FIELD_PILLS; i++) {

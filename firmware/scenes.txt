@@ -155,6 +155,29 @@ field-punct             panel --screen field --key digit-4 --key digit-6 --key d
 # ABC123: `#` switches the keyboard; each digit cycles its letters in place.
 field-abc               panel --screen field --key hash --key digit-4 2 --key digit-3 2 --key digit-5 3 --key digit-7
 
+# ---- the messaging search box (#29) --------------------------------------
+# The box is the SAME field (#34 P1b) under the banner, bound to a live
+# filter: typing starts the search, the list gets what is left of the panel,
+# and the D-pad stays the list's. These scenes pin the sample data so they
+# are deterministic (`chat` reads the machine's real chats.json).
+# Half-typed ABC query "bo": the filter runs per keystroke, before any word is
+# committed — Book Club and Neighbourhood are the substring hits.
+search-typing           panel --screen chat --data fixtures/chats.sample.json --key hash --key digit-2 2 --key digit-6 3
+# No hit at all: the honest empty state, naming the query.
+search-nomatch          panel --screen chat --data fixtures/chats.sample.json --key hash --key digit-7 2
+# A tap on the line is the finger's way in: the caret appears, the keys are
+# still the list's (nothing is typed yet).
+search-focused          panel --screen chat --data fixtures/chats.sample.json --tap 160 70
+# T9 composition grows the band exactly as far as the ribbon needs it: the
+# rows move down, the ribbon answers 4663, and nothing matches "good".
+search-ribbon           panel --screen chat --data fixtures/chats.sample.json --key digit-4 --key digit-6 --key digit-6 --key digit-3
+# The same query finds the PEOPLE the box names, not only chats: a contact
+# with no conversation is a row of its own (inert until New Chat lands).
+search-contact          panel --screen chat --data fixtures/chats.sample.json --key hash --key digit-6 2 --key digit-3 2 --key digit-8
+# Typing does not steal the D-pad: DOWN moved the row selection to hit 2
+# while the box still holds the query and the keys.
+search-pad              panel --screen chat --data fixtures/chats.sample.json --key hash --key digit-2 2 --key digit-6 3 --key down
+
 # ---- composed window frames (bezel + panel; the only check on the compose
 #      path — host/src/hal_sdl_display.c and host/src/bezel.c) --------------
 window-chat                     window --screen chat --press none --scale 1

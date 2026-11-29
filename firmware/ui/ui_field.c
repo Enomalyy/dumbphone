@@ -281,6 +281,11 @@ int ui_field_pill_count(const ui_field_t *f)
     return n > UI_FIELD_PILLS ? UI_FIELD_PILLS : n;
 }
 
+bool ui_field_ribbon_shown(const ui_field_t *f)
+{
+    return f && f->focused && ui_field_pill_count(f) > 0;
+}
+
 bool ui_field_pill_is_add(const ui_field_t *f, int i)
 {
     return pill_has_add(f) && i == ui_field_cand_slots(f);
@@ -542,6 +547,34 @@ void ui_field_init(ui_field_t *f, t9_t *engine, const t9_dict_t *dict)
     f->mode = UI_FIELD_MODE_T9;
     f->mt_key = HAL_KEY__COUNT;
     f->punct_idx = -1;
+    f->focused = true;   /* a field that IS the page owns the keys */
+}
+
+void ui_field_set_focus(ui_field_t *f, bool focused)
+{
+    if (f) {
+        f->focused = focused;
+    }
+}
+
+bool ui_field_focused(const ui_field_t *f)
+{
+    return f ? f->focused : false;
+}
+
+void ui_field_set_tap_cb(ui_field_t *f, ui_field_tap_cb cb, void *user)
+{
+    if (f) {
+        f->tap_cb = cb;
+        f->tap_user = user;
+    }
+}
+
+void ui_field_set_placeholder(ui_field_t *f, const char *text)
+{
+    if (f) {
+        f->placeholder = text;
+    }
 }
 
 void ui_field_clear(ui_field_t *f)

@@ -6,10 +6,12 @@
  * field first (digits, 0, 1, *, #, OK, arrows, BACK-as-backspace) and lets
  * the shell take anything the field declines (END, shoulders).
  *
- * The dictionary is the host's job or the device's: the simulator passes a
- * sample blob through ui_fieldlab_set_dict() before the UI thread starts;
- * on the device this page maps the real `t9_dict` / `t9_dict_he` partition.
- * No file I/O happens here, so the page behaves the same on both targets.
+ * The engine and the dictionary are the phone's, not this page's: they come
+ * from ui_typing.c so a word learned here is a candidate in the search box
+ * (#29) and the compose row (#25) too. The simulator binds its sample blob
+ * through ui_fieldlab_set_dict() before the UI thread starts; on the device
+ * ui_typing maps the real `t9_dict` / `t9_dict_he` partition. No file I/O
+ * happens in this page, so it behaves the same on both targets.
  */
 
 #include "ui_fieldlab.h"
@@ -17,11 +19,11 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "hal/hal_mem.h"   /* DP_BIG_BSS: the engine is 43 KB */
-#include "model/settings.h"
+#include "hal/hal_mem.h"   /* DP_BIG_BSS */
 #include "ui_field.h"
 #include "ui_geometry.h"
 #include "ui_theme.h"
+#include "ui_typing.h"
 
 /* Colours are ROLES (ui_theme.h); the theme table owns the values. */
 #define C_TEXT_DIM    ui_color(UI_ROLE_TEXT_DIM)
@@ -33,9 +35,6 @@
 #define LAB_MODE_W    66
 #define LAB_HINT_X    78
 
-static DP_BIG_BSS t9_t g_t9;        /* 43 KB: PSRAM on the chip, not DRAM */
-static DP_BIG_BSS t9_dict_t g_dict; /* opened from the partition when used */
-static const t9_dict_t *g_dict_p;   /* the one the field reads            */
 static DP_BIG_BSS ui_field_t g_field;
 static bool        g_inited;
 
@@ -48,25 +47,15 @@ static void ensure_init(void)
     if (g_inited) {
         return;
     }
-    t9_reset(&g_t9);
-    t9_lang_t lang = (model_settings()->keyboard_lang == MODEL_KB_HEBREW)
-                         ? T9_LANG_HEBREW : T9_LANG_LATIN;
-    t9_set_language(&g_t9, lang);
-
-    const t9_dict_t *dict = g_dict_p;
-    if (!dict) {
-        const char *label = (lang == T9_LANG_HEBREW) ? "t9_dict_he" : "t9_dict";
-        if (t9_dict_open_partition(&g_dict, label) == T9_DICT_OK) {
-            dict = &g_dict;
-        }
-    }
-    ui_field_init(&g_field, &g_t9, dict);
+    ui_field_init(&g_field, ui_typing_engine(), ui_typing_dict());
     g_inited = true;
 }
 
 void ui_fieldlab_set_dict(const t9_dict_t *dict)
 {
-    g_dict_p = dict;
+    /* One binding for the whole phone: the search box (#29) and the compose
+     * row (#25) type through the same engine. */
+    ui_typing_set_dict(dict);
 }
 
 /* The mode readout: T9 / ABC123 / SPELL, and the key legend beside it. */

@@ -688,6 +688,22 @@ static void page_home_activate(void)
     push_screen(UI_SCREEN_MENU);
 }
 
+/* The search box's state belongs to the page, and a filter must never
+ * outlive the screen: coming back to Messaging always starts on the whole
+ * list with the keys on the rows (#29). */
+static void page_chatlist_on_show(void)
+{
+    ui_messaging_clear_search();
+}
+
+/* The chat page owns a live text field (P1b's raw-key hook, #29): digits,
+ * 0/1, star, hash, OK, arrows and BACK go to the box while it holds the
+ * keys; everything it declines stays the page's or the shell's. */
+static bool page_chatlist_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    return ui_messaging_key(key, held_ms, now_ms);
+}
+
 static void page_chatlist_activate(void)
 {
     /* The selected chat row opens its CONVERSATION (spec §14.7): the model's
@@ -817,7 +833,7 @@ static void page_menu_on_show(void)
  * screen-enum order. */
 const ui_page_t ui_pages[] = {
     /* name         id               screen            build                keymap                activate                 cycle                  options              on_show              key                  */
-    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     NULL, NULL },
+    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     page_chatlist_on_show, page_chatlist_key },
     { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL, NULL },
     { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show, NULL },
     { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL, NULL },
@@ -1547,6 +1563,7 @@ static void appearance_apply(void)
 
     restyle_frame();
     ui_menu_restyle();
+    ui_messaging_restyle();   /* the search box (#29) */
     ui_sidebar_restyle();
     ui_home_restyle();
     ui_leaf_restyle();
@@ -1571,6 +1588,7 @@ static void relayout_all(void)
         }
     }
     ui_menu_relayout();
+    ui_messaging_relayout();  /* the search band (#29) follows the header */
     ui_home_relayout();
     ui_leaf_relayout();
     ui_chatview_relayout();

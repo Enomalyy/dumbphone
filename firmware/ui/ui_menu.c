@@ -84,6 +84,9 @@ struct ui_list_page {
     lv_obj_t *title_lbl;                 /* centered category title    */
     lv_obj_t *chev_l, *chev_r;           /* << >> cycling chevrons     */
     lv_obj_t *rows_box;                  /* scrollable row area        */
+    int       head_h;                    /* reserved band under the
+                                          * banner (page-owned widget,
+                                          * e.g. the search box, #29)  */
     ui_list_gesture_cb gesture_cb;       /* horizontal-swipe handler   */
     ui_list_cat_cb     cat_cb;           /* tray-cell tap -> setter    */
     ui_list_activate_cb activate_cb;     /* tap-activate handler       */
@@ -112,7 +115,7 @@ static int         g_pool_n = 0;
  * taller HEADERS face pushes the rows down instead of clipping the banner.
  * At the shipped preference this equals UI_ROWS_Y exactly, so no frame moves
  * (Eli, 27/11). */
-static int rows_y(void)
+static int header_h(void)
 {
     /* The banner sits in a slot that follows the HEADERS size: one pixel of
      * extra row space per pixel the preference is bigger than the shipped
@@ -123,6 +126,13 @@ static int rows_y(void)
     int px = ui_font_pref(UI_FONT_HEADER).px;
     int extra = px - UI_FONT_TITLE_PX;
     return ROWS_Y + (extra > 0 ? extra : 0);
+}
+
+/* Rows start under the banner AND under the page's reserved band. A page
+ * with no band (head_h == 0) is exactly where it always was. */
+static int rows_y(const list_page_t *p)
+{
+    return header_h() + (p ? p->head_h : 0);
 }
 
 /* Small label helpers                                                 */
@@ -745,7 +755,7 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
      * items than fit on screen; short lists simply never scroll. The box is
      * a native LVGL scroll target, so pointer drags (swipes) scroll it for
      * free once gestures are wired. */
-    int y0 = rows_y();   /* strip or title: both live in the header slot */
+    int y0 = rows_y(p);  /* strip or title: both live in the header slot */
     p->rows_box = lv_obj_create(p->root);
     lv_obj_set_size(p->rows_box, PANEL_W, CONTENT_H - y0);
     lv_obj_set_pos(p->rows_box, 0, y0);
@@ -898,7 +908,7 @@ void ui_menu_restyle(void)
          * size (rows_y): a size change must move them in the same pass, or
          * a 32 px banner overlaps them until the next relayout. */
         if (p->rows_box) {
-            int y0 = rows_y();
+            int y0 = rows_y(p);
             lv_obj_set_pos(p->rows_box, 0, y0);
             lv_obj_set_size(p->rows_box, PANEL_W, CONTENT_H - y0);
         }
@@ -944,7 +954,7 @@ void ui_menu_relayout(void)
         }
         lv_obj_set_size(p->root, PANEL_W, CONTENT_H);
         if (p->rows_box) {
-            int y0 = rows_y();
+            int y0 = rows_y(p);
             lv_obj_set_pos(p->rows_box, 0, y0);
             lv_obj_set_size(p->rows_box, PANEL_W, CONTENT_H - y0);
         }
@@ -997,6 +1007,43 @@ void ui_list_set_activate_cb(list_page_t *p, ui_list_activate_cb cb)
     if (p) {
         p->activate_cb = cb;
     }
+}
+
+/* Issue #29: reserve a band under the banner for a page-owned widget. The
+ * band is clamped so at least one row always fits; the rows box keeps its
+ * scroll position (its children are positioned relative to it, so moving the
+ * box moves the whole list). */
+void ui_list_set_head_h(list_page_t *p, int h)
+{
+    if (!p || !p->root) {
+        return;
+    }
+    int max = CONTENT_H - header_h() - ROW_H;
+    if (max < 0) {
+        max = 0;
+    }
+    if (h < 0) {
+        h = 0;
+    }
+    if (h > max) {
+        h = max;
+    }
+    if (p->head_h == h) {
+        return;
+    }
+    p->head_h = h;
+    if (p->rows_box) {
+        int y0 = rows_y(p);
+        lv_obj_set_pos(p->rows_box, 0, y0);
+        lv_obj_set_size(p->rows_box, PANEL_W, CONTENT_H - y0);
+    }
+    ensure_visible(p);
+}
+
+int ui_list_head_y(const list_page_t *p)
+{
+    (void)p;   /* the band starts where the banner slot ends, for every page */
+    return header_h();
 }
 
 const char *ui_list_selected_label(const list_page_t *p)

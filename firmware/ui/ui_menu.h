@@ -200,6 +200,19 @@ ui_list_gesture_cb ui_list_page_gesture_cb(const list_page_t *p);
  * shell wires it for every list page so a tap ends where CENTER does. */
 void ui_list_set_activate_cb(list_page_t *p, ui_list_activate_cb cb);
 
+/* ---- the header band (issue #29) ----------------------------------------
+ * A page may put one widget of its own between the banner and the rows (the
+ * messaging search box is the first). The page reserves `h` pixels for it:
+ * the rendered rows box starts `h` lower and loses that height, and the row
+ * scroll position is kept valid. The caller builds the widget itself under
+ * ui_list_root() at ui_list_head_y(). h == 0 restores the plain layout — a
+ * page that never calls this is pixel-identical to before the band existed. */
+void ui_list_set_head_h(list_page_t *p, int h);
+
+/* Where the band starts (page-root pixels): the rows' old top edge — the
+ * first y a page may draw its band widget at. */
+int ui_list_head_y(const list_page_t *p);
+
 #ifdef __cplusplus
 }
 #endif

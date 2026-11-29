@@ -58,6 +58,13 @@ typedef enum {
     UI_FIELD_MODE_ABC,       /* multi-tap: the digit key cycles letters */
 } ui_field_mode_t;
 
+struct ui_field;
+
+/* Tap on the text line (#29): a page with more than one target focuses its
+ * field here; a page that is nothing but a field ignores it. The callback
+ * may rebuild nothing — it only sets state; the caller refreshes. */
+typedef void (*ui_field_tap_cb)(struct ui_field *f, void *user);
+
 typedef struct ui_field {
     /* Committed text: what the user already accepted. */
     char text[UI_FIELD_TEXT_MAX + 1];
@@ -84,10 +91,20 @@ typedef struct ui_field {
 
     int  punct_idx;          /* '1' cycle position, -1 = not cycling   */
 
+    /* Focus (#29): a page with more than one target draws the caret only
+     * while the field holds the keys, and reserves only the height the
+     * ribbon actually takes. Defaults keep the lab page's look. */
+    bool           focused;
+    ui_field_tap_cb tap_cb;      /* tap on the line (#29 focus)          */
+    void           *tap_user;
+    const char     *placeholder; /* dim hint while empty (#29 "Search",
+                                  * #25 "Type a message"); NULL = none */
+
     /* The view (all NULL until ui_field_build()). */
     lv_obj_t *root;
     lv_obj_t *box;
     lv_obj_t *line;
+    lv_obj_t *hint;      /* the placeholder label (#29)                */
     lv_obj_t *caret;
     lv_obj_t *ribbon;
     lv_obj_t *pill[UI_FIELD_PILLS];
@@ -130,6 +147,31 @@ int             ui_field_pill_count(const ui_field_t *f);
 /* Redraw after the caller changed state through ui_field_key() (the key
  * handler is display-free; the view is synced here). No-op before build. */
 void ui_field_refresh(ui_field_t *f);
+
+/* Focus (#29). While unfocused the caret is not drawn (a page with a list
+ * under the box must show which target owns the keys) and no ribbon is
+ * shown. The state itself is display-free; call ui_field_refresh() after a
+ * change to apply it. Default: focused (a field that IS the page). */
+void ui_field_set_focus(ui_field_t *f, bool focused);
+bool ui_field_focused(const ui_field_t *f);
+
+/* Does the ribbon occupy space right now (focused and pills to show)? The
+ * embedding page sizes its header band from ui_field_height(). */
+bool ui_field_ribbon_shown(const ui_field_t *f);
+
+/* The field's current footprint: the text line alone, or the line plus the
+ * ribbon. The page reserves exactly this (see ui_list_set_head_h). */
+int  ui_field_height(const ui_field_t *f);
+
+/* Move the view (a page re-laying out its header band). */
+void ui_field_move(ui_field_t *f, int x, int y);
+
+/* A tap on the text line (touch is the field's focus affordance, #29). */
+void ui_field_set_tap_cb(ui_field_t *f, ui_field_tap_cb cb, void *user);
+
+/* A dim hint drawn inside the empty line ("Search", "Type a message"). The
+ * caller owns the string (a literal); NULL clears it. */
+void ui_field_set_placeholder(ui_field_t *f, const char *text);
 
 /* Theme / font / geometry changes: restyle in place, or re-lay out after the
  * content area moved (spec §14.9). Both are no-ops before build. */

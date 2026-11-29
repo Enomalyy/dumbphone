@@ -20,6 +20,7 @@
 #include "hal/hal_storage.h"
 #include "model/chat_model.h"
 #include "model/messages.h"
+#include "model/search.h"
 #include "model/settings.h"
 #include "model/sms_pdu.h"
 #include "model/store.h"
@@ -1885,12 +1886,40 @@ static void test_sms_pdu_encode(void)
           "sms: a zero part cap is refused");
 }
 
+/* ------------------------------------------------------------------ */
+/* model_search_match — the matcher every search box shares (#29, #22):*/
+/* folded substring, ASCII case and Hebrew final forms.                */
+/* ------------------------------------------------------------------ */
+
+static void test_search(void)
+{
+    CHECK(model_search_match("Book Club", "book"), "search: ascii lowercase hit");
+    CHECK(model_search_match("Book Club", "BOO"), "search: ascii case folded");
+    CHECK(model_search_match("Book Club", "ok c"), "search: mid-string hit");
+    CHECK(!model_search_match("Book Club", "zzz"), "search: a miss is a miss");
+    CHECK(model_search_match("Family", ""), "search: empty query matches all");
+    CHECK(model_search_match("Family", NULL), "search: NULL query matches all");
+    CHECK(!model_search_match(NULL, "x"), "search: NULL text cannot match");
+    CHECK(model_search_match(NULL, ""), "search: NULL text, no query");
+    CHECK(model_search_match("Book Club", "  boo "), "search: query spaces trimmed");
+    CHECK(model_search_match("Netanel", "net"), "search: prefix hit");
+    /* Hebrew: shalom ending in a FINAL mem matches a query written with the
+     * regular mem — the fold is what makes a typed name find its row. */
+    CHECK(model_search_match("\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d",
+                             "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9e"),
+          "search: hebrew final mem folded");
+    CHECK(!model_search_match("\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d",
+                              "\xd7\xa9\xd7\x9c\xd7\x94"),
+          "search: hebrew miss");
+}
+
 int main(void)
 {
     test_ui_text();
     test_ui_geometry();
     test_key_repeat();
     test_model_chats();
+    test_search();
     test_message_ts();
     test_gram();
     test_sync();
