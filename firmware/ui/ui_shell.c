@@ -56,6 +56,7 @@
 #include "ui_sidebar.h"
 #include "ui_settings.h"
 #include "ui_storage.h"
+#include "ui_messaging_settings.h"
 #include "ui_shortcuts.h"
 #include "ui_shell.h"
 #include "ui_text.h"
@@ -421,9 +422,9 @@ enum {
     ROW_CHATLIST = 0, ROW_HOME, ROW_MENU, ROW_DISPLAY, ROW_THEME,
     ROW_FONT, ROW_FONTDETAIL, ROW_SHORTCUTS, ROW_SHORTCUT_PICK, ROW_CALLHIST,
     ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV, ROW_FIELD, ROW_DIAL,
-    ROW_STORAGE,
+    ROW_STORAGE, ROW_MESSAGING_SETTINGS,
 };
-_Static_assert(ROW_STORAGE + 1 == UI_SCREEN_COUNT, "one registry row per screen");
+_Static_assert(ROW_MESSAGING_SETTINGS + 1 == UI_SCREEN_COUNT, "one registry row per screen");
 
 /* Forward decls: the input entry point (the soft-key bar re-enters it) and
  * the leaf-page openers, all defined further down. */
@@ -923,6 +924,22 @@ static void page_storage_activate(void)
     ui_list_refresh(p);
 }
 
+/* The Messaging settings page (#30) — same shape as Storage. */
+static lv_obj_t *page_messaging_settings_build(void)
+{
+    list_page_t *p = ui_list_build(content_area, ui_messaging_settings_page());
+    page_lists[ROW_MESSAGING_SETTINGS] = p;
+    return p ? ui_list_root(p) : NULL;
+}
+static const keymap_t *page_messaging_settings_keymap(void) { return ui_messaging_settings_keymap(); }
+static void page_messaging_settings_activate(void)
+{
+    list_page_t *p = page_lists[ROW_MESSAGING_SETTINGS];
+    ui_messaging_settings_activate(ui_list_sel(p));
+    ui_messaging_settings_refresh();
+    ui_list_refresh(p);
+}
+
 static lv_obj_t *page_dial_build(void)
 {
     list_page_t *p = ui_dial_build(content_area);
@@ -1227,6 +1244,7 @@ const ui_page_t ui_pages[] = {
      * line, the key hook owning digits / BACK / END, the rest the list's. */
     { "dial",       PAGE_DIAL,       UI_SCREEN_DIAL,     page_dial_build,     page_dial_keymap,     page_dial_activate,     NULL,                 ui_opts_dial,         NULL,                  page_dial_key,        NULL,                NULL,                false,      ui_dial_relayout },
     { "storage",    PAGE_STORAGE,    UI_SCREEN_STORAGE,  page_storage_build,  page_storage_keymap,  page_storage_activate,  NULL,                 ui_opts_storage,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "messaging",  PAGE_MESSAGING_SETTINGS, UI_SCREEN_MESSAGING_SETTINGS, page_messaging_settings_build, page_messaging_settings_keymap, page_messaging_settings_activate, NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
 };
 const int ui_page_count = ARRAY_LEN(ui_pages);
 _Static_assert(ARRAY_LEN(ui_pages) == UI_PAGE_COUNT,

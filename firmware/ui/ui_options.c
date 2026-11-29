@@ -97,6 +97,12 @@ static const opt_entry_t opts_storage[] = {
     { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
 };
 const opt_entry_t *ui_opts_storage(int *n) { *n = 1; return opts_storage; }
+
+/* Messaging page: back to the menu's SETTINGS category. */
+static const opt_entry_t opts_messaging_settings[] = {
+    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+};
+const opt_entry_t *ui_opts_messaging_settings(int *n) { *n = 1; return opts_messaging_settings; }
 const opt_entry_t *ui_opts_callhist(int *n)  { *n = 2; return opts_callhist; }
 const opt_entry_t *ui_opts_contacts(int *n)  { *n = 1; return opts_contacts; }
 const opt_entry_t *ui_opts_dial(int *n)      { *n = 2; return opts_dial; }

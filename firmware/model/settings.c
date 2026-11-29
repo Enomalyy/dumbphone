@@ -33,6 +33,7 @@ static const model_settings_t g_factory = {
     .sound      = MODEL_SOUND_LOUD,
     .volume     = 70,
     .softkeys   = true,
+    .msg_read_receipts = true,
     .wallpaper  = MODEL_WALLPAPER_NONE,
     .wallpaper_animate = true,
     /* The shipped font roles — Silkscreen 24 / VT323 24 / Pixelify 16,
@@ -201,6 +202,12 @@ void model_settings_set_volume(uint8_t percent)
     save();
 }
 
+void model_settings_set_msg_read_receipts(bool on)
+{
+    g_settings.msg_read_receipts = on;
+    save();
+}
+
 void model_settings_set_softkeys(bool shown)
 {
     if (g_settings.softkeys == shown) {
@@ -305,6 +312,7 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "sound=%u\n", s->sound);
     app(buf, sizeof buf, &off, "volume=%u\n", s->volume);
     app(buf, sizeof buf, &off, "softkeys=%d\n", s->softkeys ? 1 : 0);
+    app(buf, sizeof buf, &off, "msg_read_receipts=%d\n", s->msg_read_receipts ? 1 : 0);
     app(buf, sizeof buf, &off, "wallpaper=%u\n", s->wallpaper);
     app(buf, sizeof buf, &off, "wallpaper_animate=%d\n", s->wallpaper_animate ? 1 : 0);
     for (int r = 0; r < MODEL_SETTINGS_FONT_ROLES; r++) {
@@ -385,6 +393,8 @@ int model_settings_load(void)
                 }
             } else if (strcmp(key, "softkeys") == 0) {
                 g_settings.softkeys = (atoi(val) != 0);
+            } else if (strcmp(key, "msg_read_receipts") == 0) {
+                g_settings.msg_read_receipts = (atoi(val) != 0);
             } else if (strcmp(key, "wallpaper") == 0) {
                 v = atoi(val);
                 if (v >= 0 && v < MODEL_WALLPAPER_COUNT) {

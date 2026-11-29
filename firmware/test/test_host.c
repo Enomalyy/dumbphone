@@ -447,6 +447,7 @@ static void test_model_settings(void)
     model_settings_reset();
     const model_settings_t *s = model_settings();
     CHECK(s->softkeys == true, "settings: factory softkeys on");
+    CHECK(s->msg_read_receipts == true, "settings: factory read receipts on");
     CHECK(s->menu_style == MODEL_MENU_CAROUSEL, "settings: factory menu carousel");
     CHECK(s->shortcut[4].kind == MODEL_SK_CONTACT && s->shortcut[4].value == 0,
           "settings: factory T9-1 dials contact 0 (Mom)");
@@ -457,6 +458,7 @@ static void test_model_settings(void)
     model_settings_set_menu_style(MODEL_MENU_GRID);
     model_settings_set_theme(MODEL_THEME_LIGHT);
     model_settings_set_softkeys(false);
+    model_settings_set_msg_read_receipts(false);
     model_settings_set_font(0, 3, 32);   /* Headers  Jersey 32 */
     model_settings_set_font(1, 3, 20);   /* Text     Jersey 20 */
     model_settings_set_font(2, 0, 20);   /* Subtext  VT323  20 */
@@ -477,6 +479,7 @@ static void test_model_settings(void)
     CHECK(s->menu_style == MODEL_MENU_GRID, "settings: menu style round-trip");
     CHECK(s->theme == MODEL_THEME_LIGHT, "settings: theme round-trip");
     CHECK(s->softkeys == false, "settings: softkeys round-trip");
+    CHECK(s->msg_read_receipts == false, "settings: read receipts round-trip");
     CHECK(s->fonts[0].face == 3 && s->fonts[0].px == 32,
           "settings: header font round-trip");
     CHECK(s->fonts[1].face == 3 && s->fonts[1].px == 20,

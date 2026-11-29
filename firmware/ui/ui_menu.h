@@ -58,6 +58,7 @@ typedef enum {
     PAGE_SHORTCUT_PICK, /* Shortcuts > a key's picker (#23)            */
     PAGE_DIAL,          /* the dial screen (#22): number line + matches */
     PAGE_STORAGE,       /* Settings > Storage (issue #50): flash + SD   */
+    PAGE_MESSAGING_SETTINGS, /* Settings > Messaging (issue #30)        */
 } page_id_t;
 
 /* One row of a list page. `sub`, `meta` and `badge` are optional: the

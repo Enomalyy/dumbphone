@@ -77,6 +77,7 @@ static menu_item_t cat_settings[] = {
     { .label = "Call Preference", .icon = I_PHONE,   .target = PAGE_NONE },
     { .label = "Shortcuts",       .icon = I_BOLT,    .target = PAGE_SHORTCUTS },
     { .label = "Storage",         .icon = I_ARCHIVE, .target = PAGE_STORAGE },
+    { .label = "Messaging",      .icon = I_COMMENT, .target = PAGE_MESSAGING_SETTINGS },
 };
 
 /* The settings row (a setting_id_t) each SETTINGS-category item stands for,
@@ -87,6 +88,7 @@ static const setting_id_t cat_settings_rows[] = {
     SETTING_CALL_PREF,
     SETTING_SHORTCUTS,
     SETTING_STORAGE,
+    SETTING_MESSAGING,
 };
 
 #define ARRAY_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))

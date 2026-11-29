@@ -1,0 +1,77 @@
+/*
+ * ui_messaging_settings.c — the Messaging settings page (#30).
+ *
+ * Rows are value rows: CENTER toggles the model value and the row's meta
+ * column shows the new state. This page is the overflow for rarely-changed
+ * messaging settings — anything that needs a real page lands here only
+ * once it works (the header rule).
+ */
+
+#include "model/settings.h"
+#include "ui/ui_messaging_settings.h"
+#include "ui/ui_icons.h"
+#include "ui/ui_keymap.h"
+
+/* Row enum — value rows. */
+enum {
+    MSG_ROW_READ_RECEIPTS = 0,
+    N_MSG_ROWS
+};
+
+static const keymap_t km_msg = {
+    .shoulder_l = ACT_OPEN_OPTIONS,
+    .shoulder_r = ACT_GO_BACK,
+    .center     = ACT_ACTIVATE,
+    .end        = ACT_GOTO_HOME,
+    .up         = ACT_MOVE_SEL_UP,
+    .down       = ACT_MOVE_SEL_DOWN,
+};
+
+static menu_item_t g_msg_items[N_MSG_ROWS] = {
+    { .label = "Read receipts", .icon = I_COMMENT, .target = PAGE_NONE },
+};
+
+static menu_t g_msg_page = {
+    .title   = "MESSAGING",
+    .items   = g_msg_items,
+    .n_items = N_MSG_ROWS,
+    .sel     = 0,
+    .cats    = NULL,
+    .n_cats  = 0,
+    .cat_sel = 0,
+    .keys    = km_msg,
+};
+
+static void refresh(void)
+{
+    g_msg_items[MSG_ROW_READ_RECEIPTS].meta =
+        model_settings()->msg_read_receipts ? "ON" : "OFF";
+}
+
+menu_t *ui_messaging_settings_page(void)
+{
+    refresh();
+    return &g_msg_page;
+}
+
+void ui_messaging_settings_activate(uint8_t sel)
+{
+    if (sel >= N_MSG_ROWS) {
+        return;
+    }
+    switch (sel) {
+    case MSG_ROW_READ_RECEIPTS:
+        model_settings_set_msg_read_receipts(!model_settings()->msg_read_receipts);
+        break;
+    }
+}
+
+void ui_messaging_settings_refresh(void)
+{
+    refresh();
+}
+
+const keymap_t *ui_messaging_settings_keymap(void)
+{
+    return &km_msg;
+}
