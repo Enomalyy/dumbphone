@@ -4,7 +4,7 @@
  * The five write-up types (Horizon / Automata / Architecture / Oscilloscope /
  * Pet) are drawn as a coarse virtual grid at 4 device px per virtual cell
  * (320x480 -> 80x120), never scaled, never interpolated. This file implements
- * the framework + the first two generators (Horizon, Automata).
+ * the framework + the five generators (Horizon, Automata, Architecture, Oscilloscope, Pet).
  *
  * Rules the generator honours:
  *   - Palette comes from UI_ROLE_* only (just check-colours fails the build
@@ -31,10 +31,13 @@ typedef enum {
     UI_WP_NONE = 0,
     UI_WP_HORIZON = 1,
     UI_WP_AUTOMATA = 2,
-    UI_WP_COUNT   /* = 3 */
+    UI_WP_ARCHITECTURE = 3,
+    UI_WP_OSCILLOSCOPE = 4,
+    UI_WP_PET = 5,
+    UI_WP_COUNT   /* = 6 */
 } ui_wp_type_t;
 
-/* Human names for the picker ("NONE" / "HORIZON" / "AUTOMATA"). */
+/* Human names for the picker ("NONE" ... "PET"). */
 const char *ui_wallpaper_name(int type);
 
 /* The selected type (0 = NONE). */

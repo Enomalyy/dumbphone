@@ -319,3 +319,6 @@ home-wp-horizon-light  panel --screen home --theme light --data fixtures/chats.s
 settings-storage        panel --screen storage
 storage-sd-absent       panel --screen storage --sd-present 0
 storage-full            panel --screen storage --flash-size 4096 --key down 4 --key ok 3
+home-wp-architecture  panel --screen home --data fixtures/chats.sample.json --wallpaper architecture --wallpaper-seed 42
+home-wp-oscilloscope  panel --screen home --data fixtures/chats.sample.json --wallpaper oscilloscope --wallpaper-seed 42
+home-wp-pet  panel --screen home --data fixtures/chats.sample.json --wallpaper pet --wallpaper-seed 42

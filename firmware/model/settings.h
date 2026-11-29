@@ -122,10 +122,13 @@ typedef struct {
 
 /* The wallpaper choice (#31): the type id is numerically identical to
  * ui_wallpaper's UI_WP_* (the UI casts at the boundary, like theme). */
-#define MODEL_WALLPAPER_NONE    0
-#define MODEL_WALLPAPER_HORIZON 1
-#define MODEL_WALLPAPER_AUTOMATA 2
-#define MODEL_WALLPAPER_COUNT   3
+#define MODEL_WALLPAPER_NONE      0
+#define MODEL_WALLPAPER_HORIZON   1
+#define MODEL_WALLPAPER_AUTOMATA  2
+#define MODEL_WALLPAPER_ARCHITECTURE 3
+#define MODEL_WALLPAPER_OSCILLOSCOPE 4
+#define MODEL_WALLPAPER_PET       5
+#define MODEL_WALLPAPER_COUNT     6
 
 /* The live settings — one home for every value the user can change. Seeded
  * with the factory defaults at process start (the state every golden frame

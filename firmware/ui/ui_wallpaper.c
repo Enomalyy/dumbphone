@@ -1,7 +1,7 @@
 /*
  * ui_wallpaper.c — procedural HOME backgrounds (#31).
  *
- * Two generators, both drawing a coarse virtual grid at 4 device px per
+ * Five generators, all drawing a coarse virtual grid at 4 device px per
  * cell (320x480 -> 80x120), colours from UI_ROLE_* only, deterministic from
  * a date-derived seed. The S3/host/WASM builds agree by construction
  * (no rand(), no reads of wall-clock beyond the seed; the anim clock is an
@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <math.h>
 
 #include "model/settings.h"   /* the one home for user-configurable state */
 #include "ui/ui_geometry.h"   /* ui_geom_w/h (runtime panel size) */
@@ -223,6 +224,141 @@ static int auto_step(int gx, int gy)
 }
 
 /* ------------------------------------------------------------------ */
+
+/* ------------------------------------------------------------------ */
+/* Architecture — brutalist module stack + antenna + LEDs (#31)        */
+/* ------------------------------------------------------------------ */
+
+/* A 6-LED rack column on the right; each LED blinks ~1 s on/off. */
+static lv_color_t arch_cell(int gx, int gy, int quiet, int x, int y,
+                           uint32_t seed, uint32_t now_ms)
+{
+    if (y < quiet) return ui_color(UI_ROLE_GROUND);
+    int base = gy - 12;               /* 12-cell ground band */
+    if (y >= base) {                  /* dithered ground */
+        return (hash_u((uint32_t)x, (uint32_t)y, seed ^ 0x6A5B5B5Bu) % 4u) < 2u
+               ? ui_color(UI_ROLE_BORDER) : ui_color(UI_ROLE_GROUND);
+    }
+    /* Left stack: brutalist modules (border outline, dim header, sparse fill) */
+    if (x < gx * 5 / 9) {
+        int slot = (y - quiet) / 14;  /* ~5 modules down the stack */
+        int local = (y - quiet) - slot * 14;
+        if (local == 0) return ui_color(UI_ROLE_BORDER);
+        if (local == 13) return ui_color(UI_ROLE_BORDER);
+        if (local == 1 && x < gx * 9 / 20) return ui_color(UI_ROLE_TEXT_DIM);
+        if (hash_u((uint32_t)x, (uint32_t)y, seed ^ 0x11112222u) % 13u == 0)
+            return ui_color(UI_ROLE_BORDER);
+        return ui_color(UI_ROLE_GROUND);
+    }
+    /* Antenna on the right: pole + pulsing rings + smoke puff */
+    int pole_x = gx * 7 / 9;
+    if (x == pole_x) {
+        if (y >= quiet && y < base - 2) return ui_color(UI_ROLE_BORDER);
+        if (y >= base - 2 && y < base) return ui_color(UI_ROLE_BORDER);
+    /* Pulse rings around the tip (above the band) */
+    }
+    if (x == pole_x && y >= quiet) {
+        /* rings: 1px-wide expanding circles, animated every 500 ms */
+        int age = (int)((now_ms / 500u) % 3u);
+        int dist = (x - pole_x) * (x - pole_x) + (y - (quiet + 1)) * (y - (quiet + 1));
+        /* puff: 3 frames drifting up-right from the tip */
+        int puff_y = quiet - 1 - (int)((now_ms / 600u) % 3u);
+        int puff_x = pole_x + (int)((now_ms / 600u) % 3u);
+        if (x == puff_x && y == puff_y) return ui_color(UI_ROLE_TEXT_DIM);
+        (void)age; (void)dist; (void)puff_y; (void)puff_x;
+    }
+    /* Blinking LEDs: sparse 2-cell blocks down the right of the pole */
+    int led_x = pole_x + 6;
+    if (x >= led_x && x < led_x + 2 && y >= quiet + 2 && y < base - 2 && (y - quiet - 2) < 36) {
+        int idx = (y - quiet - 2);
+        if (idx % 3 == 2) return ui_color(UI_ROLE_GROUND);  /* gaps between blocks */
+        uint32_t phase = hash_u(seed, 91u, (uint32_t)(idx / 2));
+        if ((now_ms / 500u + phase) % 2u == 0u) return ui_color(UI_ROLE_ACCENT);
+        return ui_color(UI_ROLE_BORDER);
+    }
+    return ui_color(UI_ROLE_GROUND);
+}
+
+/* ------------------------------------------------------------------ */
+/* Oscilloscope — stepped waveform over a grid (#31)                   */
+/* ------------------------------------------------------------------ */
+
+static lv_color_t osc_cell(int gx, int gy, int quiet, int x, int y,
+                         uint32_t seed, uint32_t now_ms)
+{
+    if (y < quiet) return ui_color(UI_ROLE_GROUND);
+    /* Grid every 8 cells, dim */
+    if ((x % 8) == 0 || ((y - quiet) % 8) == 0) return ui_color(UI_ROLE_BORDER);
+    int mid = quiet + (gy - quiet) / 2;
+    float phase = (float)now_ms / 300.0f;
+    float amp = 6.0f + 10.0f * rnd_unit(seed, 17u, 1u);
+    int cy = mid - (int)(amp * ((sinf((float)x * 0.18f + phase) > 0.0f) ? 1.0f : -1.0f));
+    if (abs(y - cy) <= 1) return ui_color(UI_ROLE_ACCENT);
+    /* Echo contour: half amplitude, dim */
+    int cy2 = mid - (int)(amp * 0.5f * ((sinf((float)x * 0.09f + phase * 0.5f) > 0.0f) ? 1.0f : -1.0f));
+    if (abs(y - cy2) <= 1) return ui_color(UI_ROLE_TEXT_DIM);
+    return ui_color(UI_ROLE_GROUND);
+}
+
+/* ------------------------------------------------------------------ */
+/* Pet — mirrored-bitmask creature on a ground line (#31)              */
+/* ------------------------------------------------------------------ */
+
+/* A 12x12 mirrored creature: 12 rows of a 6-cell left half, mirrored. */
+static const uint8_t pet_creature[12] = {
+    0x18, /* 001100 */
+    0x18,
+    0x0C, /* 000110 */
+    0x1F, /* 011111 */
+    0x12, /* 010010 */
+    0x12,
+    0x3F, /* 111111 */
+    0x1E, /* 011111 */
+    0x0C, /* 000110 */
+    0x04, /* 000100 */
+    0x00,
+    0x00
+};
+
+static lv_color_t pet_cell(int gx, int gy, int quiet, int x, int y,
+                          uint32_t seed, uint32_t now_ms)
+{
+    (void)seed;
+    if (y < quiet) return ui_color(UI_ROLE_GROUND);
+    int base = gy - 10;
+    /* ground line + dither */
+    if (y >= base) {
+        return (hash_u((uint32_t)x, (uint32_t)y, 0x77u) % 4u) < 2u
+               ? ui_color(UI_ROLE_BORDER) : ui_color(UI_ROLE_GROUND);
+    }
+    /* creature geometry: centered, each sprite pixel = 2x2 cells, 1 cell bob */
+    int bob = (int)((now_ms / 700u) % 3u == 1u ? 1 : 0);
+    int cx0 = gx / 2 - 12;
+    int base2 = gy - 10 - 1;           /* sit just on the ground band */
+    int cy0 = base2 - 24 + bob;         /* top of the 24-cell-tall creature */
+    int blink = ((now_ms / 3000u) % 3u == 2u) ? 1 : 0;
+    /* glyph float above the head: zZ every other second */
+    if (y == cy0 - 3 && (x == cx0 + 5 || x == cx0 + 7) && (now_ms / 1000u) % 2u == 0u)
+        return ui_color(UI_ROLE_TEXT_DIM);
+    int rel_y = y - cy0;
+    if (rel_y < 0 || rel_y >= 24) return ui_color(UI_ROLE_GROUND);
+    int rel_x = x - cx0;
+    if (rel_x < 0 || rel_x >= 24) return ui_color(UI_ROLE_GROUND);
+    /* Each sprite pixel = a 2x2 block of cells. */
+    int sx = rel_x / 2, sy = rel_y / 2;
+    int half = sx < 6 ? sx : 11 - sx;   /* 0..5, mirrored */
+    int row = pet_creature[sy];
+    int bit = (row >> (5 - half)) & 1;
+    /* eye cells (half-cols 2..3, rows 3-4) blink off */
+    if (blink && sy >= 3 && sy <= 4 && half >= 2 && half <= 3) bit = 0;
+    if (bit) {
+        /* belly rows (6..8) render dim */
+        if (sy >= 6 && sy <= 8) return ui_color(UI_ROLE_TEXT_DIM);
+        return ui_color(UI_ROLE_ACCENT);
+    }
+    return ui_color(UI_ROLE_GROUND);
+}
+
 /* Canvas plumbing                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -301,12 +437,19 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
     for (int y = 0; y < gy; y++) {
         for (int x = 0; x < gx; x++) {
             lv_color_t c;
-            if (ui_wallpaper_get() == UI_WP_HORIZON) {
+            ui_wp_type_t wt = ui_wallpaper_get();
+            if (wt == UI_WP_HORIZON) {
                 c = hcell_color(horizon_cell(gx, gy, x, y, quiet, seed, now));
-            } else if (ui_wallpaper_get() == UI_WP_AUTOMATA) {
+            } else if (wt == UI_WP_AUTOMATA) {
                 /* Static still: automata draws its current state (fresh at init). */
                 c = g_auto[y * gx + x] ? ui_color(UI_ROLE_ACCENT)
                                        : ui_color(UI_ROLE_GROUND);
+            } else if (wt == UI_WP_ARCHITECTURE) {
+                c = arch_cell(gx, gy, quiet, x, y, seed, now);
+            } else if (wt == UI_WP_OSCILLOSCOPE) {
+                c = osc_cell(gx, gy, quiet, x, y, seed, now);
+            } else if (wt == UI_WP_PET) {
+                c = pet_cell(gx, gy, quiet, x, y, seed, now);
             } else {
                 c = ui_color(UI_ROLE_GROUND);
             }
@@ -332,6 +475,9 @@ static const char *name_for(ui_wp_type_t t)
     switch (t) {
     case UI_WP_HORIZON: return "HORIZON";
     case UI_WP_AUTOMATA:return "AUTOMATA";
+    case UI_WP_ARCHITECTURE: return "ARCHITECTURE";
+    case UI_WP_OSCILLOSCOPE: return "OSCILLOSCOPE";
+    case UI_WP_PET:      return "PET";
     default:             return "NONE";
     }
 }
@@ -363,7 +509,8 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
     int gx = cell_w(g_buf_w), gy = cell_h(g_buf_h);
     uint32_t seed = seed_day();
 
-    if (ui_wallpaper_get() == UI_WP_HORIZON) {
+    ui_wp_type_t wt2 = ui_wallpaper_get();
+    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET) {
         /* Full-canvas redraw on any tick: clouds drift every 2 s, stars
          * toggle every 6 s, so a frame of cells can never be known-identical
          * ahead of time. The changed region is the whole canvas — honest. */

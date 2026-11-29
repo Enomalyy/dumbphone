@@ -74,6 +74,12 @@ static void test_ui_wallpaper(void)
           "wallpaper: HORIZON name");
     CHECK(strcmp(ui_wallpaper_name(UI_WP_AUTOMATA), "AUTOMATA") == 0,
           "wallpaper: AUTOMATA name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_ARCHITECTURE), "ARCHITECTURE") == 0,
+          "wallpaper: ARCHITECTURE name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_OSCILLOSCOPE), "OSCILLOSCOPE") == 0,
+          "wallpaper: OSCILLOSCOPE name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_PET), "PET") == 0,
+          "wallpaper: PET name");
 
     ui_wallpaper_set(UI_WP_HORIZON);
     CHECK(ui_wallpaper_get() == UI_WP_HORIZON, "wallpaper: select horizon");
