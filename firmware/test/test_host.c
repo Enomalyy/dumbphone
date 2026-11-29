@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hal/hal_gram.h"
 #include "hal/hal_storage.h"
 #include "model/chat_model.h"
 #include "model/messages.h"
@@ -612,6 +613,78 @@ static void test_message_ts(void)
     model_messages_reset();
 }
 
+/* ------------------------------------------------------------------ */
+/* hal_gram — the panel's pixel arithmetic (issue #35 item 1 / #37).    */
+/* The S3 backend copies a dirty rectangle into a strided shadow and     */
+/* hands the DMA one contiguous run; both halves are asserted here with */
+/* no panel, which is exactly the bug that shipped: w*h*2 bytes at       */
+/* (y*width+x) is the rectangle only when w is the full width.          */
+/* ------------------------------------------------------------------ */
+
+static void test_gram(void)
+{
+    /* A mock panel: 8 x 4 pixels, RGB565, zeroed. */
+    enum { W = 8, H = 4 };
+    uint8_t gram[W * H * 2];
+    memset(gram, 0, sizeof gram);
+
+    /* Source: 2 x 2 native-endian pixels 0x1122 0x3344 / 0x5566 0x7788. */
+    const uint8_t src[2 * 2 * 2] = { 0x22, 0x11, 0x44, 0x33,
+                                     0x66, 0x55, 0x88, 0x77 };
+    CHECK(dp_gram_put(gram, W, H, 3, 1, 2, 2, src) == 0, "gram: put ok");
+
+    /* Byte-swapped into the right pixels, nothing else touched. */
+    CHECK(gram[dp_gram_offset(W, 3, 1) + 0] == 0x11 &&
+          gram[dp_gram_offset(W, 3, 1) + 1] == 0x22 &&
+          gram[dp_gram_offset(W, 4, 1) + 0] == 0x33 &&
+          gram[dp_gram_offset(W, 4, 1) + 1] == 0x44,
+          "gram: row 0 lands at (x, y) in panel order");
+    CHECK(gram[dp_gram_offset(W, 3, 2) + 0] == 0x55 &&
+          gram[dp_gram_offset(W, 3, 2) + 1] == 0x66 &&
+          gram[dp_gram_offset(W, 4, 2) + 0] == 0x77 &&
+          gram[dp_gram_offset(W, 4, 2) + 1] == 0x88,
+          "gram: row 1 is one row down, same x");
+    CHECK(gram[dp_gram_offset(W, 5, 1)] == 0 &&
+          gram[dp_gram_offset(W, 2, 2) + 1] == 0,
+          "gram: neighbours outside the rect untouched");
+
+    /* Out of range is refused, not silently clipped. */
+    CHECK(dp_gram_put(gram, W, H, 7, 0, 2, 1, src) == -1, "gram: x+w > W refused");
+    CHECK(dp_gram_put(gram, W, H, 0, 3, 1, 2, src) == -1, "gram: y+h > H refused");
+
+    /* The contiguity rule: only a full-width rect is one run. */
+    CHECK(dp_gram_is_contiguous(W, W), "gram: full width is contiguous");
+    CHECK(!dp_gram_is_contiguous(W, W - 1), "gram: one pixel narrow is not");
+    CHECK(!dp_gram_is_contiguous(W, 1), "gram: a single column is not");
+
+    /* Narrow-rect DMA payload: compact w x h buffer == the source, swapped.
+     * This is what the S3 backend sends after the fix; the old code sent
+     * w*h*2 bytes of the STRIDED shadow, which for a 2-px-wide rect dragged
+     * the row below into the same transaction. */
+    uint8_t run[2 * 2 * 2];
+    memset(run, 0xAA, sizeof run);
+    CHECK(dp_gram_put(run, 2, 2, 0, 0, 2, 2, src) == 0, "gram: compact copy ok");
+    CHECK(run[0] == 0x11 && run[1] == 0x22 && run[2] == 0x33 && run[3] == 0x44 &&
+          run[4] == 0x55 && run[5] == 0x66 && run[6] == 0x77 && run[7] == 0x88,
+          "gram: compact run is the rect, row after row");
+
+    /* A full-width band sent straight out of the shadow: the bytes at that
+     * offset must be the whole band, contiguously. */
+    uint8_t band_src[W * 2 * 2];
+    for (int i = 0; i < (int)sizeof band_src; i++) {
+        band_src[i] = (uint8_t)(i * 7 + 1);   /* distinct, non-zero */
+    }
+    CHECK(dp_gram_put(gram, W, H, 0, 0, W, 2, band_src) == 0, "gram: band put ok");
+    const uint8_t *band = gram + dp_gram_offset(W, 0, 0);
+    bool same = true;
+    for (int i = 0; i < (int)sizeof band_src; i += 2) {
+        if (band[i] != band_src[i + 1] || band[i + 1] != band_src[i]) {
+            same = false;
+        }
+    }
+    CHECK(same, "gram: a full-width band is one contiguous run in place");
+}
+
 int main(void)
 {
     test_ui_text();
@@ -619,6 +692,7 @@ int main(void)
     test_key_repeat();
     test_model_chats();
     test_message_ts();
+    test_gram();
     test_sync();
     test_ui_font_prefs();
     test_model_settings();

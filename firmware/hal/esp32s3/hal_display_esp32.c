@@ -15,11 +15,18 @@
  *   - this backend's own shadow panel, which is what the DMA reads.
  * The region is copied (and byte-swapped: the controller takes RGB565 MSB-first
  * while LVGL's buffer is native-endian) into the shadow before the transaction
- * is queued, so LVGL is free to overwrite its buffer immediately — that is why
- * the flush does not have to wait for the transfer. The shadow is safe against
- * being overwritten mid-DMA because the next region's CASET is a tx_param
- * transaction, and esp_lcd waits for the queue to drain before a command
- * (see esp_lcd_panel_io.h).
+ * is queued, so LVGL is free to overwrite its buffer immediately. The shadow
+ * is NOT free to be overwritten before the previous transfer has finished,
+ * which was a real race once: the copy happens before the CASET command, so a
+ * queued tx_color can still be reading the bytes the next blit is rewriting.
+ * `tx_done` (an on_color_trans_done callback) now closes that window: a blit
+ * takes the token before it touches the shadow and the ISR gives it back.
+ *
+ * Partial rectangles are sent as contiguous runs (issue #35 item 1): a
+ * full-width band in one transaction, a narrow rectangle one row at a time —
+ * hal_gram.h holds that arithmetic and the host tests prove it, because
+ * `w*h*2` bytes starting at `(y*width + x)` is only the rectangle when w is
+ * the full width.
  *
  * What is NOT proven here: nothing. Issue #17 puts flush throughput, PSRAM
  * bandwidth and panel timing out of scope; this file has compiled and never
@@ -31,6 +38,7 @@
  * verified pin map land with the board bring-up.
  */
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "driver/ledc.h"
@@ -41,8 +49,12 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_io_spi.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "rom/ets_sys.h"   /* esp_rom_delay_us */
 
 #include "hal/hal_display.h"
+#include "hal/hal_gram.h"
 
 static const char *TAG = "dp-display";
 
@@ -58,24 +70,41 @@ static const char *TAG = "dp-display";
 #define DP_PANEL_W     320
 #define DP_PANEL_H     480
 #define DP_BYTES_PP    2       /* RGB565 */
+#define DP_SHADOW_ALIGN 64     /* cache line: the SPI DMA reads this buffer */
+#define DP_SLPOUT_DELAY_MS 120 /* ST7796U wakeup after Sleep Out */
 
 static esp_lcd_panel_io_handle_t panel_io;
 static uint8_t *shadow;                     /* backend-owned, DMA source */
 static size_t   shadow_len;
 static int      shadow_w, shadow_h;
 static bool     ready;
+static SemaphoreHandle_t tx_done;           /* one transfer at a time */
 
-/* Byte-swap a region into the shadow, row by row, packed. */
+/* Compact staging for a rectangle that is not full-width: the DMA can only
+ * send one contiguous run per transaction, so a narrow rectangle is copied
+ * here first (issue #35 item 1). Grown to the largest narrow rectangle seen —
+ * at most one panel, when w == shadow_w - 1. */
+static uint8_t *staging;
+static size_t   staging_len;
+
 static void shadow_put(int x, int y, int w, int h, const uint8_t *px)
 {
-    for (int row = 0; row < h; row++) {
-        const uint8_t *src = px + (size_t)row * (size_t)w * DP_BYTES_PP;
-        uint8_t *dst = shadow + ((size_t)(y + row) * (size_t)shadow_w + (size_t)x) * DP_BYTES_PP;
-        for (int col = 0; col < w; col++) {
-            dst[col * 2]     = src[col * 2 + 1];
-            dst[col * 2 + 1] = src[col * 2];
-        }
-    }
+    /* The stride-aware, byte-swapping copy lives in hal_gram.c so the host
+     * tests can check it (issue #35 item 1). */
+    dp_gram_put(shadow, shadow_w, shadow_h, x, y, w, h, px);
+}
+
+/* The SPI transfer finished: the shadow is ours again. */
+static bool on_color_trans_done(esp_lcd_panel_io_handle_t io,
+                                esp_lcd_panel_io_event_data_t *edata,
+                                void *user_ctx)
+{
+    (void)io;
+    (void)edata;
+    (void)user_ctx;
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(tx_done, &woken);
+    return woken == pdTRUE;
 }
 
 static esp_err_t send_window(int x, int y, int w, int h)
@@ -106,7 +135,8 @@ static int backlight_init(void)
         .speed_mode = LEDC_LOW_SPEED_MODE,
         .channel    = LEDC_CHANNEL_0,
         .timer_sel  = LEDC_TIMER_0,
-        .duty       = 0,          /* backlight off until the UI asks (hal_display.h) */
+        .duty       = 0,          /* raised to full by hal_display_init once
+                                     the panel is awake (issue #35 item 2) */
     };
     return ledc_channel_config(&ch) == ESP_OK ? 0 : -1;
 }
@@ -120,12 +150,22 @@ int hal_display_init(void)
     shadow_len = (size_t)shadow_w * shadow_h * DP_BYTES_PP;
 
     /* The DMA reads from the shadow, so it must be in PSRAM: a full-frame
-     * panel image does not fit in internal RAM. */
-    shadow = heap_caps_malloc(shadow_len, MALLOC_CAP_SPIRAM);
+     * panel image does not fit in internal RAM. Cache-line aligned so a
+     * partial write does not force the cache to read-modify-write a line the
+     * DMA is about to send (issue #35 item 1). */
+    shadow = heap_caps_aligned_alloc(DP_SHADOW_ALIGN, shadow_len, MALLOC_CAP_SPIRAM);
     if (!shadow) {
         ESP_LOGE(TAG, "no PSRAM for the shadow panel (%zu bytes)", shadow_len);
         return -1;
     }
+    memset(shadow, 0, shadow_len);
+
+    tx_done = xSemaphoreCreateBinary();
+    if (!tx_done) {
+        ESP_LOGE(TAG, "no semaphore for the transfer token");
+        return -1;
+    }
+    xSemaphoreGive(tx_done);   /* the first blit may start immediately */
 
     spi_bus_config_t bus = {
         .mosi_io_num     = DP_PIN_MOSI,
@@ -154,18 +194,36 @@ int hal_display_init(void)
         return -1;
     }
 
-    /* Unambiguous subset only — see the header note about the vendor table. */
+    esp_lcd_panel_io_callbacks_t cbs = {
+        .on_color_trans_done = on_color_trans_done,
+    };
+    if (esp_lcd_panel_io_register_event_callbacks(panel_io, &cbs, NULL) != ESP_OK) {
+        ESP_LOGE(TAG, "panel io callbacks failed");
+        return -1;
+    }
+
+    /* Unambiguous subset only — see the header note about the vendor table.
+     * Sleep Out needs the ST7796U's ~120 ms before the next command; sending
+     * COLMOD/DISPON into the wakeup window was issue #35 item 2. */
     static const uint8_t colmod_rgb565[1] = { 0x55 };
     esp_err_t err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_SLPOUT, NULL, 0);
     if (err) ESP_LOGW(TAG, "SLPOUT failed (%s)", esp_err_to_name(err));
+    esp_rom_delay_us(DP_SLPOUT_DELAY_MS * 1000);
     err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_COLMOD, colmod_rgb565, 1);
     if (err) ESP_LOGW(TAG, "COLMOD failed (%s)", esp_err_to_name(err));
     err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_DISPON, NULL, 0);
     if (err) ESP_LOGW(TAG, "DISPON failed (%s)", esp_err_to_name(err));
 
+    /* The lamp comes up at full duty instead of never (issue #35 item 2).
+     * #21 stores the user's choice and calls hal_display_set_backlight() once
+     * settings are loaded — this default is what keeps a boot without that
+     * call from leaving the panel dark. `ready` first: the setter refuses to
+     * touch LEDC before the backend is usable. */
     if (backlight_init() != 0) ESP_LOGW(TAG, "backlight pwm failed");
-
     ready = true;
+    if (hal_display_set_backlight(100) != 0) {
+        ESP_LOGW(TAG, "backlight stayed dark");
+    }
     return 0;
 }
 
@@ -180,17 +238,62 @@ void hal_display_info(hal_display_info_t *out)
 int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
                           uint16_t w, uint16_t h)
 {
-    if (!ready || !pixels) return -1;
-    if (x + w > (uint16_t)shadow_w || y + h > (uint16_t)shadow_h) return -1;
+    if (!ready || !pixels || !tx_done || !shadow) return -1;
+    if (w == 0 || h == 0) return -1;
+    if ((int)x + (int)w > shadow_w || (int)y + (int)h > shadow_h) return -1;
+
+    /* Wait for the previous transfer: the copy below rewrites bytes that
+     * transfer may still be reading (issue #35 item 1). */
+    if (xSemaphoreTake(tx_done, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        ESP_LOGW(TAG, "panel transfer did not finish in 1 s");
+        return -1;
+    }
 
     /* Copy first, then queue: the copy is what lets LVGL reuse its draw buffer
      * without waiting for the DMA (see the header note). */
     shadow_put((int)x, (int)y, (int)w, (int)h, (const uint8_t *)pixels);
 
-    if (send_window((int)x, (int)y, (int)w, (int)h) != ESP_OK) return -1;
-    return esp_lcd_panel_io_tx_color(panel_io, LCD_CMD_RAMWR,
-                                     shadow + (((size_t)y * (size_t)shadow_w + (size_t)x) * DP_BYTES_PP),
-                                     (size_t)w * h * DP_BYTES_PP) == ESP_OK ? 0 : -1;
+    /* The bytes this transaction sends: the shadow itself for a full-width
+     * band (contiguous there), or a compacted copy for anything narrower. */
+    const uint8_t *run;
+    size_t run_len;
+    if (dp_gram_is_contiguous(shadow_w, (int)w)) {
+        run = shadow + dp_gram_offset(shadow_w, (int)x, (int)y);
+        run_len = (size_t)w * (size_t)h * DP_BYTES_PP;
+    } else {
+        run_len = (size_t)w * (size_t)h * DP_BYTES_PP;
+        if (run_len > staging_len) {
+            uint8_t *grown = heap_caps_aligned_alloc(DP_SHADOW_ALIGN, run_len,
+                                                     MALLOC_CAP_SPIRAM);
+            if (!grown) {
+                ESP_LOGW(TAG, "no PSRAM for a %zu-byte staging run", run_len);
+                xSemaphoreGive(tx_done);
+                return -1;
+            }
+            heap_caps_free(staging);
+            staging = grown;
+            staging_len = run_len;
+        }
+        /* A compact w x h buffer is just a GRAM whose stride IS w. */
+        if (dp_gram_put(staging, (int)w, (int)h, 0, 0, (int)w, (int)h,
+                        (const uint8_t *)pixels) != 0) {
+            xSemaphoreGive(tx_done);
+            return -1;
+        }
+        run = staging;
+    }
+
+    esp_err_t err = send_window((int)x, (int)y, (int)w, (int)h);
+    if (err == ESP_OK) {
+        err = esp_lcd_panel_io_tx_color(panel_io, LCD_CMD_RAMWR, run, run_len);
+    }
+    if (err != ESP_OK) {
+        /* Nothing was queued: take the token back so the next blit is not
+         * blocked until the 1 s timeout. */
+        xSemaphoreGive(tx_done);
+        return -1;
+    }
+    return 0;
 }
 
 int hal_display_blit(const void *pixels, size_t len_bytes)
