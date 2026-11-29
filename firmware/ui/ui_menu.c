@@ -14,6 +14,7 @@
  * whole-pixel, no gradients (concept-art/07 design language).
  */
 
+#include "ui/ui_icons.h"
 #include "ui/ui_menu.h"
 #include "ui/ui_pages.h"
 #include "ui/ui_settings.h"
@@ -328,6 +329,9 @@ static int icon_x_nudge(lv_font_t *f, const char *glyph, int clamp)
     int adv   = (int)d.adv_w;
     int ink_c = (int)d.ofs_x + (int)d.box_w / 2;   /* ink centre from the pen */
     int nudge = adv / 2 - ink_c;                   /* + = shift right        */
+    /* Per-glyph residual table (issue #27): tiny_ttf's rounded bitmap boxes
+     * leave up to ~1 px that the formula above cannot see. */
+    nudge += ui_icon_x_nudge(cp);
     if (nudge > clamp) nudge = clamp;
     if (nudge < -clamp) nudge = -clamp;
     return nudge;

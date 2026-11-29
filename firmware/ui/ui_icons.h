@@ -8,6 +8,8 @@
  */
 #pragma once
 
+#include <stdint.h>
+
 #define I_USER       u8"\uF007"   /* user                */
 #define I_USERS      u8"\uF0C0"   /* users               */
 #define I_ARCHIVE    u8"\uF187"   /* box-archive         */
@@ -53,3 +55,17 @@
 #define I_TORCH      u8"\uF0EB"   /* lightbulb (torch)    */
 #define I_MOON       u8"\u23FE"   /* moon (sleep)         */
 #define I_CLOCK      u8"\uF017"   /* clock                */
+
+/* Per-glyph ink-centre correction for tray cells (issue #27). The dynamic
+ * nudge in ui_menu.c centres the reported ink box inside the reported
+ * advance; tiny_ttf's rounded bitmap boxes leave a residual of up to ~1 px
+ * per glyph. Measured on the 320-px frames, only the phone needs one: +1 px
+ * moves its ink centre from -1.5 px to -0.5 px, matching its siblings; every
+ * other tray glyph is already within 0.5 px of its cell centre. */
+static inline int ui_icon_x_nudge(uint32_t cp)
+{
+    switch (cp) {
+    case 0xF095: return +1;   /* phone */
+    default:     return 0;
+    }
+}
