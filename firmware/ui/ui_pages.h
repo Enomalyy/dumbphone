@@ -34,6 +34,23 @@ typedef struct {
      * clock at release (multi-tap's same-key timeout). NULL: no raw
      * handling. */
     bool (*key)(hal_key_t key, uint32_t held_ms, uint32_t now_ms);
+    /* The DOWN half of the same hook (#25): a page whose control is
+     * press-sensitive — the voice note and Whisper STT start on the press,
+     * not on the release — sees the press here. true = consumed. NULL: the
+     * page only cares about releases. */
+    bool (*key_down)(hal_key_t key, uint32_t now_ms);
+    /* May this key repeat while held? The shell's §14.8 repeat engine asks
+     * this before a press starts repeating; the repeat then goes back
+     * through `key`, so a page keeps one key handler. NULL: only UP/DOWN
+     * repeat (the list scroll). */
+    bool (*repeatable)(hal_key_t key);
+    /* The page replaces the softkey strip with its own bottom furniture
+     * (#25's compose row): the shell gives it the strip's height and hides
+     * the bar while it is on top. */
+    bool full_height;
+    /* Position the page after the content area moved — a full-height page
+     * sizes itself instead of the shared area (NULL: nothing to do). */
+    void (*relayout)(void);
 } ui_page_t;
 
 extern const ui_page_t ui_pages[];

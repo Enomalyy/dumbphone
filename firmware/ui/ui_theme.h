@@ -60,6 +60,10 @@ extern "C" {
 #define UI_SK_CAP_PITCH   ui_sk_cap_pitch() /* cap left edge to the next */
 #define UI_CONTENT_Y  ui_content_y()
 #define UI_CONTENT_H  ui_content_h()
+/* A page that replaces the softkey strip with its own bottom furniture (#25:
+ * the compose row) owns the strip's space; the shell sizes the content area
+ * to this on such a page (ui_pages.h `full_height`). */
+#define UI_CONTENT_FULL_H  (UI_PANEL_H - ui_status_h())
 
 /* List pages — the generic menu_t renderer (ui_menu.c). A row is the unit
  * of every list page: the chat list, the settings tree, the config

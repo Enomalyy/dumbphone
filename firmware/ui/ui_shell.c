@@ -26,6 +26,7 @@
 
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
+#include "model/messages.h"   /* ui_msg_set_clock: a frozen run stamps the seed */
 #include "model/store.h"
 #include "model/sync.h"
 #include "model/transport.h"
@@ -356,6 +357,7 @@ static void open_stub(page_id_t id);
 static void open_dial(int idx);
 static void open_page(page_id_t id);
 static void relayout_all(void);
+static void fit_frame_to(const ui_page_t *pg);
 
 static void activate(void);
 
@@ -654,6 +656,7 @@ static lv_obj_t *page_lock_build(void)
 
 static lv_obj_t *page_conv_build(void)
 {
+    ui_chatview_set_back_cb(go_back);   /* the header tap is the touch back */
     return ui_chatview_build(content_area);
 }
 
@@ -674,6 +677,18 @@ static const keymap_t *page_heldpress_keymap(void) { return &ui_heldpress_page()
 static const keymap_t *page_callhist_keymap(void)  { return &ui_calls_history_page()->keys; }
 static const keymap_t *page_contacts_keymap(void)  { return &ui_calls_contacts_page()->keys; }
 static const keymap_t *page_conv_keymap(void)      { return ui_chatview_keymap(); }
+static bool page_conv_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    return ui_chatview_key(key, held_ms, now_ms);
+}
+static bool page_conv_key_down(hal_key_t key, uint32_t now_ms)
+{
+    return ui_chatview_key_down(key, now_ms);
+}
+static bool page_conv_repeatable(hal_key_t key)
+{
+    return ui_chatview_repeatable(key);
+}
 static const keymap_t *page_field_keymap(void)     { return ui_fieldlab_keymap(); }
 static bool page_field_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 {
@@ -832,22 +847,25 @@ static void page_menu_on_show(void)
 /* THE table. Order: CHATLIST first (build dependency), then the rest in
  * screen-enum order. */
 const ui_page_t ui_pages[] = {
-    /* name         id               screen            build                keymap                activate                 cycle                  options              on_show              key                  */
-    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     page_chatlist_on_show, page_chatlist_key },
-    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL, NULL },
-    { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show, NULL },
-    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL, NULL },
-    { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL, NULL },
-    { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show, NULL },
-    { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL },
-    { "speeddials", PAGE_SPEED_DIALS,UI_SCREEN_SPEEDDIALS,page_speeddial_build,page_speeddial_keymap,page_speeddial_activate,NULL,                ui_opts_speeddial,    NULL, NULL },
-    { "heldpress",  PAGE_HELD_PRESS, UI_SCREEN_HELDPRESS,page_heldpress_build,page_heldpress_keymap,page_heldpress_activate,NULL,               ui_opts_heldpress,    NULL, NULL },
-    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  NULL,                   NULL,                 ui_opts_callhist,     NULL, NULL },
-    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  NULL,                   NULL,                 ui_opts_contacts,     NULL, NULL },
-    { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL, NULL },
-    { "lock",       PAGE_NONE,       UI_SCREEN_LOCK,     page_lock_build,     ui_leaf_lock_keymap,  NULL,                   NULL,                 ui_opts_lock,         NULL, NULL },
-    { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL, NULL },
-    { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        NULL,                 page_field_key },
+    /* name         id               screen            build                keymap                activate                 cycle                  options              on_show              key                  key_down             repeatable           full_height relayout */
+    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     page_chatlist_on_show, page_chatlist_key,    NULL,                NULL,                false,      NULL },
+    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show,     NULL,                 NULL,                NULL,                false,      NULL },
+    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show,     NULL,                 NULL,                NULL,                false,      NULL },
+    { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL,               NULL,                NULL,                false,      NULL },
+    { "speeddials", PAGE_SPEED_DIALS,UI_SCREEN_SPEEDDIALS,page_speeddial_build,page_speeddial_keymap,page_speeddial_activate,NULL,                ui_opts_speeddial,    NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "heldpress",  PAGE_HELD_PRESS, UI_SCREEN_HELDPRESS,page_heldpress_build,page_heldpress_keymap,page_heldpress_activate,NULL,               ui_opts_heldpress,    NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  NULL,                   NULL,                 ui_opts_callhist,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  NULL,                   NULL,                 ui_opts_contacts,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "lock",       PAGE_NONE,       UI_SCREEN_LOCK,     page_lock_build,     ui_leaf_lock_keymap,  NULL,                   NULL,                 ui_opts_lock,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    /* The conversation page (#25) replaces the softkey strip with the compose
+     * row: full height, its own key hooks, and the backspace shoulder is the
+     * one repeatable key on it. */
+    { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL,                  page_conv_key,        page_conv_key_down,  page_conv_repeatable, true,  ui_chatview_relayout },
+    { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        NULL,                  page_field_key,       NULL,                NULL,                false,      NULL },
 };
 const int ui_page_count = ARRAY_LEN(ui_pages);
 _Static_assert(ARRAY_LEN(ui_pages) == UI_PAGE_COUNT,
@@ -1053,6 +1071,27 @@ static void sidebar_on_key(hal_key_t key)
 /* Screen manager (minimal stack)                                     */
 /* ------------------------------------------------------------------ */
 
+/* The content area is shared by every page, but a full-height page (#25's
+ * conversation screen, which replaces the softkey strip with the compose
+ * row) owns the strip's height. Both the screen switch and the settings
+ * relayout pass come through here, so the two can never disagree about
+ * whether the bar is drawn. */
+static void fit_frame_to(const ui_page_t *pg)
+{
+    bool full = pg && pg->full_height;
+    lv_obj_set_size(content_area, PANEL_W, full ? UI_CONTENT_FULL_H : CONTENT_H);
+    if (!sk_bar) {
+        return;
+    }
+    if (ui_softkey_h() > 0 && !full) {
+        lv_obj_set_size(sk_bar, PANEL_W, ui_softkey_h());
+        lv_obj_set_pos(sk_bar, 0, PANEL_H - ui_softkey_h());
+        lv_obj_remove_flag(sk_bar, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(sk_bar, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void ui_shell_show_screen(ui_screen_id_t id)
 {
     /* Hide every page root, show the one for `id` — a loop over the page
@@ -1066,6 +1105,10 @@ void ui_shell_show_screen(ui_screen_id_t id)
     }
     if (pg && page_roots[pg - ui_pages]) {
         lv_obj_remove_flag(page_roots[pg - ui_pages], LV_OBJ_FLAG_HIDDEN);
+    }
+    fit_frame_to(pg);
+    if (pg && pg->relayout) {
+        pg->relayout();   /* a full-height page sizes itself to the frame */
     }
     if (pg && pg->on_show) {
         pg->on_show();
@@ -1089,10 +1132,17 @@ void ui_shell_show_screen(ui_screen_id_t id)
  * repeat (decisions §16.2). */
 static bool can_repeat_key(hal_key_t key)
 {
-    if (key != HAL_KEY_UP && key != HAL_KEY_DOWN) {
+    if (is_locked()) {
         return false;
     }
-    if (is_locked()) {
+    /* A page may declare its own repeatable keys (#25: the backspace
+     * shoulder). It wins over the scroll default and keeps working while an
+     * explicit held-press binding exists — the page asked for the hold. */
+    const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
+    if (pg && pg->repeatable && pg->repeatable(key)) {
+        return true;
+    }
+    if (key != HAL_KEY_UP && key != HAL_KEY_DOWN) {
         return false;
     }
     return ui_heldpress_target(key) == PAGE_NONE;
@@ -1100,10 +1150,32 @@ static bool can_repeat_key(hal_key_t key)
 
 /* §14.8: the repeat step — exactly what a short press of the key would do:
  * the shell's normal dispatch (the sidebar while it is open, this page's
- * keymap otherwise). */
+ * keymap otherwise). A key the page declared repeatable goes back through
+ * its own raw-key hook, so a page keeps ONE key handler. */
 static void on_key_step(hal_key_t key)
 {
+    const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
+    if (!ui_sidebar_is_open() && pg && pg->key && pg->repeatable &&
+        pg->repeatable(key) && pg->key(key, UI_KEY_REPEAT_START_MS,
+                                     lv_tick_get())) {
+        return;
+    }
     on_key(key);
+}
+
+/* A key went DOWN. Only pages that own a press-sensitive control see this
+ * (#25: hold to record, double-press to lock); everything else starts its
+ * work on the release, as before. The lock gate and the sidebar keep the
+ * whole pad, so they are checked first. */
+static void on_key_down(hal_key_t key)
+{
+    if (is_locked() || ui_sidebar_is_open()) {
+        return;
+    }
+    const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
+    if (pg && pg->key_down) {
+        pg->key_down(key, lv_tick_get());
+    }
 }
 
 static void on_key_released(hal_key_t key, uint32_t held_ms)
@@ -1419,6 +1491,8 @@ int ui_shell_init(void)
     /* ui_input.c owns the event queue and the gesture state; this file owns
      * what each intent means (lock gate, long press, page swipe). */
     ui_input_set_cbs(on_key_released, page_swipe);
+    /* Press-sensitive pages (#25): the DOWN half of the same key path. */
+    ui_input_set_down_cb(on_key_down);
     /* §14.8: held-down UP/DOWN accelerates through long lists. */
     ui_input_set_repeat_cbs(can_repeat_key, on_key_step);
     /* Snappier touch sampling than the 16 ms default: drags register in
@@ -1572,21 +1646,11 @@ static void appearance_apply(void)
 }
 
 /* Soft-key bar shown/hidden (spec §14.9): the content area takes the bar's
- * height, then every screen is resized for the new height. */
+ * height, then every screen is resized for the new height. A full-height
+ * page on top keeps the strip's space and its own frame. */
 static void relayout_all(void)
 {
-    int bar_h = ui_softkey_h();
-
-    lv_obj_set_size(content_area, PANEL_W, CONTENT_H);
-    if (sk_bar) {
-        if (bar_h > 0) {
-            lv_obj_set_size(sk_bar, PANEL_W, bar_h);
-            lv_obj_set_pos(sk_bar, 0, PANEL_H - bar_h);
-            lv_obj_remove_flag(sk_bar, LV_OBJ_FLAG_HIDDEN);
-        } else {
-            lv_obj_add_flag(sk_bar, LV_OBJ_FLAG_HIDDEN);
-        }
-    }
+    fit_frame_to(ui_page_for_screen(screen_stack[stack_top]));
     ui_menu_relayout();
     ui_messaging_relayout();  /* the search band (#29) follows the header */
     ui_home_relayout();
@@ -1612,13 +1676,36 @@ void ui_shell_set_startup_theme(int theme_id)
     }
 }
 
+/* The seeded moment a frozen run uses, as a unix stamp: today at
+ * CLOCK_SEED_TIME. Same value the status bar shows, so a message sent in a
+ * scene is stamped with the time on the panel. */
+static uint32_t seed_now(void)
+{
+    time_t now = time(NULL);
+    struct tm t;
+    if (!localtime_r(&now, &t)) {
+        return (uint32_t)now;
+    }
+    int hh = 0, mm = 0;
+    sscanf(CLOCK_SEED_TIME, "%d:%d", &hh, &mm);
+    t.tm_hour = hh;
+    t.tm_min  = mm;
+    t.tm_sec  = 0;
+    t.tm_isdst = -1;
+    time_t r = mktime(&t);
+    return (r < 0) ? (uint32_t)now : (uint32_t)r;
+}
+
 void ui_shell_set_clock_freeze(bool frozen)
 {
     /* The clock is the one piece of live state on the panel. Long harness
      * runs (swipes, key sequences, holds) take over a second, so a real
      * clock would land in the golden frame and change every minute. Shot
-     * mode freezes it. Call before the UI thread starts. */
+     * mode freezes it — and pins the stamp a NEW message gets (#25), or a
+     * sent bubble would carry the wall clock into the frame. Call before
+     * the UI thread starts. */
     clock_frozen = frozen;
+    ui_msg_set_clock(frozen ? seed_now : NULL);
 }
 
 bool ui_shell_clock_frozen(void)

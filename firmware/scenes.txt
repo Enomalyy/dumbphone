@@ -93,6 +93,32 @@ conv-sam-light        panel --screen chat --data fixtures/chats.sample.json --ke
 conv-grandma          panel --screen chat --data fixtures/chats.sample.json --key down 3 --key ok
 conv-scrolled         panel --screen chat --data fixtures/chats.sample.json --key down 4 --key ok --swipe up
 conv-sms              panel --screen chat --data fixtures/chats.sample.json --key down 8 --key ok
+# ---- the compose row (#25): field + STT + send at the bottom of a thread ---
+# These scenes pin fixtures/chats.compose.json, whose messages are all dated
+# YESTERDAY: a message sent during the run is then always the newest, whatever
+# hour the frame is shot at (the day-0 sample times are evening times).
+# The softkey strip is replaced on this screen by the compose/T9 row, so the
+# thread owns the full panel height.
+compose-empty           panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok
+compose-typing          panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --key digit-4 --key digit-6 --key digit-6 --key digit-3
+# Green key = send: the bubble lands at the bottom, pending (one rotating bar
+# in the mark slot) until a backend acks it.
+compose-sent            panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key call
+# No transport at all: tr_send refuses, so the text is kept and the bubble
+# carries the attention mark instead of delivery ticks.
+compose-failed          panel --screen chat --data fixtures/chats.compose.json --transport none --key down 1 --key ok --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key call
+# OK held in an empty field records a voice note; releasing it stops the
+# capture and the note becomes a bubble of its own (no delivery marks: there
+# is no audio path yet). --settle covers the double-press window before the
+# release is final.
+compose-voice           panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --key ok --hold 1600 --settle 45
+# Press, release, press again inside the double-press window: the capture
+# LOCKS instead of stopping (issue #25's gesture), so the mic row says so and
+# no bubble appears.
+compose-locked          panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --key ok --key ok --settle 20
+# Touch and keys are equal citizens: a tap on the on-screen Voice note button
+# is the same capture.
+compose-tap-voice       panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --tap 160 462
 swipe-chat              panel --screen chat --swipe left 120
 swipe-menu              panel --screen menu --swipe left 120
 tap-row3                panel --screen chat --tap 160 217

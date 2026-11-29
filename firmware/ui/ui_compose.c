@@ -1,0 +1,603 @@
+/*
+ * ui_compose.c — the compose row of the conversation screen (see ui_compose.h).
+ *
+ * Shape (Eli's sketch, 28/11): the compose bar at the bottom — the shared T9
+ * field with Whisper STT and send on its right — and, while the field is
+ * empty, the voice-note button centred under it. The mic disappears as soon
+ * as there is text (a voice-note mode only makes sense in an empty field),
+ * and the T9 ribbon takes its place.
+ *
+ * Three input paths feed one editor, exactly as issue #25 requires: the
+ * hardware keys (ui_compose_key_down / ui_compose_key, called by the shell's
+ * raw-key hooks), and the touch panel through this row's own buttons. The
+ * gestures themselves are ui_capture.c's state machine, so the keys and the
+ * finger cannot drift apart.
+ *
+ * The row owns no section of the thread; the page anchors it and re-lays out
+ * the scroll area when its height changes (ui_compose_set_on_change).
+ */
+
+#include <stdio.h>
+#include <string.h>
+
+#include "lvgl.h"
+
+#include "model/chat_model.h"
+#include "model/compose.h"
+#include "ui_capture.h"
+#include "ui_compose.h"
+#include "ui_field.h"
+#include "ui_icons.h"
+#include "ui_input.h"   /* UI_LONG_PRESS_MS: the "held" threshold */
+#include "ui_text.h"
+#include "ui_theme.h"
+#include "ui_typing.h"
+
+#define C_SURFACE     ui_color(UI_ROLE_SURFACE)
+#define C_BORDER      ui_color(UI_ROLE_BORDER)
+#define C_TEXT        ui_color(UI_ROLE_TEXT)
+#define C_TEXT_DIM    ui_color(UI_ROLE_TEXT_DIM)
+#define C_ACCENT      ui_color(UI_ROLE_ACCENT)
+#define C_HIGHLIGHT   ui_color(UI_ROLE_HIGHLIGHT)
+#define C_ON_HL       ui_color(UI_ROLE_ON_HIGHLIGHT)
+
+/* Metrics. The bar is the field plus the Whisper STT tile against the right
+ * edge; under it sits one short row that is the mic (empty field) or the send
+ * tile (text in the field). 320 - 2*8 = 304 wide: the field takes
+ * 304 - (44 + 4) = 256, which leaves the T9 ribbon's four pills ~57 px each —
+ * wide enough for a five-letter word on one line. */
+#define CMP_INSET_X   8
+#define CMP_BTN       44
+#define CMP_BTN_GAP   4
+#define CMP_MIC_H     34
+#define CMP_MIC_W     176
+#define CMP_MIC_GAP   6
+#define CMP_LOCK_LIFT 24   /* a swipe this far up locks the touch capture */
+
+static lv_obj_t *g_root;
+static lv_obj_t *g_stt_btn, *g_stt_lbl;
+static lv_obj_t *g_send_btn, *g_send_lbl, *g_send_word;
+static lv_obj_t *g_mic_btn, *g_mic_icon, *g_mic_lbl;
+
+static ui_field_t  g_field;
+static ui_capture_t g_mic_cap, g_stt_cap;
+static int  g_chat = -1;
+static int  g_width;
+static int  g_anchor_y = 0;
+static int  g_last_h = 0;
+static bool g_mic_ok;    /* the OK press in flight is the voice note */
+static int  g_mic_press_y;
+
+static void (*g_on_change)(void);   /* height moved: re-lay out the page */
+static void (*g_on_sent)(void);     /* a message was added to the thread */
+static const char *(*g_stt_src)(void);
+
+/* ------------------------------------------------------------------ */
+/* State helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+static bool field_empty(void)
+{
+    return g_field.text[0] == '\0' && g_field.word[0] == '\0';
+}
+
+/* The mic row belongs to an EMPTY field (Eli: it disappears once text is
+ * typed) — except while a capture it owns is still running: hiding the stop
+ * control of a live recording would trap it. */
+static bool mic_row_shown(void)
+{
+    return g_root && (field_empty() || ui_capture_running(&g_mic_cap));
+}
+
+/* The bottom row is one slot with two tenants: while the field is empty it
+ * is the voice note; once there is text it is Send (the touch twin of the
+ * green key, and the mic has nothing to record over typed text). */
+static bool send_row_shown(void)
+{
+    return g_root && !mic_row_shown() && !field_empty();
+}
+
+static int row_y(void)
+{
+    return ui_field_height(&g_field) + CMP_MIC_GAP;
+}
+
+int ui_compose_height(void)
+{
+    if (!g_root) {
+        return 0;
+    }
+    return ui_field_height(&g_field) + CMP_MIC_GAP + CMP_MIC_H;
+}
+
+ui_field_t *ui_compose_field(void)
+{
+    return &g_field;
+}
+
+void ui_compose_set_on_change(void (*fn)(void)) { g_on_change = fn; }
+void ui_compose_set_on_sent(void (*fn)(void))   { g_on_sent = fn; }
+void ui_compose_set_stt_source(const char *(*fn)(void)) { g_stt_src = fn; }
+
+/* ------------------------------------------------------------------ */
+/* Painting                                                            */
+/* ------------------------------------------------------------------ */
+
+/* One square icon button: surface tile, 2 px role border, accent glyph. */
+static lv_obj_t *mk_button(lv_obj_t *parent, int x, int y, int w, int h)
+{
+    lv_obj_t *b = lv_obj_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_radius(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, C_SURFACE, 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_set_style_border_color(b, C_BORDER, 0);
+    return b;
+}
+
+static lv_obj_t *mk_icon(lv_obj_t *parent, const char *glyph)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(l, 0, 0);
+    lv_label_set_text(l, glyph);
+    lv_obj_center(l);
+    return l;
+}
+
+/* The mic row's word: the gesture it is currently in. */
+static const char *mic_word(void)
+{
+    if (ui_capture_locked(&g_mic_cap)) {
+        return "Locked";
+    }
+    if (ui_capture_running(&g_mic_cap)) {
+        return "Recording";
+    }
+    return "Voice note";
+}
+
+/* Buttons and mic row follow the editor and the capture states. */
+static void paint(void)
+{
+    if (!g_root) {
+        return;
+    }
+
+    ui_field_refresh(&g_field);
+
+    /* The mic row exists only in an empty field (Eli's rule: the mic
+     * disappears once text is typed) — and while a capture it owns runs. */
+    if (mic_row_shown()) {
+        lv_obj_remove_flag(g_mic_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(g_mic_btn, (g_width - CMP_MIC_W) / 2, row_y());
+        bool live = ui_capture_running(&g_mic_cap);
+        lv_obj_set_style_bg_color(g_mic_btn, live ? C_HIGHLIGHT : C_SURFACE, 0);
+        lv_obj_set_style_border_color(g_mic_btn,
+                                      ui_capture_locked(&g_mic_cap)
+                                          ? C_ACCENT : C_BORDER, 0);
+        lv_label_set_text(g_mic_lbl, mic_word());
+        lv_obj_set_style_text_color(g_mic_lbl, live ? C_ON_HL : C_TEXT, 0);
+        lv_obj_set_style_text_color(g_mic_icon, live ? C_ON_HL : C_ACCENT, 0);
+    } else {
+        lv_obj_add_flag(g_mic_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* The bottom row's other tenant: Send, once there is something to send. */
+    if (send_row_shown()) {
+        lv_obj_remove_flag(g_send_btn, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_pos(g_send_btn, (g_width - CMP_MIC_W) / 2, row_y());
+    } else {
+        lv_obj_add_flag(g_send_btn, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* The STT tile: highlighted while dictating; its glyph is dim when no
+     * transcription source exists (the gesture is still there — the data
+     * path is not, and the panel should say so). */
+    bool stt_live = ui_capture_running(&g_stt_cap);
+    lv_obj_set_style_bg_color(g_stt_btn, stt_live ? C_HIGHLIGHT : C_SURFACE, 0);
+    lv_obj_set_style_border_color(g_stt_btn,
+                                  ui_capture_locked(&g_stt_cap)
+                                      ? C_ACCENT : C_BORDER, 0);
+    lv_obj_set_style_text_color(g_stt_lbl,
+                                stt_live ? C_ON_HL
+                                         : (g_stt_src ? C_ACCENT : C_TEXT_DIM), 0);
+
+    lv_obj_set_height(g_root, ui_compose_height());
+
+    int h = ui_compose_height();
+    if (h != g_last_h) {
+        g_last_h = h;
+        if (g_on_change) {
+            g_on_change();   /* the thread trades rows for the ribbon/mic */
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Actions                                                             */
+/* ------------------------------------------------------------------ */
+
+static void sync_row(void)
+{
+    paint();
+    if (g_on_sent) {
+        g_on_sent();
+    }
+}
+
+static void deliver_mic(uint32_t now_ms)
+{
+    if (g_chat < 0) {
+        return;
+    }
+    compose_send_voice(g_chat, ui_capture_secs(&g_mic_cap, now_ms), NULL, 0);
+    sync_row();
+}
+
+static void deliver_stt(void)
+{
+    const char *t = g_stt_src ? g_stt_src() : NULL;
+    if (!t || !t[0]) {
+        paint();   /* nothing to insert: the gesture ended, nothing invented */
+        return;
+    }
+    ui_field_insert(&g_field, t);
+    paint();
+}
+
+bool ui_compose_send(unsigned now_ms)
+{
+    if (g_chat < 0) {
+        return false;
+    }
+    char buf[UI_FIELD_TEXT_MAX + 1];
+    ui_field_take_text(&g_field, buf, sizeof buf);
+    if (!buf[0]) {
+        return false;
+    }
+    compose_send(g_chat, buf, NULL, 0);
+    ui_field_clear(&g_field);
+    (void)now_ms;
+    sync_row();
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Touch: the same gestures, with a finger                             */
+/* ------------------------------------------------------------------ */
+
+static int pointer_y(void)
+{
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) {
+        return 0;
+    }
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    return p.y;
+}
+
+static void on_mic_pressed(lv_event_t *e)
+{
+    (void)e;
+    g_mic_press_y = pointer_y();
+    ui_capture_down(&g_mic_cap, lv_tick_get());
+    paint();
+}
+
+/* Swipe up while holding: the button locks (Android's gesture, Eli's table).
+ * LVGL only delivers PRESSING while the finger moves, which is exactly when
+ * this can fire. */
+static void pressing_lock(ui_capture_t *cap)
+{
+    if (ui_capture_locked(cap)) {
+        return;
+    }
+    if (pointer_y() < g_mic_press_y - CMP_LOCK_LIFT) {
+        ui_capture_lock(cap);
+        paint();
+    }
+}
+
+static void on_mic_pressing(lv_event_t *e)
+{
+    (void)e;
+    pressing_lock(&g_mic_cap);
+}
+
+static void on_mic_released(lv_event_t *e)
+{
+    (void)e;
+    uint32_t now = lv_tick_get();
+    if (ui_capture_lift(&g_mic_cap, now)) {
+        deliver_mic(now);
+    } else {
+        paint();
+    }
+}
+
+static void on_stt_pressed(lv_event_t *e)
+{
+    (void)e;
+    g_mic_press_y = pointer_y();
+    ui_capture_down(&g_stt_cap, lv_tick_get());
+    paint();
+}
+
+static void on_stt_pressing(lv_event_t *e)
+{
+    (void)e;
+    pressing_lock(&g_stt_cap);
+}
+
+static void on_stt_released(lv_event_t *e)
+{
+    (void)e;
+    uint32_t now = lv_tick_get();
+    if (ui_capture_lift(&g_stt_cap, now)) {
+        deliver_stt();
+    } else {
+        paint();
+    }
+}
+
+static void on_send_tap(lv_event_t *e)
+{
+    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+        return;   /* a drag across the tile is not a tap */
+    }
+    ui_compose_send(lv_tick_get());
+}
+
+/* ------------------------------------------------------------------ */
+/* Keys                                                                */
+/* ------------------------------------------------------------------ */
+
+bool ui_compose_key_down(hal_key_t key, uint32_t now_ms)
+{
+    if (!g_root) {
+        return false;
+    }
+    if (key == HAL_KEY_OK && field_empty()) {
+        /* Empty field: OK IS the voice note (hold → record). With text in the
+         * field OK belongs to the editor (commit the candidate). */
+        g_mic_ok = true;
+        ui_capture_down(&g_mic_cap, now_ms);
+        paint();
+        return true;
+    }
+    if (key == HAL_KEY_SHOULDER_R) {
+        /* Whisper STT: the right shoulder, and it runs alongside T9. */
+        ui_capture_down(&g_stt_cap, now_ms);
+        paint();
+        return true;
+    }
+    return false;
+}
+
+bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    if (!g_root) {
+        return false;
+    }
+
+    if (key == HAL_KEY_OK && g_mic_ok) {
+        g_mic_ok = false;
+        if (ui_capture_up(&g_mic_cap, now_ms)) {
+            deliver_mic(now_ms);
+        } else {
+            paint();
+        }
+        return true;
+    }
+
+    if (key == HAL_KEY_SHOULDER_R) {
+        if (ui_capture_up(&g_stt_cap, now_ms)) {
+            deliver_stt();
+        } else {
+            paint();
+        }
+        return true;
+    }
+
+    if (key == HAL_KEY_CALL) {
+        ui_compose_send(now_ms);
+        return true;   /* the green key is send — even with nothing to send */
+    }
+
+    if (key == HAL_KEY_SHOULDER_L) {
+        /* Backspace, accelerated while held (the shell repeats it). On an
+         * empty box there is nothing else the shoulder means here. */
+        if (!field_empty()) {
+            ui_field_key(&g_field, HAL_KEY_BACK, 0, now_ms);
+            paint();
+        }
+        return true;
+    }
+
+    if (ui_field_key(&g_field, key, held_ms, now_ms)) {
+        paint();
+        return true;
+    }
+    return false;   /* BACK on an empty box: the page leaves */
+}
+
+bool ui_compose_repeatable(hal_key_t key)
+{
+    return key == HAL_KEY_SHOULDER_L && g_root && !field_empty();
+}
+
+void ui_compose_tick(uint32_t now_ms)
+{
+    if (ui_capture_tick(&g_mic_cap, now_ms)) {
+        deliver_mic(now_ms);
+        return;
+    }
+    if (ui_capture_tick(&g_stt_cap, now_ms)) {
+        deliver_stt();
+    }
+}
+
+/* The deferred stop needs polling; LVGL's timer runs in lv_timer_handler,
+ * i.e. on the UI thread, once per iteration budget. */
+static void cmp_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    ui_compose_tick(lv_tick_get());
+}
+
+/* ------------------------------------------------------------------ */
+/* Page lifecycle                                                      */
+/* ------------------------------------------------------------------ */
+
+void ui_compose_set_chat(int chat_idx)
+{
+    if (!g_root) {
+        return;
+    }
+    if (chat_idx == g_chat) {
+        return;   /* a refresh of the SAME thread keeps the draft */
+    }
+    g_chat = chat_idx;
+    ui_field_clear(&g_field);
+    ui_capture_reset(&g_mic_cap);
+    ui_capture_reset(&g_stt_cap);
+    g_mic_ok = false;
+    paint();
+}
+
+void ui_compose_clear(void)
+{
+    if (!g_root) {
+        return;
+    }
+    ui_field_clear(&g_field);
+    ui_capture_reset(&g_mic_cap);
+    ui_capture_reset(&g_stt_cap);
+    g_mic_ok = false;
+    paint();
+}
+
+void ui_compose_anchor(int page_h)
+{
+    if (!g_root) {
+        return;
+    }
+    g_anchor_y = page_h - ui_compose_height();
+    if (g_anchor_y < 0) {
+        g_anchor_y = 0;
+    }
+    lv_obj_set_pos(g_root, 0, g_anchor_y);
+}
+
+void ui_compose_build(lv_obj_t *parent, int w)
+{
+    if (!parent || g_root) {
+        return;
+    }
+    g_width = w;
+
+    g_root = lv_obj_create(parent);
+    lv_obj_remove_style_all(g_root);
+    lv_obj_set_size(g_root, w, CMP_BTN);
+    lv_obj_set_pos(g_root, 0, 0);
+    lv_obj_clear_flag(g_root, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* The shared editor: the phone's ONE engine and base dictionary. */
+    ui_field_init(&g_field, ui_typing_engine(), ui_typing_dict());
+    ui_field_set_placeholder(&g_field, "Type a message");
+
+    int field_w = w - 2 * CMP_INSET_X - (CMP_BTN + CMP_BTN_GAP);
+    if (field_w < 60) {
+        field_w = 60;
+    }
+    ui_field_build(&g_field, g_root, CMP_INSET_X, 0, field_w);
+
+    /* Whisper STT: the right shoulder's touch twin, against the bar's edge. */
+    int bx = CMP_INSET_X + field_w + CMP_BTN_GAP;
+    g_stt_btn = mk_button(g_root, bx, 0, CMP_BTN, CMP_BTN);
+    g_stt_lbl = mk_icon(g_stt_btn, I_MIC_LINES);
+    lv_obj_add_event_cb(g_stt_btn, on_stt_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(g_stt_btn, on_stt_pressing, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(g_stt_btn, on_stt_released, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(g_stt_btn, on_stt_released, LV_EVENT_PRESS_LOST, NULL);
+
+    /* Send: the bottom row's other tenant (green key's touch twin). */
+    g_send_btn = mk_button(g_root, (w - CMP_MIC_W) / 2, CMP_BTN + CMP_MIC_GAP,
+                           CMP_MIC_W, CMP_MIC_H);
+    g_send_lbl = lv_label_create(g_send_btn);
+    lv_obj_remove_flag(g_send_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(g_send_lbl, 0, 0);
+    lv_label_set_text(g_send_lbl, I_SEND);
+    lv_obj_align(g_send_lbl, LV_ALIGN_LEFT_MID, 12, 0);
+    g_send_word = lv_label_create(g_send_btn);
+    lv_obj_remove_flag(g_send_word, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(g_send_word, 0, 0);
+    lv_label_set_text(g_send_word, "Send");
+    lv_obj_align(g_send_word, LV_ALIGN_LEFT_MID, 38, 0);
+    lv_obj_add_event_cb(g_send_btn, on_send_tap, LV_EVENT_RELEASED, NULL);
+
+    /* The voice-note button, centred under the bar (empty field only). */
+    g_mic_btn = mk_button(g_root, (w - CMP_MIC_W) / 2, CMP_BTN + CMP_MIC_GAP,
+                          CMP_MIC_W, CMP_MIC_H);
+    g_mic_icon = lv_label_create(g_mic_btn);
+    lv_obj_remove_flag(g_mic_icon, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(g_mic_icon, 0, 0);
+    lv_label_set_text(g_mic_icon, I_MIC);
+    lv_obj_align(g_mic_icon, LV_ALIGN_LEFT_MID, 12, 0);
+
+    g_mic_lbl = lv_label_create(g_mic_btn);
+    lv_obj_remove_flag(g_mic_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(g_mic_lbl, 0, 0);
+    lv_label_set_text(g_mic_lbl, "Voice note");
+    lv_obj_align(g_mic_lbl, LV_ALIGN_LEFT_MID, 38, 0);
+
+    lv_obj_add_event_cb(g_mic_btn, on_mic_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(g_mic_btn, on_mic_pressing, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(g_mic_btn, on_mic_released, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(g_mic_btn, on_mic_released, LV_EVENT_PRESS_LOST, NULL);
+
+    ui_capture_reset(&g_mic_cap);
+    ui_capture_reset(&g_stt_cap);
+
+    ui_compose_restyle();
+    g_last_h = ui_compose_height();
+    paint();
+
+    /* One timer for the deferred stop (0.1 s granularity on a 0.35 s
+     * window). LVGL frees it with the screen. */
+    lv_timer_create(cmp_timer_cb, 100, NULL);
+}
+
+void ui_compose_restyle(void)
+{
+    if (!g_root) {
+        return;
+    }
+    ui_field_restyle(&g_field);
+
+    lv_obj_set_style_text_font(g_stt_lbl, ui_font_icon(), 0);
+    lv_obj_set_style_text_font(g_send_lbl, ui_font_icon_s(), 0);
+    lv_obj_set_style_text_font(g_send_word, ui_font_body_m(), 0);
+    lv_obj_set_style_text_font(g_mic_icon, ui_font_icon_s(), 0);
+    lv_obj_set_style_text_font(g_mic_lbl, ui_font_body_m(), 0);
+    lv_obj_set_style_text_color(g_send_word, C_TEXT, 0);
+    lv_obj_set_style_text_color(g_send_lbl, C_ACCENT, 0);
+
+    paint();
+}
+
+void ui_compose_relayout(void)
+{
+    if (!g_root) {
+        return;
+    }
+    ui_field_relayout(&g_field);
+    paint();
+}

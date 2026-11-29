@@ -29,10 +29,22 @@ lv_obj_t *ui_chatview_build(lv_obj_t *parent);
 /* The page root (for show/hide by the shell). */
 lv_obj_t *ui_chatview_root(void);
 
-/* This page's contextual keymap (spec §4): SHOULDER-R = back to the chat
- * list, END = home. UP/DOWN are unbound — scrollback is by drag (§14.4);
- * compose is a later stage (spec §9). */
+/* This page's contextual keymap (spec §4). The compose row (#25) owns the
+ * keys it needs through the page's raw-key hooks (ui_chatview_key_down /
+ * ui_chatview_key), so this table only keeps what the row declines. */
 const keymap_t *ui_chatview_keymap(void);
+
+/* Raw-key hooks, called by the shell's page registry: the conversation page
+ * hands every key to its compose row, which owns the editor and the capture
+ * gestures (#25). */
+bool ui_chatview_key_down(hal_key_t key, uint32_t now_ms);
+bool ui_chatview_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms);
+bool ui_chatview_repeatable(hal_key_t key);
+
+/* The page's touch back: the header band (caret + name) taps back to the chat
+ * list. With the softkey strip replaced by the compose row there is no cap to
+ * press, and navigation belongs to the shell, so it hands the callback in. */
+void ui_chatview_set_back_cb(void (*cb)(void));
 
 /* Open chat `chat_idx`'s conversation: load its messages from the model,
  * rebuild the bubble chain and restyle it, and land scrolled to the latest

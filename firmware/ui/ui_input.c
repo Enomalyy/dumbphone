@@ -18,6 +18,7 @@
 #include "ui_input.h"
 
 static ui_input_key_cb key_cb = NULL;
+static ui_input_key_down_cb down_cb = NULL;
 static ui_input_swipe_cb swipe_cb = NULL;
 
 /* The HAL's touch state, as LVGL's pointer device sees it. */
@@ -81,6 +82,11 @@ void ui_input_set_cbs(ui_input_key_cb on_key, ui_input_swipe_cb on_swipe)
     swipe_cb = on_swipe;
 }
 
+void ui_input_set_down_cb(ui_input_key_down_cb on_down)
+{
+    down_cb = on_down;
+}
+
 void ui_input_poll(void)
 {
     hal_input_event_t ev;
@@ -133,6 +139,11 @@ void ui_input_poll(void)
             key_is_down[k] = true;
             key_rep[k].active = false;
             fired_on_down[k] = false;
+            /* #25: a page whose control starts on the press sees it here,
+             * before any repeat logic (a press is a press). */
+            if (down_cb) {
+                down_cb(k);
+            }
             if (can_repeat && step_cb && can_repeat(k)) {
                 /* §14.8: the first step fires on the press itself — input
                  * latency, not animation, is what makes a held key feel

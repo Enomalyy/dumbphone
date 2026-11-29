@@ -19,6 +19,7 @@
 #include "hal/hal_gram.h"
 #include "hal/hal_storage.h"
 #include "model/chat_model.h"
+#include "model/compose.h"
 #include "model/messages.h"
 #include "model/search.h"
 #include "model/settings.h"
@@ -27,6 +28,7 @@
 #include "model/sync.h"
 #include "model/t9.h"
 #include "model/t9_dict.h"
+#include "ui/ui_capture.h"
 #include "ui/ui_field.h"
 #include "ui/ui_theme.h"
 #include "ui/ui_geometry.h"
@@ -1612,6 +1614,221 @@ static void test_field_punct(void)
           "field: after a new word, 1 starts at the first mark again");
 }
 
+
+/* ------------------------------------------------------------------ */
+/* ui_capture — the hold / release / double-press gestures (#25)       */
+/* ------------------------------------------------------------------ */
+
+static void test_capture(void)
+{
+    ui_capture_t c;
+    ui_capture_reset(&c);
+    CHECK(c.state == UI_CAP_IDLE, "capture: a fresh control is idle");
+    CHECK(!ui_capture_up(&c, 10), "capture: a stray release does nothing");
+
+    /* Hold, release: the capture stopped, but the double-press window keeps
+     * the result back until it closes. */
+    CHECK(!ui_capture_down(&c, 1000), "capture: a press starts, never delivers");
+    CHECK(ui_capture_running(&c), "capture: a press is recording");
+    CHECK(!ui_capture_up(&c, 1600), "capture: release is provisional");
+    CHECK(c.state == UI_CAP_AWAITING, "capture: release opens the double window");
+    CHECK(ui_capture_secs(&c, 1600) == 0, "capture: 600 ms is 0 whole seconds");
+    CHECK(!ui_capture_tick(&c, 1900), "capture: the window is not closed yet");
+    CHECK(ui_capture_tick(&c, 1950), "capture: the window closes and delivers");
+    CHECK(c.state == UI_CAP_IDLE, "capture: a delivered capture is idle");
+    CHECK(c.end_ms == 1600, "capture: the length is where the press let go");
+
+    /* Double-press: release, press again inside the window -> LOCKS. The
+     * locking press's own release must not stop it. */
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    ui_capture_up(&c, 1200);
+    CHECK(!ui_capture_down(&c, 1300), "capture: the second press is a lock");
+    CHECK(ui_capture_locked(&c), "capture: it is locked");
+    CHECK(!ui_capture_up(&c, 1400), "capture: the locking press's release is swallowed");
+    CHECK(ui_capture_running(&c), "capture: locked and still running");
+    CHECK(!ui_capture_tick(&c, 5000), "capture: a locked capture never times out");
+    CHECK(ui_capture_down(&c, 5100), "capture: a single press stops a locked capture");
+    CHECK(!ui_capture_running(&c), "capture: stopped");
+    CHECK(!ui_capture_up(&c, 5150), "capture: its release is inert");
+
+    /* A second press while the first is STILL down also locks (a keypad that
+     * reports a re-press without a release must not end the capture). */
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    ui_capture_down(&c, 1100);
+    CHECK(ui_capture_locked(&c), "capture: a re-press during the hold locks");
+    CHECK(!ui_capture_up(&c, 1200), "capture: its release is swallowed");
+
+    /* Touch: lifting stops at once (touch locks by swiping up, not by a
+     * double tap), and the swipe-lock survives the finger leaving. */
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    CHECK(ui_capture_lift(&c, 2400), "capture: a lifted finger delivers at once");
+    CHECK(ui_capture_secs(&c, 2400) == 1, "capture: 1.4 s is one second");
+
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    ui_capture_lock(&c);
+    CHECK(ui_capture_locked(&c), "capture: swipe-up locks the touch capture");
+    CHECK(!ui_capture_lift(&c, 1500), "capture: the locking finger's lift is swallowed");
+    CHECK(ui_capture_running(&c), "capture: locked after the finger left");
+    CHECK(ui_capture_down(&c, 1700), "capture: a tap stops the locked capture");
+    CHECK(!ui_capture_lift(&c, 1750), "capture: and the tap's lift is inert");
+}
+
+/* ------------------------------------------------------------------ */
+/* model/compose — the outbound half of the seam (#25)                 */
+/* ------------------------------------------------------------------ */
+
+static int g_fake_send_ok = 0;
+static int g_fake_send_n = 0;
+
+static int fake_send(const char *chat_id, const char *text,
+                     char *out_id, size_t n)
+{
+    (void)chat_id;
+    (void)text;
+    g_fake_send_n++;
+    if (!g_fake_send_ok) {
+        return -1;
+    }
+    snprintf(out_id, n, "srv-%d", g_fake_send_n);
+    return 0;
+}
+
+static const tr_ops_t fake_ops = {
+    .name = "fake",
+    .send = fake_send,
+};
+
+static void test_compose(void)
+{
+    tr_set_ops(&fake_ops);
+
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    int idx = model_chat_upsert("fx1", "Amit", false);
+    CHECK(idx == 0, "compose: the chat exists");
+
+    /* Queue accepted: the bubble is PENDING under the transport's id. */
+    g_fake_send_ok = 1;
+    char id[UI_MSG_ID_LEN];
+    CHECK(compose_send(idx, "hello", id, sizeof id) == 0,
+          "compose: an accepted send returns 0");
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(idx, &msgs) == 0 && msgs.count == 1,
+          "compose: the message is in the thread");
+    CHECK(msgs.msgs[0].mine && msgs.msgs[0].ack == UI_MSG_ACK_PENDING,
+          "compose: it is ours and PENDING");
+    CHECK(strcmp(msgs.msgs[0].body, "hello") == 0, "compose: the body is the text");
+    CHECK(strcmp(id, "srv-1") == 0, "compose: the caller gets the id back");
+    CHECK(strcmp(msgs.msgs[0].id, "srv-1") == 0, "compose: stored under that id");
+
+    /* A backend that echoes our own message back must not duplicate it: the
+     * id was registered through sync, exactly like an inbound message. */
+    tr_event_t echo;
+    memset(&echo, 0, sizeof echo);
+    echo.kind = TR_EV_MESSAGE;
+    snprintf(echo.chat_id, sizeof echo.chat_id, "fx1");
+    snprintf(echo.msg_id, sizeof echo.msg_id, "srv-1");
+    snprintf(echo.body, sizeof echo.body, "hello");
+    echo.mine = true;
+    echo.ack = UI_MSG_ACK_PENDING;
+    sync_apply(&echo);
+    CHECK(ui_chat_messages_load(idx, &msgs) == 0 && msgs.count == 1,
+          "compose: an echoed send is deduped, not doubled");
+
+    /* A refused send keeps the text and marks the bubble: losing what the
+     * user wrote is the one unacceptable outcome. */
+    g_fake_send_ok = 0;
+    CHECK(compose_send(idx, "again", NULL, 0) < 0,
+          "compose: a refused send reports the failure");
+    CHECK(ui_chat_messages_load(idx, &msgs) == 0 && msgs.count == 2,
+          "compose: the refused text is kept in the thread");
+    CHECK(msgs.msgs[1].ack == UI_MSG_ACK_FAILED,
+          "compose: and marked failed");
+    CHECK(strcmp(msgs.msgs[1].body, "again") == 0, "compose: the text is intact");
+
+    /* Blank text never reaches the transport. */
+    int before = g_fake_send_n;
+    CHECK(compose_send(idx, "   ", NULL, 0) < 0, "compose: blanks are refused");
+    CHECK(g_fake_send_n == before, "compose: and never hit the transport");
+
+    /* A voice note: a local bubble with its length, nothing to deliver. */
+    CHECK(compose_send_voice(idx, 4, NULL, 0) == 0, "compose: a voice note lands");
+    CHECK(ui_chat_messages_load(idx, &msgs) == 0 && msgs.count == 3,
+          "compose: it is a message of its own");
+    CHECK(strcmp(msgs.msgs[2].body, "Voice note (4s)") == 0,
+          "compose: with its length");
+    CHECK(msgs.msgs[2].ack == UI_MSG_ACK_LOCAL,
+          "compose: and no delivery state");
+
+    /* A chat with no live id (the JSON fallback) still keeps the text. */
+    model_messages_reset();
+    CHECK(compose_send(5, "offline", NULL, 0) < 0,
+          "compose: a chat with no peer cannot send");
+    CHECK(ui_chat_messages_load(5, &msgs) == 0 && msgs.count == 1 &&
+          msgs.msgs[0].ack == UI_MSG_ACK_FAILED,
+          "compose: but its text is still in that chat's slot");
+
+    tr_set_ops(NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* ui_field_take_text / ui_field_insert (#25's send and STT paths)     */
+/* ------------------------------------------------------------------ */
+
+static void test_field_take_insert(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        CHECK(false, "field take: sample dictionary available");
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* A half-typed last word IS part of the message. */
+    field_type(&f, "4663", 1000);
+    char buf[UI_FIELD_TEXT_MAX + 1];
+    ui_field_take_text(&f, buf, sizeof buf);
+    CHECK(strcmp(buf, "good") == 0, "field take: the composing word is included");
+    CHECK(strcmp(ui_field_text(&f), "good") == 0,
+          "field take: and committed without its trailing space");
+    ui_field_take_text(&f, buf, sizeof buf);
+    CHECK(strcmp(buf, "good") == 0, "field take: no trailing space in a message");
+
+    /* A typing log with trailing spaces is trimmed. */
+    field_key(&f, HAL_KEY_DIGIT_0, 1100);
+    ui_field_take_text(&f, buf, sizeof buf);
+    CHECK(strcmp(buf, "good") == 0, "field take: trailing spaces trimmed");
+
+    /* Insert = the dictation path: space-separated, bounded, no crash. */
+    ui_field_clear(&f);
+    ui_field_insert(&f, "hello");
+    CHECK(strcmp(ui_field_text(&f), "hello") == 0, "field insert: into an empty line");
+    ui_field_insert(&f, "world");
+    CHECK(strcmp(ui_field_text(&f), "hello world") == 0,
+          "field insert: space-separated");
+    ui_field_insert(&f, "");
+    CHECK(strcmp(ui_field_text(&f), "hello world") == 0,
+          "field insert: an empty transcript changes nothing");
+
+    char big[UI_FIELD_TEXT_MAX + 64];
+    memset(big, 'a', sizeof big - 1);
+    big[sizeof big - 1] = '\0';
+    ui_field_clear(&f);
+    ui_field_insert(&f, big);
+    CHECK((int)strlen(ui_field_text(&f)) <= UI_FIELD_TEXT_MAX,
+          "field insert: never overflows the buffer");
+}
+
 static void test_sms_pdu_deliver(void)
 {
     sms_deliver_t d;
@@ -1937,6 +2154,9 @@ int main(void)
     test_field_prefix_and_add();
     test_field_multitap();
     test_field_punct();
+    test_capture();
+    test_compose();
+    test_field_take_insert();
     test_sms_pdu_deliver();
     test_sms_pdu_encode();
 

@@ -60,6 +60,12 @@ typedef void (*ui_input_swipe_cb)(int dir);
  * polling. Unset handlers are simply skipped. */
 void ui_input_set_cbs(ui_input_key_cb on_key, ui_input_swipe_cb on_swipe);
 
+/* The DOWN half of a key press (#25): pages whose control starts on the press
+ * (hold-to-record voice note, hold-to-dictate STT) need it; everything else
+ * keeps working off the release. NULL = no press callback. */
+typedef void (*ui_input_key_down_cb)(hal_key_t key);
+void ui_input_set_down_cb(ui_input_key_down_cb on_down);
+
 /* Drain everything hal_input_poll() has queued, updating the gesture state
  * and issuing one callback per completed intent. UI thread only. */
 void ui_input_poll(void);

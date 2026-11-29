@@ -16,6 +16,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "host/include/chat_source_json.h"
 #include "model/sync.h"
@@ -136,8 +137,34 @@ static int fixture_poll(tr_event_t *out, int max)
 static int fixture_send(const char *chat_id, const char *text,
                         char *out_id, size_t n)
 {
-    (void)chat_id; (void)text; (void)out_id; (void)n;
-    return -1;   /* the fixture delivers nothing */
+    if (!chat_id || !chat_id[0] || !text || !text[0]) {
+        return -1;
+    }
+
+    /* The fixture has no peer, so it plays one: the message comes straight
+     * back as the transport event a real backend emits for our own send
+     * (echoing WAHA's behaviour, and what --send-test checks). The caller's
+     * store already holds the bubble under this id — sync's dedup table makes
+     * the echo a no-op — so the queue stays honest without duplicating it. */
+    static unsigned seq = 0;
+    char id[TR_MSG_ID_LEN];
+    snprintf(id, sizeof id, "fx-send-%u", ++seq);
+
+    tr_event_t ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = TR_EV_MESSAGE;
+    snprintf(ev.chat_id, sizeof ev.chat_id, "%s", chat_id);
+    snprintf(ev.msg_id, sizeof ev.msg_id, "%s", id);
+    snprintf(ev.body, sizeof ev.body, "%s", text);
+    ev.ts = (uint32_t)time(NULL);
+    ev.mine = true;
+    ev.ack = UI_MSG_ACK_PENDING;
+    q_push(&ev);
+
+    if (out_id && n) {
+        snprintf(out_id, n, "%s", id);
+    }
+    return 0;
 }
 
 static int fixture_mark_read(const char *chat_id)

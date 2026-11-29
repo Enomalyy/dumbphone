@@ -23,6 +23,8 @@
 #include "hal/hal_mem.h"   /* DP_BIG_BSS: the loaded thread lives in PSRAM on the chip */
 #include "model/chat_model.h"
 #include "model/messages.h"
+#include "ui_chat_view.h"
+#include "ui_compose.h"     /* the compose row (#25): editor, mic, STT, send */
 #include "ui_icons.h"
 #include "ui_keymap.h"
 #include "ui_shell.h"
@@ -36,6 +38,7 @@
 #define C_TEXT_DIM   ui_color(UI_ROLE_TEXT_DIM)
 #define C_HIGHLIGHT  ui_color(UI_ROLE_HIGHLIGHT)
 #define C_ON_HL      ui_color(UI_ROLE_ON_HIGHLIGHT)
+#define C_ACCENT     ui_color(UI_ROLE_ACCENT)
 
 static lv_obj_t *g_root;
 static lv_obj_t *g_caret;     /* back-caret glyph in the header */
@@ -55,6 +58,8 @@ static lv_obj_t *g_divider[UI_MSG_MAX_PER_CHAT];
 static lv_obj_t *g_tick[UI_MSG_MAX_PER_CHAT][2];
 /* Pending bar: one rotating-bar glyph on an outgoing PENDING bubble. */
 static lv_obj_t *g_pend[UI_MSG_MAX_PER_CHAT];
+/* A failed send's attention mark (#25), in the same slot as the ticks. */
+static lv_obj_t *g_fail[UI_MSG_MAX_PER_CHAT];
 static lv_timer_t *g_pend_timer;
 static int g_pend_frame = 0;
 static lv_obj_t *g_empty;
@@ -66,13 +71,22 @@ static bool g_sms   = false;   /* non-WhatsApp chat: no WA treatment    */
 static int  g_idx   = -1;             /* the open chat's model index    */
 static char g_chat_name[UI_CHAT_NAME_LEN];
 
-/* The page's contextual keymap (spec §4): SHOULDER-R = back to the chat
- * list, END = home. UP/DOWN are unbound — scrollback is by drag (§14.4),
- * and compose is a later stage (spec §9). CENTER does nothing: there is no
- * activation on this page yet. */
+/* The header doubles as the page's touch back: with the softkey strip
+ * replaced by the compose row (#25) there is no cap to press, so the caret +
+ * name band goes back (the key path is BACK/SHOULDER-R as before). The page
+ * does not navigate itself — the shell hands the callback in. */
+static void (*g_back_cb)(void);
+static lv_obj_t *g_hdr_tap;
+
+/* The page's contextual keymap (spec §4). The compose row (#25) owns the
+ * keys it needs through the page's raw-key hooks, so the keymap only keeps
+ * the navigation the row declines: END goes home, and a BACK that the empty
+ * editor did not take pops the page. SHOULDER-L is backspace and SHOULDER-R
+ * is Whisper STT on this screen (issue #25's key map) — both consumed by
+ * ui_compose before this table is consulted. */
 static const keymap_t km_conv = {
     .shoulder_l = ACT_NOOP,
-    .shoulder_r = ACT_GO_BACK,
+    .shoulder_r = ACT_NOOP,
     .center     = ACT_NOOP,
     .call       = ACT_NOOP,
     .end        = ACT_GOTO_HOME,
@@ -87,6 +101,17 @@ static const keymap_t km_conv = {
         ACT_NOOP, ACT_NOOP, ACT_NOOP,
     },
 };
+
+void ui_chatview_set_back_cb(void (*cb)(void))
+{
+    g_back_cb = cb;
+}
+
+/* The page is FULL height (#25): it owns the softkey strip's space. */
+static int conv_page_h(void)
+{
+    return UI_CONTENT_FULL_H;
+}
 
 lv_obj_t *ui_chatview_root(void)
 {
@@ -118,6 +143,7 @@ static void clear_chain(void)
         del_and_null(&g_tick[i][0]);
         del_and_null(&g_tick[i][1]);
         del_and_null(&g_pend[i]);
+        del_and_null(&g_fail[i]);
     }
     if (g_pend_timer) {
         lv_timer_delete(g_pend_timer);
@@ -129,12 +155,57 @@ static void clear_chain(void)
 
 static void scroll_to_bottom(void)
 {
-    int view_h = ui_content_h() - UI_CONV_HDR_H;
+    int view_h = lv_obj_get_height(g_scroll);
     int y = lv_obj_get_height(g_flow) - view_h;
     if (y < 0) {
         y = 0;
     }
     lv_obj_scroll_to_y(g_scroll, y, LV_ANIM_OFF);
+}
+
+/* Anchor the compose row at the bottom of the page and give the thread the
+ * space above it. The row reports its own height (field line, plus the T9
+ * ribbon while a word is composed, plus the mic row in an empty field). */
+static void layout_page(void)
+{
+    if (!g_root) {
+        return;
+    }
+    int h = conv_page_h();
+    lv_obj_set_size(g_root, UI_PANEL_W, h);
+    ui_compose_anchor(h);
+    int body = h - ui_compose_height() - UI_CONV_HDR_H;
+    if (body < 0) {
+        body = 0;
+    }
+    lv_obj_set_size(g_scroll, UI_PANEL_W, body);
+    scroll_to_bottom();
+}
+
+/* The compose row traded the mic row / ribbon for bar space. */
+static void on_compose_change(void)
+{
+    layout_page();
+}
+
+/* A message was sent or recorded from the row: the thread gained a message,
+ * so reload it and follow it down (a send always goes to the bottom). */
+static void on_compose_sent(void)
+{
+    if (g_idx < 0) {
+        return;
+    }
+    ui_chatview_open(g_idx, g_chat_name);
+}
+
+static void on_hdr_tap(lv_event_t *e)
+{
+    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+        return;   /* a drag that started in the header is not a tap */
+    }
+    if (g_back_cb) {
+        g_back_cb();
+    }
 }
 
 /* The pending bar's rotation frames: one bar, four orientations. */
@@ -241,8 +312,22 @@ static void build_chain(void)
          * SERVER one dim mark, DEVICE two dim marks, READ/PLAYED two
          * ON_HIGHLIGHT marks (PLAYED is rendered as READ — at this size there
          * is no room for a separate "played" glyph, and a played note
-         * has at least been read). SMS chats get none of this. */
+         * has at least been read). SMS chats get none of this. A FAILED
+         * bubble (#25) carries an attention mark instead of ticks: the send
+         * never reached the peer, so there is no delivery to show. */
         if (m->mine && !g_sms) {
+            if (m->ack == UI_MSG_ACK_FAILED) {
+                lv_point_t fsz;
+                lv_text_get_size(&fsz, "!", body_f, 0, 0,
+                                 LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                g_fail[i] = lv_label_create(g_bubble[i]);
+                ui_text_set(g_fail[i], "!");
+                lv_obj_set_style_text_font(g_fail[i], body_f, 0);
+                lv_obj_set_style_text_color(g_fail[i], C_ACCENT, 0);
+                lv_obj_set_size(g_fail[i], fsz.x, line_h);
+                lv_obj_set_pos(g_fail[i], bw - UI_BUBBLE_PAD - fsz.x,
+                               bh - line_h);
+            } else if (m->ack != UI_MSG_ACK_LOCAL) {
             int n_marks = (m->ack >= UI_MSG_ACK_SERVER) ? 1 : 0;
             if (m->ack >= UI_MSG_ACK_DEVICE) {
                 n_marks = 2;
@@ -283,6 +368,7 @@ static void build_chain(void)
                 lv_obj_set_size(g_pend[i], psz.x, line_h);
                 lv_obj_set_pos(g_pend[i], bw - UI_BUBBLE_PAD - psz.x,
                                bh - line_h);
+            }
             }
         }
 
@@ -341,7 +427,13 @@ void ui_chatview_open(int chat_idx, const char *name)
     g_open = false;
     g_sms = ui_chat_is_sms(chat_idx);
     g_idx = chat_idx;
-    snprintf(g_chat_name, sizeof g_chat_name, "%s", name ? name : "");
+    /* Copy through a local first: the refresh path passes g_chat_name
+     * itself, and snprintf() with the same buffer as source and
+     * destination is undefined — it blanked the header name on every
+     * transport event, a send, or a refresh of the open chat. */
+    char keep[UI_CHAT_NAME_LEN];
+    snprintf(keep, sizeof keep, "%s", name ? name : "");
+    snprintf(g_chat_name, sizeof g_chat_name, "%s", keep);
 
     ui_text_set(g_name, g_chat_name);
 
@@ -352,7 +444,8 @@ void ui_chatview_open(int chat_idx, const char *name)
     } else {
         build_empty();
     }
-    scroll_to_bottom();
+    ui_compose_set_chat(chat_idx);   /* a DIFFERENT chat: fresh draft */
+    layout_page();
 }
 
 /* Re-load the open conversation from the model (a transport event was
@@ -424,6 +517,10 @@ void ui_chatview_restyle(void)
             lv_obj_set_style_text_font(g_pend[i], body_f, 0);
             lv_obj_set_style_text_color(g_pend[i], C_TEXT_DIM, 0);
         }
+        if (g_fail[i]) {
+            lv_obj_set_style_text_font(g_fail[i], body_f, 0);
+            lv_obj_set_style_text_color(g_fail[i], C_ACCENT, 0);
+        }
         if (g_from[i]) {
             lv_obj_set_style_text_font(g_from[i], body_f, 0);
             lv_obj_set_style_text_color(g_from[i], C_TEXT_DIM, 0);
@@ -441,6 +538,7 @@ void ui_chatview_restyle(void)
         lv_obj_set_style_text_font(g_empty, body_f, 0);
         lv_obj_set_style_text_color(g_empty, C_TEXT_DIM, 0);
     }
+    ui_compose_restyle();   /* the compose row's tiles and field (#25) */
 }
 
 void ui_chatview_relayout(void)
@@ -448,19 +546,44 @@ void ui_chatview_relayout(void)
     if (!g_root) {
         return;
     }
-    lv_obj_set_size(g_root, UI_PANEL_W, ui_content_h());
-    lv_obj_set_size(g_scroll, UI_PANEL_W, ui_content_h() - UI_CONV_HDR_H);
-    scroll_to_bottom();
+    ui_compose_relayout();
+    layout_page();
+}
+
+/* Raw-key hooks for the shell (ui_pages.h): the page hands every key to the
+ * compose row, which owns the editor and the capture gestures. */
+bool ui_chatview_key_down(hal_key_t key, uint32_t now_ms)
+{
+    return ui_compose_key_down(key, now_ms);
+}
+
+bool ui_chatview_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    return ui_compose_key(key, held_ms, now_ms);
+}
+
+bool ui_chatview_repeatable(hal_key_t key)
+{
+    return ui_compose_repeatable(key);
 }
 
 lv_obj_t *ui_chatview_build(lv_obj_t *parent)
 {
     g_root = lv_obj_create(parent);
     lv_obj_remove_style_all(g_root);
-    lv_obj_set_size(g_root, UI_PANEL_W, UI_CONTENT_H);
+    lv_obj_set_size(g_root, UI_PANEL_W, conv_page_h());
     lv_obj_set_pos(g_root, 0, 0);
     lv_obj_clear_flag(g_root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_root, LV_OBJ_FLAG_HIDDEN);
+
+    /* The header doubles as the touch back (#25): the strip that carried the
+     * back cap is replaced by the compose row on this screen. */
+    g_hdr_tap = lv_obj_create(g_root);
+    lv_obj_remove_style_all(g_hdr_tap);
+    lv_obj_set_size(g_hdr_tap, UI_PANEL_W, UI_CONV_HDR_H);
+    lv_obj_set_pos(g_hdr_tap, 0, 0);
+    lv_obj_clear_flag(g_hdr_tap, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(g_hdr_tap, on_hdr_tap, LV_EVENT_RELEASED, NULL);
 
     g_caret = lv_label_create(g_root);
     lv_label_set_text(g_caret, I_CARET_L);
@@ -486,7 +609,8 @@ lv_obj_t *ui_chatview_build(lv_obj_t *parent)
 
     g_scroll = lv_obj_create(g_root);
     lv_obj_remove_style_all(g_scroll);
-    lv_obj_set_size(g_scroll, UI_PANEL_W, UI_CONTENT_H - UI_CONV_HDR_H);
+    lv_obj_set_size(g_scroll, UI_PANEL_W,
+                    conv_page_h() - UI_CONV_HDR_H - ui_compose_height());
     lv_obj_set_pos(g_scroll, 0, UI_CONV_HDR_H);
     lv_obj_set_scrollbar_mode(g_scroll, LV_SCROLLBAR_MODE_OFF);   /* flat */
 
@@ -495,6 +619,11 @@ lv_obj_t *ui_chatview_build(lv_obj_t *parent)
     lv_obj_set_width(g_flow, UI_PANEL_W);
     lv_obj_set_height(g_flow, 10);
     lv_obj_clear_flag(g_flow, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* The compose row (#25): field + STT + send, and the mic row under it. */
+    ui_compose_build(g_root, UI_PANEL_W);
+    ui_compose_set_on_change(on_compose_change);
+    ui_compose_set_on_sent(on_compose_sent);
 
     return g_root;
 }

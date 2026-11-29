@@ -148,6 +148,18 @@ static long local_day_number(uint32_t ts)
     return (long)(mid / 86400);
 }
 
+static uint32_t (*g_clock)(void);   /* NULL: the libc wall clock */
+
+void ui_msg_set_clock(uint32_t (*fn)(void))
+{
+    g_clock = fn;
+}
+
+uint32_t ui_msg_now(void)
+{
+    return g_clock ? g_clock() : (uint32_t)time(NULL);
+}
+
 uint32_t ui_msg_ts_from_local(int days_ago, int hh, int mm)
 {
     if (days_ago < 0) {

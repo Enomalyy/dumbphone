@@ -32,6 +32,18 @@ extern "C" {
 #define UI_MSG_ACK_READ    3
 #define UI_MSG_ACK_PLAYED  4
 
+/* Two LOCAL-ONLY states, above the WA scale and never on the wire (#25):
+ *
+ *   UI_MSG_ACK_LOCAL  — there is nothing to deliver: a recorded voice note
+ *                       with no audio path yet. Renders as a plain bubble.
+ *   UI_MSG_ACK_FAILED — the transport refused to queue it. The text is kept
+ *                       (losing what the user wrote would be the real bug) and
+ *                       the bubble carries an attention mark. A failed message
+ *                       is never acked afterwards: retrying sends a NEW
+ *                       message, because the scale only advances. */
+#define UI_MSG_ACK_LOCAL   254
+#define UI_MSG_ACK_FAILED  255
+
 /* A divider belongs between two consecutive messages when the gap exceeds
  * this many minutes (or they fall on different days). */
 #define UI_MSG_GAP_MIN 10
@@ -79,6 +91,13 @@ uint32_t model_messages_last_ts(int chat_idx);
 /* The store's ts is unix seconds (issue #35 item 3): sortable, never
  * clamped, and the same scale the relay's wire format carries (#36).
  * Rendering is local-time, so these helpers convert at the edge. */
+
+/* The clock a NEW message is stamped with. time(NULL) by default; a frozen
+ * harness run pins it (ui_shell_set_clock_freeze) so a message sent during a
+ * scene carries the seeded moment instead of the wall clock, and its golden
+ * frame stays reproducible minute to minute. */
+uint32_t ui_msg_now(void);
+void     ui_msg_set_clock(uint32_t (*fn)(void));   /* NULL = time(NULL) */
 
 /* ts for local `days_ago` days ago at `hh:mm` — the fixture's day/time
  * pair (day 0 = today) and any target that has a wall clock. 0 when the

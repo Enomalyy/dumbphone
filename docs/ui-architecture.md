@@ -635,6 +635,51 @@ P1b, and the dial screen (#22) will be the third binding.
   tap), `search-ribbon` (the band growing for the ribbon), `search-contact`, `search-pad` (DOWN
   moving the list while the box holds the query).
 
+**14.16 The compose row (issue #25).**
+The conversation screen carries the phone's sending UI at the bottom of the panel, and it is the
+shared editor again — `ui_field` with `ui_typing`'s one engine — with the capture controls beside
+it. The sketch (`~/images/dumbphone-design/compose-screen-sketch-2026-11-28.jpg`) fixes the shape;
+Eli's key-map comments on the issue fix the behaviour.
+
+- **The page replaces the softkey strip.** A page row may set `full_height` (`ui_pages.h`); the
+  shell then gives it the strip's 36 px and hides the bar (`fit_frame_to()`), so the compose row
+  *is* the bottom furniture. The strip returns with any other page.
+- **The bar**: the field takes the width minus the Whisper-STT tile (44 px) at the right edge, so
+  the T9 ribbon's four pills are ~57 px each — a five-letter candidate stays on one line. Under the
+  bar sits one short row with two tenants: the **voice note** while the field is empty, and **Send**
+  once there is text (the mic has nothing to record over typed text). The T9 ribbon trades thread
+  rows for itself while a word is composing, exactly as the search band does (§14.15).
+- **Keys** — the issue's map, and the shell now exposes both halves of a press (`key_down` +
+  `key`, `ui_input_set_down_cb`):
+  | control | key | behaviour |
+  |---|---|---|
+  | voice note | OK | hold → record · double-press → lock · only while the field is empty |
+  | Whisper STT | right shoulder | hold → dictate · double-press → lock; runs alongside T9 |
+  | backspace | left shoulder | deletes; **repeats while held** through §14.8's engine (the page declares the key `repeatable`) |
+  | send | green key | sends |
+  | T9 | the keypad | digits, `0`, `1`, `*`, `#`, OK-commit, BACK-backspace |
+- **Gestures are one state machine** (`ui/ui_capture.c`, display-free, 22 host checks): IDLE →
+  RECORDING on the press; release → AWAITING for 350 ms (`UI_CAP_DOUBLE_MS`) — a press inside that
+  window **locks** instead of stopping, and a press while locked stops and delivers. Touch is the
+  same machine with its own lock: hold the on-screen button, swipe up while holding, then a tap
+  stops it; a finger lifting without the swipe delivers at once (touch does not need the double-tap
+  window, because its lock gesture is the swipe).
+- **Sending is a store event, not a fourth writer** (`model/compose.c`): `tr_send()` is called for
+  the wire, then the message is fed back through `sync_apply()` as the very event a backend emits
+  for our own message — so the bubble, the row snippet and the journal come from the same path as
+  an inbound message, and the id is in sync's dedup table (the fixture now echoes a send, so
+  `--send-test` and the scenes exercise a round trip; WAHA behaves the same way).
+  A refused send keeps the text: `UI_MSG_ACK_FAILED` (local-only, 255) renders an attention mark in
+  the delivery slot instead of ticks. A recorded voice note has no audio path yet, so it is
+  `UI_MSG_ACK_LOCAL` (254): a bubble with its length and no delivery state.
+- **What is honestly not built**: audio capture and transcription. The gesture, the lock, the
+  stop and the bubble are; the *data* is a seam (`ui_compose_set_stt_source()`, NULL today), so the
+  STT tile draws dim until a relay-side transcript exists, and it never invents text.
+- Golden scenes: `compose-empty`, `compose-typing`, `compose-sent` (pending bar), `compose-failed`
+  (the attention mark, `--transport none`), `compose-voice` (OK held 1600 ms), `compose-locked`
+  (the double-press), `compose-tap-voice` (the touch path). They pin `fixtures/chats.compose.json`,
+  whose messages are dated *yesterday* so a sent message is always the newest whatever the hour.
+
 ## 16. Structural work — folded from the outside review (26/11)
 
 `reorg-plan.md` was an outside proposal that sat *beside* the roadmap and did not count as plan.

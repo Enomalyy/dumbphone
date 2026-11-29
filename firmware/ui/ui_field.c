@@ -602,6 +602,65 @@ const char *ui_field_text(const ui_field_t *f)
     return f ? f->text : "";
 }
 
+void ui_field_take_text(ui_field_t *f, char *out, size_t n)
+{
+    if (!out || n == 0) {
+        return;
+    }
+    out[0] = '\0';
+    if (!f) {
+        return;
+    }
+    /* A word still being composed IS part of what the user wrote (#25: the
+     * send key must not drop the half-typed last word). Committed without a
+     * trailing space, because a message ends where it ends. */
+    if (f->word[0]) {
+        commit_word(f, false);
+    }
+    int len = f->len;
+    while (len > 0 && f->text[len - 1] == ' ') {
+        len--;   /* no trailing spaces in a message */
+    }
+    if ((size_t)len >= n) {
+        len = (int)n - 1;
+        while (len > 0 && ((unsigned char)f->text[len] & 0xC0) == 0x80) {
+            len--;   /* never split a UTF-8 sequence */
+        }
+    }
+    memcpy(out, f->text, (size_t)len);
+    out[len] = '\0';
+}
+
+void ui_field_insert(ui_field_t *f, const char *s)
+{
+    if (!f || !s || !s[0]) {
+        return;
+    }
+    /* A transcript lands where the caret is: after the committed text, so a
+     * word still being composed is committed first (dictation and the keypad
+     * write one line, #25). */
+    if (f->word[0]) {
+        commit_word(f, false);
+    }
+    if (f->len > 0 && f->text[f->len - 1] != ' ') {
+        insert_space(f);
+    }
+    int room = UI_FIELD_TEXT_MAX - f->len;
+    if (room <= 0) {
+        return;
+    }
+    size_t k = strlen(s);
+    if ((int)k > room) {
+        k = (size_t)room;
+        while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) {
+            k--;
+        }
+    }
+    memcpy(f->text + f->len, s, k);
+    f->len += (int)k;
+    f->text[f->len] = '\0';
+}
+
 ui_field_mode_t ui_field_mode(const ui_field_t *f)
 {
     return f ? f->mode : UI_FIELD_MODE_T9;

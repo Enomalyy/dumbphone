@@ -1,0 +1,15 @@
+{
+  "_comment": "Compose-row scenes (issue #25). Deterministic on purpose: every message is dated YESTERDAY, so a message sent during the run is always the newest and lands at the bottom of its thread whatever hour the frame is shot at — the day-0 times in chats.sample.json are evening times, which a run at 05:00 would put in the future. Schema: host/src/chat_source_json.c.",
+  "chats": [
+    { "name": "Amit",  "last": "Bring the cable",   "time": "19:40", "group": false, "favorite": true,
+      "messages": [
+        { "mine": false, "day": 1, "time": "19:32", "text": "Are you coming by tonight?" },
+        { "mine": true,  "day": 1, "time": "19:36", "ack": 3, "text": "Yes, after the lab" },
+        { "mine": false, "day": 1, "time": "19:40", "text": "Bring the cable" }
+      ] },
+    { "name": "Noa",  "last": "Thanks!",            "time": "12:05", "group": false,
+      "messages": [
+        { "mine": false, "day": 1, "time": "12:05", "text": "Thanks!" }
+      ] }
+  ]
+}

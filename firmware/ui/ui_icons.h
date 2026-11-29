@@ -35,3 +35,8 @@
 #define I_FONT       u8"\uF031"   /* font                 */
 #define I_HEADING    u8"\uF1DC"   /* heading              */
 #define I_PARAGRAPH  u8"\uF1DD"   /* paragraph            */
+/* The compose row (#25). Three FA-Solid glyphs: the voice note, Whisper STT
+ * (a microphone with sound lines — the dictation control), and send. */
+#define I_MIC        u8"\uF130"   /* microphone           */
+#define I_MIC_LINES  u8"\uF3C9"   /* microphone-lines (STT) */
+#define I_SEND       u8"\uF1D8"   /* paper-plane (send)   */

@@ -133,6 +133,17 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
 /* The editable text (committed + composing), for the caller's send/save. */
 const char *ui_field_text(const ui_field_t *f);
 
+/* Copy out the message-ready text (#25): any word still composing is
+ * committed first (without its trailing space), trailing spaces are trimmed,
+ * and the copy never splits a UTF-8 sequence. The field itself is unchanged —
+ * the caller clears it once the send was accepted. */
+void ui_field_take_text(ui_field_t *f, char *out, size_t n);
+
+/* Insert a string at the caret (#25's STT): a composing word is committed
+ * first and the insert is space-separated from the text before it. Bounded
+ * by UI_FIELD_TEXT_MAX. */
+void ui_field_insert(ui_field_t *f, const char *s);
+
 /* Accessors for the harness page and the host tests. */
 ui_field_mode_t ui_field_mode(const ui_field_t *f);
 bool            ui_field_spelling(const ui_field_t *f);

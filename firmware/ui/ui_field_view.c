@@ -62,10 +62,18 @@ static void field_sync(ui_field_t *f)
         return;
     }
 
+    /* The placeholder: shown only while the line is empty (committed text
+     * and composing word both empty), whatever the focus. */
+    bool hint_shown = f->placeholder && f->placeholder[0] &&
+                      f->text[0] == '\0' && f->word[0] == '\0';
+
     /* Footprint (#29): the caret is drawn only while the field has the keys,
      * and the ribbon only while it has pills — the embedding page reserves
-     * exactly ui_field_height(), so the two can never disagree. */
-    if (f->focused) {
+     * exactly ui_field_height(), so the two can never disagree. The caret is
+     * NOT drawn over the placeholder (#25): the hint sits exactly where the
+     * first character goes, so a caret there reads as a stray bar through the
+     * word rather than as a cursor. */
+    if (f->focused && !hint_shown) {
         lv_obj_remove_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
@@ -83,10 +91,7 @@ static void field_sync(ui_field_t *f)
     ui_text_set(f->line, buf);
     lv_obj_update_layout(f->line);
 
-    /* The placeholder: shown only while the line is empty (committed text
-     * and composing word both empty), whatever the focus. */
-    if (f->placeholder && f->placeholder[0] && f->text[0] == '\0' &&
-        f->word[0] == '\0') {
+    if (hint_shown) {
         ui_text_set(f->hint, f->placeholder);
         lv_obj_remove_flag(f->hint, LV_OBJ_FLAG_HIDDEN);
     } else {
