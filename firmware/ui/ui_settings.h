@@ -37,6 +37,7 @@ typedef enum {
     SETTING_DISPLAY = 0,      /* sub-page: appearance           */
     SETTING_CALL_PREF,        /* prefer WhatsApp | standard     */
     SETTING_SHORTCUTS,        /* sub-page: arrows + T9 1..9 (#23) */
+    SETTING_STORAGE,          /* sub-page: flash + SD device model (#50) */
     N_SETTINGS
 } setting_id_t;
 

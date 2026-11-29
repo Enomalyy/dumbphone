@@ -91,6 +91,12 @@ const opt_entry_t *ui_opts_display(int *n)   { *n = 3; return opts_display; }
 const opt_entry_t *ui_opts_theme(int *n)     { *n = 2; return opts_theme; }
 const opt_entry_t *ui_opts_font(int *n)      { *n = 2; return opts_font; }
 const opt_entry_t *ui_opts_shortcuts(int *n) { *n = 1; return opts_shortcuts; }
+
+/* Storage page: back to the menu's SETTINGS category. */
+static const opt_entry_t opts_storage[] = {
+    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+};
+const opt_entry_t *ui_opts_storage(int *n) { *n = 1; return opts_storage; }
 const opt_entry_t *ui_opts_callhist(int *n)  { *n = 2; return opts_callhist; }
 const opt_entry_t *ui_opts_contacts(int *n)  { *n = 1; return opts_contacts; }
 const opt_entry_t *ui_opts_dial(int *n)      { *n = 2; return opts_dial; }

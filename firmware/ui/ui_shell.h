@@ -47,6 +47,7 @@ typedef enum {
     UI_SCREEN_CONV,          /* conversation: the selected chat's messages (§14.7) */
     UI_SCREEN_FIELD,         /* the shared T9 field's harness page (#34 P1b)     */
     UI_SCREEN_DIAL,          /* the dial screen: number line + contact matches (#22) */
+    UI_SCREEN_STORAGE,       /* Settings > Storage: flash + SD device model (#50)   */
     UI_SCREEN_COUNT          /* not a screen — bound for coverage checks        */
 } ui_screen_id_t;
 

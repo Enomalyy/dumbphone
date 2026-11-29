@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <stdlib.h>
 
 static uint64_t s_flash_cap = 16ULL * 1024 * 1024;   /* 16 MB default */
 static uint64_t s_sd_cap = 32ULL * 1024 * 1024 * 1024ULL;  /* 32 GB default */
@@ -59,17 +60,28 @@ void storage_device_init(void)
     }
 }
 
-const char *storage_device_root(void) { return s_dir; }
+/* DP_DATA_DIR overrides the configured root so the golden gate gives each
+ * render its own isolated directory (hal_stubs.c uses the same rule). */
+static const char *effective_root(void)
+{
+    const char *env = getenv("DP_DATA_DIR");
+    if (env && *env) {
+        return env;
+    }
+    return s_dir;
+}
+
+const char *storage_device_root(void) { return effective_root(); }
 
 static void volume_dir(const char *vol, char *out, size_t out_len)
 {
-    snprintf(out, out_len, "%s/%s", s_dir, vol);
+    snprintf(out, out_len, "%s/%s", effective_root(), vol);
 }
 
 void storage_device_ensure_dirs(void)
 {
     char p[512];
-    snprintf(p, sizeof p, "%s", s_dir);
+    snprintf(p, sizeof p, "%s", effective_root());
     mkdir(p, 0755);
     volume_dir("system", p, sizeof p);
     mkdir(p, 0755);

@@ -313,3 +313,9 @@ home-wp-horizon    panel --screen home --data fixtures/chats.sample.json --wallp
 home-wp-automata   panel --screen home --data fixtures/chats.sample.json --wallpaper automata --wallpaper-seed 42
 home-wp-horizon-240x320 panel --screen home --geom 240x320 --data fixtures/chats.sample.json --wallpaper horizon --wallpaper-seed 42
 home-wp-horizon-light  panel --screen home --theme light --data fixtures/chats.sample.json --wallpaper horizon --wallpaper-seed 42
+# Settings > Storage (issue #50): the device model's honest numbers on a
+# canonical list page. The FILL row is a dev action — these three scenes
+# show the empty page, the absent SD, and the full-flash state.
+settings-storage        panel --screen storage
+storage-sd-absent       panel --screen storage --sd-present 0
+storage-full            panel --screen storage --flash-size 4096 --key down 4 --key ok 3

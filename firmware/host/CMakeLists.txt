@@ -72,6 +72,8 @@ target_compile_options(lvgl PRIVATE -Wno-unused-but-set-variable)
 set(FW_DIR "${CMAKE_CURRENT_SOURCE_DIR}/..")
 include(${FW_DIR}/sources.cmake)
 add_subdirectory(${FW_DIR}/ui ${CMAKE_BINARY_DIR}/dp_ui)
+# storage_device.h is host-only; ui/ui_storage.c must see it only in this build.
+target_compile_definitions(dp_ui PRIVATE DP_HOST_BUILD=1)
 add_subdirectory(${FW_DIR}/model ${CMAKE_BINARY_DIR}/dp_model)
 add_subdirectory(${FW_DIR}/hal ${CMAKE_BINARY_DIR}/dp_hal)
 

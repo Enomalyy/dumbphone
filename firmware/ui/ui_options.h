@@ -49,6 +49,7 @@ const opt_entry_t *ui_opts_display(int *n);
 const opt_entry_t *ui_opts_theme(int *n);
 const opt_entry_t *ui_opts_font(int *n);
 const opt_entry_t *ui_opts_shortcuts(int *n);
+const opt_entry_t *ui_opts_storage(int *n);
 const opt_entry_t *ui_opts_callhist(int *n);
 const opt_entry_t *ui_opts_contacts(int *n);
 const opt_entry_t *ui_opts_dial(int *n);

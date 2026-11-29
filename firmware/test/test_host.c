@@ -3304,6 +3304,8 @@ static void test_dial_matches(void)
 
 static void test_storage_device_cap(void);
 static void test_storage_device_sd(void);
+static void test_storage_device_full(void);
+static void test_storage_device_sd_sparse(void);
 
 int main(void)
 {
@@ -3357,6 +3359,8 @@ int main(void)
     test_sms_pdu_encode();
     test_storage_device_cap();
     test_storage_device_sd();
+    test_storage_device_full();
+    test_storage_device_sd_sparse();
 
     printf("test-host: %d passed, %d failed\n", n_pass, n_fail);
     if (n_fail > 0) {
@@ -3408,6 +3412,61 @@ static void test_storage_device_cap(void)
     rmdir("data-device-test/user");
     rmdir("data-device-test/system");
     rmdir("data-device-test");
+}
+
+/* Fill to 100%: the next write is refused (ENOSPC) and the free space is
+ * exactly zero — the full-flash state the Storage page surfaces. */
+static void test_storage_device_full(void)
+{
+    storage_device_set_config(/*flash=*/4096, 0, 1, 0, "data-device-test-full");
+    storage_device_reset_stats();
+    mkdir("data-device-test-full", 0755);
+    mkdir("data-device-test-full/user", 0755);
+    mkdir("data-device-test-full/system", 0755);
+
+    char big[4000] = {1};
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, "big", big, sizeof big) == 0,
+          "a 4000-byte fill fits under the 4096-byte cap");
+
+    CHECK(storage_device_free(0) == 4096 - 4000,
+          "free space is exactly what remains");
+    CHECK(storage_device_check_write(0, 4000, 96) == 0,
+          "the remaining 96 bytes are allowed");
+    CHECK(storage_device_check_write(0, 4000, 97) != 0,
+          "one byte past the cap is refused");
+    CHECK(storage_device_free(0) == 96,
+          "free space does not wobble after a refusal");
+
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    hal_storage_remove(HAL_STORAGE_USER, "big");
+    rmdir("data-device-test-full/user");
+    rmdir("data-device-test-full/system");
+    rmdir("data-device-test-full");
+}
+
+/* A 32 GB card reports its honest capacity; a 0-byte sparse file must not
+ * be mistaken for a full card, and the last byte is refused. */
+static void test_storage_device_sd_sparse(void)
+{
+    storage_device_set_config(0, 32ULL * 1024 * 1024 * 1024, 1, 0,
+                              "data-device-test-sd32");
+    storage_device_reset_stats();
+    mkdir("data-device-test-sd32", 0755);
+    mkdir("data-device-test-sd32/sd", 0755);
+
+    uint64_t cap = 32ULL * 1024 * 1024 * 1024;
+    CHECK(storage_device_free(1) == cap,
+          "a fresh 32 GB card reports its full capacity (sparse = 0 used)");
+    CHECK(storage_device_check_write(1, cap - 1, 1) == 0,
+          "the last byte of the card is allowed");
+    CHECK(storage_device_check_write(1, cap - 1, 2) != 0,
+          "one byte past the card is refused");
+
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    rmdir("data-device-test-sd32/sd");
+    rmdir("data-device-test-sd32");
 }
 
 static void test_storage_device_sd(void)
