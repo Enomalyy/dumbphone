@@ -65,6 +65,7 @@
 #include "model/store.h"
 #include "model/t9_dict.h"
 #include "model/transport.h"
+#include "ui/ui_field.h"
 #include "ui/ui_fieldlab.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_pages.h"
@@ -307,6 +308,7 @@ int main(int argc, char **argv)
     const char *wallpaper_seed = NULL;    /* golden pin: numeric seed       */
     const char *font_prefs = NULL;    /* "role:face[:px][,role:face[:px]]" */
     const char *data_path = NULL;     /* explicit chat source file   */
+    bool force_caret_off = false;
     const char *transport_name = "fixture";  /* "fixture" | "waha" | "none" */
     const char *send_test_chat = NULL;  /* --send-test <chat_id> <text> */
     const char *send_test_text = NULL;
@@ -413,6 +415,9 @@ int main(int argc, char **argv)
             scale = (float)atof(argv[++i]);
         } else if (!strcmp(argv[i], "--frames") && i + 1 < argc) {
             frames = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--caret-off")) {
+            /* #53: force the caret hidden (deterministic goldens) */
+            force_caret_off = true;
         } else if (!strcmp(argv[i], "--no-server")) {
             server_enabled = false;
         } else if (!strcmp(argv[i], "--server-bind") && i + 1 < argc) {
@@ -634,6 +639,9 @@ int main(int argc, char **argv)
      * it every minute. Golden frames must be reproducible. */
     if (shot_path || shot_win_path) {
         ui_shell_set_clock_freeze(true);
+    }
+    if (force_caret_off) {
+        ui_field_force_caret_off(true);
     }
 
     /* Deterministic chat data for shots: an explicit file wins over the

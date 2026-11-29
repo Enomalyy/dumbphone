@@ -3125,6 +3125,57 @@ static void test_field_picker_commit(void)
           "field-picker-commit: cap 2 inserts '?'");
 }
 
+
+/* #53: a non-empty field ALWAYS consumes BACK — even at caret_idx 0 — and a
+ * truly empty field hands BACK back to the page. A composing word likewise. */
+static void test_field_back_consumed(void)
+{
+    /* Text, caret at start: consumed, text and caret untouched. */
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    ui_field_set_mode(&f, UI_FIELD_MODE_123);
+    memcpy(f.text, "abc", 4);
+    f.len = 3;
+    f.caret_idx = 0;
+    f.rows = 1;
+    CHECK(field_key(&f, HAL_KEY_BACK, 0),
+          "field-back: non-empty field consumes BACK at caret 0");
+    CHECK(strcmp(ui_field_text(&f), "abc") == 0,
+          "field-back: no character deleted at caret 0");
+    CHECK(ui_field_caret(&f) == 0, "field-back: caret stays at 0");
+
+    /* Empty field: BACK hands back (the page leaves). */
+    ui_field_t f2;
+    ui_field_init(&f2, NULL, NULL);
+    f2.rows = 1;
+    CHECK(!field_key(&f2, HAL_KEY_BACK, 0),
+          "field-back: empty field hands BACK back");
+
+    /* A composing word: BACK is consumed, the word retreats one letter. */
+    ui_field_t f3;
+    ui_field_init(&f3, NULL, NULL);
+    memcpy(f3.text, "ab", 3);
+    f3.len = 2;
+    f3.caret_idx = 2;
+    f3.rows = 1;
+    CHECK(field_key(&f3, HAL_KEY_DIGIT_2, 100),
+          "field-back: typing a word is consumed");
+    int word_len = (int)strlen(ui_field_word(&f3));
+    CHECK(word_len > 0, "field-back: word is composing");
+    CHECK(field_key(&f3, HAL_KEY_BACK, 200),
+          "field-back: BACK with a word composing is consumed");
+    CHECK(strlen(ui_field_word(&f3)) < (size_t)word_len,
+          "field-back: the word retreated one letter");
+
+    /* #53: a keystroke re-shows the caret. */
+    ui_field_t f4;
+    ui_field_init(&f4, NULL, NULL);
+    f4.rows = 1;
+    ui_field_set_caret_on(&f4, false);
+    field_key(&f4, HAL_KEY_DIGIT_2, 100);
+    CHECK(ui_field_caret_on(&f4), "field-back: a keystroke re-shows the caret");
+}
+
 static void test_field_numeric(void)
 {
     t9_t e;
@@ -3255,6 +3306,7 @@ int main(void)
     test_search();
     test_field_rows_cap();
     test_field_caret_insert();
+    test_field_back_consumed();
     test_field_picker_cycle();
     test_field_picker_commit();
     test_field_numeric();

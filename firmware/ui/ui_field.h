@@ -120,6 +120,10 @@ typedef struct ui_field {
     /* #48: the caret — a byte index into committed text. Everything inserts
      * here; the caret defaults to the end of the committed text. */
     int  caret_idx;
+    /* #53: the caret blink phase. True = the caret is drawn; every keystroke
+     * resets it to true, and the view toggles it on a 500 ms shell tick.
+     * Only meaningful with a live (non-frozen) clock. */
+    bool caret_on;
     /* #48: line count for the grown box (estimated from the buffer, capped
      * at UI_FIELD_MAX_ROWS; the view measures the boxes exactly). */
     int  rows;
@@ -159,6 +163,9 @@ typedef struct ui_field {
     /* #48: the punctuation picker caps (six, built hidden). */
     lv_obj_t *cap[UI_FIELD_PUNCT_N];
     lv_obj_t *cap_lbl[UI_FIELD_PUNCT_N];
+
+    /* #53: the blink timer (view-only). */
+    lv_timer_t *blink_timer;
 } ui_field_t;
 
 /* Bind the engine/dictionary and clear the buffer. Call before build. */
@@ -269,6 +276,12 @@ void ui_field_update_rows(ui_field_t *f);
 /* #48: the caret (a byte index into committed text) and its clamp. */
 int  ui_field_caret(const ui_field_t *f);
 void ui_field_set_caret(ui_field_t *f, int caret);
+/* #53: the blink phase (true = caret drawn) and its reset. */
+bool ui_field_caret_on(const ui_field_t *f);
+void ui_field_set_caret_on(ui_field_t *f, bool on);
+/* #49 harness escape hatch: force the caret off regardless of the phase.
+ * Only the harness sets this; NULL/false restores normal behaviour. */
+void ui_field_force_caret_off(bool on);
 /* #48: the punctuation picker state. */
 bool ui_field_picker_open(const ui_field_t *f);
 int  ui_field_picker_hi(const ui_field_t *f);

@@ -614,8 +614,15 @@ static bool backspace(ui_field_t *f)
         return true;
     }
 
-    if (f->len == 0 || f->caret_idx == 0) {
-        return false;               /* empty field / caret at start: back */
+    if (f->len == 0) {
+        return false;               /* empty field: BACK goes back to the page */
+    }
+    if (f->caret_idx == 0) {
+        /* #53: a non-empty field still consumes BACK — the caret simply
+         * waits at the start and nothing is deleted. Only a truly empty
+         * field hands BACK back to the page. */
+        ui_field_update_rows(f);
+        return true;
     }
 
     /* Mid-text caret: delete just the character before it. */
@@ -730,8 +737,13 @@ static bool num_key(ui_field_t *f, hal_key_t key, uint32_t held_ms)
         return true;               /* consumed either way */
     case HAL_KEY_BACK:
         caret_clamp(f);
-        if (f->len == 0 || f->caret_idx == 0) {
+        if (f->len == 0) {
             return false;          /* empty number: let the page leave */
+        }
+        if (f->caret_idx == 0) {
+            /* #53: text present, caret at start: consume, delete nothing. */
+            ui_field_update_rows(f);
+            return true;
         }
         int start = utf8_prev(f->text, f->caret_idx);
         int new_len = f->len - (f->caret_idx - start);
@@ -825,6 +837,8 @@ const char UI_FIELD_PUNCT[7] = ".,?!'-";
 
 int  ui_field_rows(const ui_field_t *f)     { return f ? f->rows : 1; }
 int  ui_field_caret(const ui_field_t *f)    { return f ? f->caret_idx : 0; }
+bool ui_field_caret_on(const ui_field_t *f) { return f ? f->caret_on : false; }
+void ui_field_set_caret_on(ui_field_t *f, bool on) { if (f) f->caret_on = on; }
 void ui_field_set_picker_enabled(ui_field_t *f, bool on)
 {
     if (!f) {
@@ -875,6 +889,7 @@ void ui_field_init(ui_field_t *f, t9_t *engine, const t9_dict_t *dict)
     f->punct_idx = -1;
     f->focused = true;   /* a field that IS the page owns the keys */
     f->caret_idx = 0;
+    f->caret_on = true;   /* #53: every fresh field starts with the caret shown */
     f->rows = 1;
     f->picker = false;
     f->picker_hi = 0;
@@ -1009,6 +1024,8 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
     if (!f) {
         return false;
     }
+    /* #53: any keystroke re-shows the caret. */
+    f->caret_on = true;
     bool consumed = true;
 
     if (f->mode == UI_FIELD_MODE_NUM) {

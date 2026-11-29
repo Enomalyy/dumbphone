@@ -16,6 +16,35 @@
 
 #include "ui_text.h"
 #include "ui_theme.h"
+#include "ui_shell.h"
+#include "ui_field.h"
+
+/* #53: the blink phase is a 500 ms toggle driven by a shell timer. In a
+ * frozen (harness) run the tick never fires and the caret stays as drawn,
+ * so the goldens are deterministic. */
+static void field_sync(ui_field_t *f);
+static bool g_force_caret_off = false;
+
+static bool caret_visible(const ui_field_t *f, bool focused, bool hint_shown)
+{
+    if (!focused || hint_shown) {
+        return false;
+    }
+    return f->caret_on && !g_force_caret_off;
+}
+
+static void caret_blink_cb(lv_timer_t *timer)
+{
+    ui_field_t *f = lv_timer_get_user_data(timer);
+    if (!f || !f->root) {
+        return;
+    }
+    if (ui_shell_clock_frozen()) {
+        return;   /* harness run: the caret stands still */
+    }
+    f->caret_on = !f->caret_on;
+    field_sync(f);
+}
 
 /* Colours are ROLES (ui_theme.h); the theme table owns the values. */
 #define C_SURFACE     ui_color(UI_ROLE_SURFACE)
@@ -41,7 +70,6 @@
 
 #define ADD_LABEL       "+ ADD"
 
-static void field_sync(ui_field_t *f);
 static void on_cap_tap(lv_event_t *e);
 /* #48: the ribbon shows the six picker caps instead of the candidate pills. */
 static void paint_picker(ui_field_t *f)
@@ -99,17 +127,42 @@ static void pill_apply(ui_field_t *f, int i, const char *label, bool shown,
 /* #48: measure the wrapped position of the caret. Walks the committed text
  * (plus the composing word) once, recording the x and the line index of the
  * caret byte. Returns the caret's line index; *x is the caret's x offset. */
-static int caret_line_and_x(ui_field_t *f, int32_t *x, const char *text, int caret_byte)
+static void ensure_scratch(ui_field_t *f)
 {
     if (!f->scratch) {
         f->scratch = lv_label_create(f->root);
         lv_obj_set_style_text_font(f->scratch, ui_font_body_l(), 0);
         lv_label_set_long_mode(f->scratch, LV_LABEL_LONG_CLIP);
-        /* width left auto so a single-char probe measures its real width */
         /* visible but fully transparent: we only need its measured width */
         lv_obj_set_style_text_opa(f->scratch, LV_OPA_TRANSP, LV_PART_MAIN);
         lv_obj_clear_flag(f->scratch, LV_OBJ_FLAG_CLICKABLE);
     }
+    /* Auto width: the caret walk probes one character at a time, so a
+     * fixed width would clip the probe and corrupt every measurement. */
+    lv_obj_remove_style(f->scratch, NULL, LV_STYLE_WIDTH | LV_STYLE_HEIGHT);
+}
+
+/* #53: the measured width of the text up to `caret_byte` — one measurement
+ * path, shared by the single-line and the multi-line cases. */
+static int32_t measure_prefix_w(const char *buf, int caret_byte)
+{
+    size_t len = strlen(buf);
+    int n = caret_byte < 0 ? 0 : (caret_byte > (int)len ? (int)len : caret_byte);
+    /* never split a UTF-8 sequence */
+    while (n > 0 && ((unsigned char)buf[n - 1] & 0xC0) == 0x80) {
+        n--;
+    }
+    char prefix[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
+    memcpy(prefix, buf, (size_t)n);
+    prefix[n] = '\0';
+    lv_point_t sz;
+    lv_text_get_size(&sz, prefix, ui_font_body_l(), 0, 0, LV_COORD_MAX, 0);
+    return sz.x;
+}
+
+static int caret_line_and_x(ui_field_t *f, int32_t *x, const char *text, int caret_byte)
+{
+    ensure_scratch(f);
     int max_w = lv_obj_get_width(f->root) - 2 * FIELD_PAD_X;
     const char *s = text;
     int line = 0;
@@ -224,7 +277,7 @@ static void field_sync(ui_field_t *f)
      * NOT drawn over the placeholder (#25): the hint sits exactly where the
      * first character goes, so a caret there reads as a stray bar through the
      * word rather than as a cursor. */
-    if (f->focused && !hint_shown) {
+    if (caret_visible(f, f->focused, hint_shown)) {
         lv_obj_remove_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
@@ -259,15 +312,16 @@ static void field_sync(ui_field_t *f)
         lv_obj_add_flag(f->hint, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* The caret: its x and line come from the wrapped text, not from a
-     * flat width — except a single-line box, which keeps the pre-wrap
-     * flat-width math so its frames stay pixel-identical. */
+    /* The caret: its x is the measured width of the text up to the caret
+     * byte, its y is the line the caret is on. One measurement path for
+     * both the single-line and the grown boxes (#53). */
     bool rtl = ui_text_base_dir(buf) == LV_BASE_DIR_RTL;
     int caret_line = 0;
     if (rows == 1 && !rtl) {
-        int text_w = lv_obj_get_width(f->line);
-        int cx = FIELD_PAD_X + text_w + CARET_X_GAP;
-        lv_obj_set_pos(f->caret, cx, (FIELD_BOX_H - CARET_H) / 2);
+        /* One line, no wrap: the caret sits just right of the prefix. */
+        int prefix_w = measure_prefix_w(buf, caret_byte);
+        lv_obj_set_pos(f->caret, FIELD_PAD_X + prefix_w + CARET_X_GAP,
+                       (FIELD_BOX_H - CARET_H) / 2);
     } else {
         int32_t caret_x_px = 0;
         caret_line = caret_line_and_x(f, &caret_x_px, buf, caret_byte);
@@ -402,6 +456,9 @@ static void on_line_tap(lv_event_t *e)
         lv_obj_set_style_text_opa(f->scratch, LV_OPA_TRANSP, LV_PART_MAIN);
         lv_obj_clear_flag(f->scratch, LV_OBJ_FLAG_CLICKABLE);
     }
+    /* The tap walk needs the fixed clip window; the caret walk needs auto
+     * widths — each one re-asserts its own shape instead of assuming it. */
+    lv_obj_set_width(f->scratch, lv_obj_get_width(f->root) - 2 * FIELD_PAD_X);
     int max_w = lv_obj_get_width(f->scratch);
 
     /* Pass 1: per-boundary pixel x, and a boundary index -> byte map. */
@@ -617,6 +674,13 @@ void ui_field_build(ui_field_t *f, lv_obj_t *parent, int x, int y, int w)
     ui_text_set(f->ind, "");
 
     ui_field_restyle(f);
+
+    /* #53: the blink timer. The callback is a no-op in frozen (harness)
+     * runs, so goldens stay deterministic. */
+    if (!f->blink_timer) {
+        f->blink_timer = lv_timer_create(caret_blink_cb, 500, f);
+    }
+
     field_sync(f);
 }
 
@@ -710,4 +774,9 @@ void ui_field_relayout(ui_field_t *f)
         return;
     }
     field_sync(f);
+}
+
+void ui_field_force_caret_off(bool on)
+{
+    g_force_caret_off = on;
 }
