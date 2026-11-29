@@ -284,6 +284,20 @@ static void inject_tap(int x, int y)
     settle(20);
 }
 
+static uint64_t parse_size(const char *s)
+{
+    /* Accepts plain bytes or a K/M/G suffix, e.g. 512K, 16M, 32G. */
+    char *end = NULL;
+    double v = strtod(s, &end);
+    uint64_t mult = 1;
+    if (end && *end) {
+        if (*end == 'K' || *end == 'k') mult = 1024ULL;
+        else if (*end == 'M' || *end == 'm') mult = 1024ULL * 1024;
+        else if (*end == 'G' || *end == 'g') mult = 1024ULL * 1024 * 1024;
+    }
+    return (uint64_t)(v * (double)mult);
+}
+
 int main(int argc, char **argv)
 {
     /* Line-buffer stdout so diagnostic lines appear in real time even when
@@ -307,7 +321,12 @@ int main(int argc, char **argv)
     const char *wallpaper_name = NULL;    /* none|horizon|automata (#31) */
     const char *wallpaper_seed = NULL;    /* golden pin: numeric seed       */
     const char *font_prefs = NULL;    /* "role:face[:px][,role:face[:px]]" */
-    const char *data_path = NULL;     /* explicit chat source file   */
+    const char *data_path = NULL;
+    uint64_t flash_size = 0;
+    uint64_t sd_size = 0;
+    int sd_present = 1;
+    uint32_t sd_latency_ms = 2;
+    const char *storage_dir = NULL;     /* explicit chat source file   */
     bool force_caret_off = false;
     const char *transport_name = "fixture";  /* "fixture" | "waha" | "none" */
     const char *send_test_chat = NULL;  /* --send-test <chat_id> <text> */
@@ -403,6 +422,16 @@ int main(int argc, char **argv)
             font_prefs = argv[++i];
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
             data_path = argv[++i];
+        } else if (!strcmp(argv[i], "--flash-size") && i + 1 < argc) {
+            flash_size = parse_size(argv[++i]);
+        } else if (!strcmp(argv[i], "--sd-size") && i + 1 < argc) {
+            sd_size = parse_size(argv[++i]);
+        } else if (!strcmp(argv[i], "--sd-present") && i + 1 < argc) {
+            sd_present = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--sd-latency-ms") && i + 1 < argc) {
+            sd_latency_ms = (uint32_t)atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--storage-dir") && i + 1 < argc) {
+            storage_dir = argv[++i];
         } else if (!strcmp(argv[i], "--transport") && i + 1 < argc) {
             transport_name = argv[++i];
         } else if (!strcmp(argv[i], "--send-test") && i + 2 < argc) {
@@ -483,6 +512,10 @@ int main(int argc, char **argv)
     }
 
     extern int hal_storage_init(void);
+#ifndef __EMSCRIPTEN__
+    extern void storage_device_set_config(uint64_t, uint64_t, int, uint32_t, const char *);
+    storage_device_set_config(flash_size, sd_size, sd_present, sd_latency_ms, storage_dir);
+#endif
     hal_storage_init();
 
     /* Restore user settings from storage (spec §16.4): factory defaults

@@ -17,6 +17,9 @@
 #include "hal/hal_flash.h"
 #include "hal/hal_net.h"
 #include "hal/hal_storage.h"
+#ifndef __EMSCRIPTEN__
+#include "storage_device.h"
+#endif
 
 /* ---- flash (stub) --------------------------------------------------
  * There is no partition table on the host: the T9 dictionary image is a file
@@ -98,7 +101,14 @@ static int cut_take(void)
 static const char *storage_root(void)
 {
     const char *env = getenv("DP_DATA_DIR");
+#ifndef __EMSCRIPTEN__
+    const char *configured = storage_device_root();
+    /* DP_DATA_DIR overrides the configured root (the golden gate gives
+     * each process its own directory via this env var). */
+    return (env && *env) ? env : (configured && *configured ? configured : STORAGE_ROOT);
+#else
     return (env && *env) ? env : STORAGE_ROOT;
+#endif
 }
 
 static const char *part_dir(hal_storage_part_t part)
@@ -111,6 +121,9 @@ static const char *part_dir(hal_storage_part_t part)
 
 int hal_storage_init(void)
 {
+#ifndef __EMSCRIPTEN__
+    storage_device_ensure_dirs();
+#endif
     char path[512];
     const char *root = storage_root();
     snprintf(path, sizeof path, "%s/system", root);
@@ -181,6 +194,12 @@ int hal_storage_write_file(hal_storage_part_t part, const char *path,
 {
     char fp[512];
     full_path(part, path, fp, sizeof fp);
+#ifndef __EMSCRIPTEN__
+    storage_device_tick_write(false, len);
+    if (storage_device_check_write(false, storage_device_flash_used(), len) != 0) {
+        return -1;   /* ENOSPC on the (capped) flash device */
+    }
+#endif
     FILE *f = fopen(fp, "wb");
     if (!f) {
         return -1;
@@ -207,6 +226,12 @@ int hal_storage_append(hal_storage_part_t part, const char *path,
 {
     char fp[512];
     full_path(part, path, fp, sizeof fp);
+#ifndef __EMSCRIPTEN__
+    storage_device_tick_write(false, len);
+    if (storage_device_check_write(false, storage_device_flash_used(), len) != 0) {
+        return -1;   /* ENOSPC */
+    }
+#endif
     FILE *f = fopen(fp, "ab");
     if (!f) {
         return -1;
@@ -249,9 +274,15 @@ int hal_storage_size(hal_storage_part_t part, const char *path, size_t *out_len)
 int hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_bytes)
 {
     (void)part;
+#ifndef __EMSCRIPTEN__
+    if (free_bytes)  *free_bytes = (size_t)storage_device_free(0);
+    if (total_bytes) *total_bytes = (size_t)storage_device_total(0);
+    return 0;
+#else
     if (free_bytes)  *free_bytes = 0;
     if (total_bytes) *total_bytes = 0;
-    return -1;   /* unknown on the stub backend */
+    return -1;   /* unknown on the wasm backend */
+#endif
 }
 
 /* ---- audio (silent stub) ------------------------------------------ */

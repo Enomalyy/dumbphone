@@ -3302,6 +3302,9 @@ static void test_dial_matches(void)
     CHECK(n == 6, "dial: no engine still matches numbers");
 }
 
+static void test_storage_device_cap(void);
+static void test_storage_device_sd(void);
+
 int main(void)
 {
     test_ui_text();
@@ -3352,6 +3355,8 @@ int main(void)
     test_field_take_insert();
     test_sms_pdu_deliver();
     test_sms_pdu_encode();
+    test_storage_device_cap();
+    test_storage_device_sd();
 
     printf("test-host: %d passed, %d failed\n", n_pass, n_fail);
     if (n_fail > 0) {
@@ -3359,4 +3364,67 @@ int main(void)
     }
     printf("PASS\n");
     return 0;
+}
+
+/* === Virtual flash/SD device model (issue #50) ========================= */
+#include <sys/stat.h>
+#include <unistd.h>
+#include "../host/src/storage_device.h"
+
+static void test_storage_device_cap(void)
+{
+    /* Capacity: writes that would push the user partition over the cap are
+     * refused (ENOSPC), and the device reports what it actually holds. */
+    storage_device_set_config(/*flash=*/1024, 0, 1, 0, "data-device-test");
+    storage_device_reset_stats();
+    mkdir("data-device-test", 0755);
+    mkdir("data-device-test/user", 0755);
+    mkdir("data-device-test/system", 0755);
+
+    /* Survive the cap: a 700-byte file fits under the 1024-byte cap. */
+    char buf[700] = {0};
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, "big", buf, sizeof buf) == 0,
+          "write under the cap succeeds");
+
+    /* A second write would push past 1024 bytes -> ENOSPC. */
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, "big2", buf, sizeof buf) != 0,
+          "write past the flash cap fails (ENOSPC)");
+    CHECK(storage_device_over_cap_events() > 0,
+          "ENOSPC is counted as an over-cap event");
+
+    /* Wear counter rose. */
+    CHECK(storage_device_wear_writes() > 0, "writes are counted");
+
+    /* Free space shrinks as files land. */
+    uint64_t free_now = storage_device_free(0);
+    CHECK(free_now > 0 && free_now < 1024 && free_now == 1024 - 700,
+          "free space is reported under the cap");
+
+    /* Restore the default config so later tests see the stock device. */
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    hal_storage_remove(HAL_STORAGE_USER, "big");
+    hal_storage_remove(HAL_STORAGE_USER, "big2");
+    rmdir("data-device-test/user");
+    rmdir("data-device-test/system");
+    rmdir("data-device-test");
+}
+
+static void test_storage_device_sd(void)
+{
+    /* SD presence: an ejected card refuses sd-side writes (an is_sd write
+     * path); absence is reported honestly. */
+    storage_device_set_config(0, 32768, 1, 0, "data-device-test-sd");
+    storage_device_init();
+    CHECK(storage_device_sd_present(), "SD is present by default");
+    CHECK(storage_device_free(1) == 32768, "fresh SD reports its full capacity");
+    storage_device_sd_eject();
+    CHECK(!storage_device_sd_present(), "SD reports absent after eject");
+    CHECK(storage_device_free(1) == 0, "absent SD reports zero free");
+    CHECK(storage_device_check_write(1, 0, 100) != 0,
+          "write to an ejected card is refused");
+    storage_device_sd_insert();
+    CHECK(storage_device_check_write(1, 0, 100) == 0,
+          "write to a re-inserted card succeeds");
+    storage_device_set_config(0, 0, 1, 0, NULL);
 }
