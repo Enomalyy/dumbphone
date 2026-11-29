@@ -687,8 +687,12 @@ no fork, no second checkout. The seam's font source is rodata: all eight TTFs in
 `host/assets/fonts/` are embedded via `EMBED_FILES`, a CMake-generated table maps face name
 → `_binary_*` symbol (there is no filesystem on the device, so embedding is the only way —
 decisions §22). The draw buffer is the PSRAM shadow of §11 (`hal_display_esp32.c`,
-`psram_dma_direct`). The app is 2.35 MB in a 4 MB factory partition on the N16R8's
-16 MB flash (`partitions.csv`).
+`psram_dma_direct`). The model's own tables live in PSRAM too since issue #35
+(`hal/hal_mem.h`'s `DP_BIG_BSS`): the message store alone is 228 KB, and without
+that move `dram0_0_seg` overflowed by 45 KB. The app is 2.39 MB in a 4 MB OTA
+slot; the 16 MB image (`partitions.csv`, carved 29/11) holds two OTA slots,
+`otadata`, a 256 KB `t9_dict` partition for #34 and a 7.6 MB `littlefs` store
+for #38.
 
 ### 16.6 Rules that come with the fold
 
