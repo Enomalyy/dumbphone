@@ -5,7 +5,7 @@
  * motif, one row of working widgets fed by data the shell already has
  * (date from the status-bar clock, unread total from the chat source,
  * battery from the shell's single value), and its own keymap — CENTER
- * opens the MAIN MENU, T9 1-9 are speed dials, CALL jumps to Calls.
+ * opens the MAIN MENU, a held T9 digit is its shortcut (#23), CALL jumps to Calls.
  *
  * Owns: the home root object + widgets, its keymap. Exposes:
  * ui_home_build / ui_home_root / ui_home_keymap / ui_home_set_date /

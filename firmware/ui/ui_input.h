@@ -87,7 +87,7 @@ void ui_input_poll(void);
 void ui_input_attach_indev(void);
 
 /* Repeat engine (spec §14.8). `can_repeat` decides per key whether a press
- * may start repeating (the shell checks lock state and held-press config —
+ * may start repeating (the shell checks lock state and shortcut assignments —
  * an explicit user binding wins over implicit repeat); `on_step` is the
  * action for the first step (fired on the key-down itself) and every repeat
  * tick. Both NULL = no key repeat at all. */

@@ -39,7 +39,7 @@ it matches the current model. Visual reference for the main-menu layout:
 
 | Page | How it opens | Contents / behaviour |
 |---|---|---|
-| **HOME** | boot / unlock / END from anywhere | Flat wallpaper + a widget row (DATE · UNREAD · BATTERY — real data only, no duplicated clock), **speed dials**: a **tap** on a T9 digit 1–9 opens the dial screen with that digit (#22), a **hold** is the configurable speed dial. **Held presses** on L/R/UP/DOWN/T9 = custom actions (configurable in options). `CALL` key goes straight to the Calls page. `CENTER` opens the main menu; `END` ×2 = lock. |
+| **HOME** | boot / unlock / END from anywhere | Flat wallpaper + a widget row (DATE · UNREAD · BATTERY — real data only, no duplicated clock), **shortcuts** (#23): a **tap** on a T9 digit 1–9 opens the dial screen with that digit (#22), a **hold** is that digit's shortcut (a call or a page); an ASSIGNED arrow (← → ↑ ↓) fires its shortcut on a plain press and no longer navigates. `CALL` key goes straight to the Calls page. `CENTER` opens the main menu; `END` ×2 = lock. |
 | **MAIN MENU** | CENTER (OK) from HOME | Carousel **or** grid (toggle in settings; grid = classic 3×3 app layout). Top category strip cycled with **d-pad LEFT/RIGHT arrows**: **MESSAGING · CALLS · MAPS · SETTINGS**. **Messaging is the central/default selection.** Cycling a category live-swaps the item list below it (LG-VX reference layout: strip on top, items below). Up/Down + Center open items. |
 | — Messaging | | **Chats** (first option — straight into the unified WhatsApp chat-list interface from the concept art) · New Message · Others |
 | — Calls | | Call History · New Call · Contacts |
@@ -49,8 +49,8 @@ it matches the current model. Visual reference for the main-menu layout:
 | **APP GRID** | CENTER (OK) from HOME, when menu style = grid | The **alternative structure to the main menu** — a classic 3×3 app layout that
    accesses the *same underlying category pages*. Switchable in settings (carousel/grid);
    both are just two renderings of the same `menu_t` data. |
-| **SETTINGS** | MAIN MENU category | Category tree; leaves are toggles/values. Includes: menu style (carousel/grid), call preference, speed-dial + held-press config. |
-| — Speed Dials / Held Presses | from SETTINGS, or the options sidebar | One canonical list page each: one row per slot, CENTER cycles the slot through its presets (no text keyboard needed). |
+| **SETTINGS** | MAIN MENU category | Category tree; leaves are toggles/values. Includes: menu style (carousel/grid), call preference, the shortcut config. |
+| — Shortcuts | from SETTINGS, or the options sidebar | ONE canonical list page over the thirteen assignable keys (← → ↑ ↓, 1–9): the live assignment in each row's meta, CENTER opens a picker ((none) / five pages / the contact book), the picker's CENTER assigns and comes back. |
 | **DIAL** | a digit **tap** on HOME (#22) | The number line is the shared editor (NUM mode) over a ranked contact list: name found by its T9 key as well as by number, prefix matches first; OK / the right softkey / CALL place the call (the honest stub until R5b); BACK/END delete one digit, then leave for HOME. Empty number = the contact book. |
 | **LOCKED** | END×2 on HOME | Flat readout (lock glyph, live clock, date, hint) — not a list. Any keypad key unlocks to HOME; every other key is inert. PIN entry is still open. |
 
@@ -80,7 +80,7 @@ typedef struct {
     action_t shoulder_l, shoulder_r;   // options / back (defaults)
     action_t center, call, end;
     action_t up, down, left, right;    // d-pad: navigation (defaults)
-    action_t t9[12];                // per-key: speed dials on HOME, T9 compose elsewhere
+    action_t t9[12];                // per-key: shortcut holds on HOME, T9 compose elsewhere
 } keymap_t;
 ```
 
@@ -200,10 +200,11 @@ Everything below runs in the Tier-1 simulator today; it is not yet compiled for 
       ALL · FAMILY · UNREAD · FAVORITES · ARCHIVED, two-line rows with time, `[n]` unread
       badge, `You:` prefix, media markers, tappable + scrolling.
 - [x] **Calls:** Call History and Contacts list pages (mock data), CALL key from HOME.
-- [x] **Settings:** working toggles (menu style, call preference) + Speed Dials and
-      Held Presses config sub-pages with in-memory state.
-- [x] **HOME speed dials** (T9 1–9) and **held-press actions** (L/R/UP/DOWN/T9,
-      `ui/ui_heldpress.c`).
+- [x] **Settings:** working toggles (menu style, call preference) + the Shortcuts
+      config page and its picker (§14.19), persisted.
+- [x] **Shortcuts** (#23): the four arrows and T9 1–9, each opening a page or calling
+      a contact (`ui/ui_shortcuts.c`); an arrow fires on a plain press, a digit on a
+      hold.
 - [x] **Contextual softkey legend** (§12.2): the action bar's three caps are derived
       from the current page's `keymap_t` via `ui_keymap_label(action_t)` — left cap under
       SHOULDER-L, centre under OK, right under SHOULDER-R; unbound = absent; tappable;
@@ -471,7 +472,7 @@ messages wrap; the page scrolls with §14.4's rules.
 Holding d-pad DOWN (or UP) continues to move the selection; after a short dwell (~400–500 ms) it
 accelerates (e.g. repeat interval halving to a floor), so a long list can be traversed without
 tapping repeatedly. Release stops immediately. Must not fight the long-press action already bound
-to keys (§ held-press config) — decide and document which wins, and why.
+to keys (§14.19's shortcuts) — decide and document which wins, and why.
 
 **Status (27/11): BUILT.** UP/DOWN only: the first step fires on the press itself (spec §14.0),
 repeats start after a 400 ms dwell (`UI_KEY_REPEAT_DWELL_MS`) at a 200 ms interval
@@ -479,8 +480,8 @@ repeats start after a 400 ms dwell (`UI_KEY_REPEAT_DWELL_MS`) at a 200 ms interv
 (`UI_KEY_REPEAT_MIN_MS`); release stops motion instantly. The engine lives in `ui_input.c`
 (one poll-loop state machine, pure interval ladder unit-tested in `test_host.c`); the shell's
 dispatch is the step action, so the sidebar's UP/DOWN accelerates through the same path.
-A configured held-press binding wins over implicit repeat — if UP/DOWN has a target in
-Settings ↦ Held Presses, holding it performs only the custom action (decisions §16.2). Golden
+An ASSIGNED arrow wins over implicit repeat ON HOME — there the assignment takes the arrow
+(#23); on every other page the arrows keep scrolling. Golden
 scene: `key-repeat` (DOWN held 1200 ms on the chat list, landing clamped on the last row).
 
 **Acceptance for the wave (the relay charter inherits this):**
@@ -593,7 +594,7 @@ it by hand.
 **14.13 One list, one place.**
 A page may not re-list another page's rows — if two screens show the same list, one of them is a
 bug. Settings live in the main menu's SETTINGS category: its items carry their real targets
-(Display / Speed Dials / Held Presses) and Call Preference toggles in place with its value on the
+(Display / Shortcuts) and Call Preference toggles in place with its value on the
 row; there is no settings-tree page (issue #15, 27/11).
 
 **14.14 Brightness in Settings → Display (issue #21).**
@@ -735,14 +736,40 @@ three modes, so nothing shifts), and SILENT greys out the volume row — there i
 - **Opening and closing.** A downward swipe that STARTS on the status bar's strip (`y0 <
 ui_status_h()`) opens it from any screen; a drag from a list's first row is an ordinary scroll and
 never pops a system panel. `0` does too — a tap on every screen whose pad does not type (the field
-pages and the dial consume their own `0`), a hold everywhere except where a configured held-press
-wins. Closed by BACK, END, `0`, a shoulder press, or an upward swipe; a lock closes it.
+pages and the dial consume their own `0`), a hold everywhere except where a configured shortcut
+wins (#23). Closed by BACK, END, `0`, a shoulder press, or an upward swipe; a lock closes it.
 - **Golden scenes:** `quick` (the `0` tap), `quick-open-swipe` (the top-edge drag),
 `quick-from-home` (a held `0` on HOME — the dial keeps its tap), `quick-bright` / `quick-volume`
 (touch on a track), `quick-tap-icon` (a press on the speaker selects, does not zero),
 `quick-tap-sound` / `quick-silent` (the ringer tile), `quick-bar-vibrate` / `quick-bar-silent`
 (the status-bar glyph after closing), `quick-swipe-close` (the upward drag). The ringer slot moved
 in every existing frame — that is the only pixel change this item makes.
+
+**14.19 Shortcuts: one menu for the long-press actions (issue #23).**
+Eli's settled key map leaves exactly the **four arrows and T9 1–9** assignable: `0` is the quick
+actions sheet (#24), `*`/`#` are T9 modifiers. `model_settings_t.shortcut[13]` holds one
+`{kind, value}` per slot — `NONE`, `PAGE` (one of the five shortcut pages: New Message, New Call,
+Maps Search, Call History, Contacts) or `CONTACT` (a call, i.e. a speed dial). It persists as
+`shortcut_<slot>=<kind>:<value>`, and a corrupt file cannot install an out-of-range page or contact
+(the loader validates through the same bounds as the setter).
+
+- **Two trigger rules, because arrows and digits differ.** An arrow has no "held" meaning to
+  distinguish from navigation, so an **assigned arrow fires on a plain press from HOME** and stops
+  navigating there (unassigned arrows are untouched — they still scroll). A digit **tap** must stay
+  a digit (on HOME it opens the dial screen, §14.17), so a digit fires on a **hold** of
+  `UI_LONG_PRESS_MS` or longer; an unassigned hold does nothing.
+- **One menu, one picker.** `Settings ↦ Shortcuts` is one canonical list page: thirteen rows, the
+  key in the label and the live assignment in the meta column. CENTER opens the picker — a second
+  canonical page titled `ASSIGN <key>` — whose rows are `(none)`, the five pages and the contact
+  book; the row that is currently assigned shows `(now)` and the `(none)` row is how a slot is
+  cleared (the phone has no CLR key). CENTER in the picker assigns, saves and goes back.
+- **The old two pages are gone.** Speed Dials and Held Presses were two half-registries of the same
+  thing; the SETTINGS category now carries a single Shortcuts row (factory: T9-1 → Mom, T9-2 → Dad,
+  arrows empty — the defaults the issue proposed).
+- **Golden scenes:** `shortcuts` (the menu with the factory digit assignments), `shortcut-picker`
+  (T9-1's picker, `(now)` on Mom), `shortcut-arrow` (assign New Message to ←, go HOME and press it —
+  the shortcut, not navigation). The SETTINGS category losing a row moved `menu-settings`; nothing
+  else moved.
 
 ## 16. Structural work — folded from the outside review (26/11)
 
@@ -821,7 +848,7 @@ place that knows the app's page set, which is what makes Stages A and D cheap.
 
 Stage D needs a real message model. It is built as a `model/` layer the UI reads and the WAHA relay
 later writes — chats, messages, contacts, the call log, settings — instead of the mock data and
-settings state that live inside page modules today (`ui_calls.c`, `ui_speeddial.c`,
+settings state that live inside page modules today (`ui_calls.c`,
 `ui_settings.c`, the slice builder in `ui_messaging.c`). `chat_model.h` is the pattern, generalised.
 Settings persist through `hal_storage` (which also gives Stage A's Display preferences somewhere to
 live). **This is the first half of Stage D, not a separate stage.**

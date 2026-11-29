@@ -8,7 +8,7 @@ Where phone data lives. The UI **reads** it; the WAHA relay will **write** it
 | `chat_model.h/.c` | chat types, the target-specific source seam (`ui_chat_source_load`), and the per-category slice builder (spec §2) — a pure function over the list |
 | `contacts.h/.c` | the contact list (static mock until the WAHA backbone) |
 | `call_log.h/.c` | the call history (static mock until the telephony backbone) |
-| `settings.h/.c` | every user-configurable value: menu style, call preference, theme, keyboard language, the three font roles, softkey bar, nine speed dials, sixteen held-press bindings — plus persistence through `hal_storage` |
+| `settings.h/.c` | every user-configurable value: menu style, call preference, theme, keyboard language, the three font roles, softkey bar, the thirteen shortcut assignments (arrows + T9 1..9, #23) — plus persistence through `hal_storage` |
 | `t9_dict.h/.c` | the base T9 dictionary as a validated read-only byte range (flash-mapped on the device); no RAM, no copies |
 | `t9.h/.c` | the T9 engine: candidates from digits, exact-before-completion ranking, the user overlay (learn/forget/boost, text export), Hebrew prefix/suffix peeling. No LVGL |
 

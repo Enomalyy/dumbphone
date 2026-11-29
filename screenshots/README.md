@@ -43,9 +43,10 @@ Panel frames (`shot-desktop`, 320×480 device pixels — these are the golden di
 | `menu-calls` / `menu-settings` | `--screen menu --cycle right 1` / `... 3` |
 | `menu-grid` / `menu-grid-maps` | `--screen menu --menu-style grid [--cycle right 2]` |
 | `settings` / `settings-grid` | `--screen settings [--menu-style grid]` |
-| `speeddials` / `heldpress` / `callhist` / `contacts` / `lock` / `stub` | `--screen <name>` |
-| `speeddials-cycled` / `heldpress-cycled` | `--screen <name> --activate 1` |
-| `speeddial-mom` | `--screen home --key digit-1` (T9 1 dials the seeded "Mom" — T9 dialing lives on HOME) |
+| `shortcuts` / `callhist` / `contacts` / `lock` / `stub` | `--screen <name>` |
+| `shortcut-picker` | `--screen shortcuts --key down 4 --key ok` (T9-1's picker, `(now)` on Mom) |
+| `shortcut-arrow` | `--screen shortcuts --key ok --key down 1 --key ok --key end --key left` (assign New Message to ←, then fire it from HOME) |
+| `speeddial-mom` | `--screen home --key digit-1 --hold 800` (a held T9 1 is its shortcut — the seeded "Mom" call, #23) |
 | `call-key` | `--screen home --key call` (the CALL key opens Calls from HOME) |
 | `lock-from-chat` | `--screen chat --key end 2` |
 | `callhist-from-menu` | `--screen menu --cycle right 1 --activate 1` |

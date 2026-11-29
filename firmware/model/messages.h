@@ -69,9 +69,10 @@ void model_messages_reset(void);
 void model_messages_set(int chat_idx, const ui_message_t *msgs, int n);
 
 /* Append one message to chat `chat_idx`'s slot in ts order (the oldest is
- * dropped when the slot is full). A duplicate id is a no-op — the seam may
- * redeliver. Returns 0 on append, -1 for an out-of-range index, -2 for a
- * duplicate id. */
+ * dropped when the slot is full; a message older than a full slot's oldest
+ * is dropped without evicting anything). A duplicate id is a no-op — the
+ * seam may redeliver. Returns 0 on append, -1 for an out-of-range index,
+ * -2 for a duplicate id. */
 int model_messages_append(int chat_idx, const ui_message_t *m);
 
 /* Move one outgoing message's ack forward (never back — the scale only

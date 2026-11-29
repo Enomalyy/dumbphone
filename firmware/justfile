@@ -90,7 +90,7 @@ build-web:
 # activate=N injects N full CENTER presses (e.g. toggle a settings row).
 # menustyle=carousel|grid forces the main-menu view (default auto = the
 # in-memory setting); the PNG is named <screen>-<menustyle> when forced.
-# For states one or more named keys produce (e.g. a T9 speed dial from
+# For states one or more named keys produce (e.g. a digit shortcut from
 # HOME, or the options sidebar: `--key shoulder-l`), call the binary
 # directly: --key <name> [N] ... is repeatable and injects N full presses of
 # each named HAL key in order (digit-1..9, shoulder-l, ok, ...). E.g.
@@ -246,7 +246,17 @@ check-desktop-only: build-desktop t9-sample
 # provides, so a bare -lasan fails until one of the two is present. When
 # neither is, the recipe says so loudly and stops with status 0 rather than
 # pretending the tests ran.
-asan_flags := "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
+#
+# UBSan runs in RECOVER mode on purpose (#41 B2): the vendored LVGL font cache
+# trips alignment checks (vendor/lvgl/src/misc/cache/) that halt any
+# instrumented run of the full app, and a compile-time -fno-sanitize-recover
+# cannot be overridden at runtime by this toolchain. Strictness is enforced
+# where it matters: test-host runs with UBSAN_OPTIONS=halt_on_error=1 (the old
+# halt-on-first-error behaviour), and the desktop shot step below fails on ANY
+# sanitizer report other than misaligned-address reports from that one
+# vendored directory. ASan is unaffected either way — it aborts hard on
+# memory errors.
+asan_flags := "-fsanitize=address,undefined -fno-omit-frame-pointer"
 asan_libpath := "-L" + deps_prefix + "/usr/lib64 -Wl,-rpath," + deps_prefix + "/usr/lib64"
 
 build-host-asan: vendor
@@ -263,8 +273,30 @@ build-host-asan: vendor
         echo "asan:   then: just test-asan"; \
      fi
 
+# The stateful golden scenes under the instrumented desktop (#41 B2): a chat
+# switch or a send calls clear_chain() on a non-empty bubble chain — the LVGL
+# lifetime path the unit tests cannot reach (ui_chat_view.o drags the whole
+# display environment into test-host's link). Shot mode, frozen clock, fresh
+# user storage per scene — exactly how golden.sh renders them.
+asan_scenes := "compose-sent compose-failed search-typing dial-matches chat"
+
 test-asan: build-host-asan
-    @if [ -x build-host-asan/test-host ]; then ./build-host-asan/test-host; else echo "asan: NOT RUN - no sanitizer runtime (see build-host-asan)"; fi
+    @if [ -x build-host-asan/test-host ]; then \
+        UBSAN_OPTIONS=halt_on_error=1 ./build-host-asan/test-host; \
+     else echo "asan: NOT RUN - no sanitizer runtime (see build-host-asan)"; fi
+    @if [ -x build-host-asan/dumbphone-desktop ]; then \
+        for s in {{asan_scenes}}; do \
+            flags=$(grep -E "^$s[[:space:]]" scenes.txt | cut -d' ' -f3- | sed -e 's/^[[:space:]]*//' -e 's/^panel[[:space:]]*//'); \
+            if [ -z "$flags" ]; then echo "asan: scene $s missing from scenes.txt"; exit 1; fi; \
+            rm -rf data/user; \
+            out=$(UBSAN_OPTIONS=halt_on_error=0 ./build-host-asan/dumbphone-desktop --shot /tmp/.dp-asan-frame.ppm $flags --no-server 2>&1); \
+            status=$?; \
+            if [ $status -ne 0 ]; then printf '%s\n' "$out"; echo "asan: scene $s failed (exit $status, sanitizer abort)"; exit 1; fi; \
+            if printf '%s\n' "$out" | grep "runtime error" | grep -vq "vendor/lvgl/src/misc/cache/.*: runtime error: .*misaligned"; then \
+                printf '%s\n' "$out"; echo "asan: scene $s has an unexplained UBSan report"; exit 1; \
+            fi; \
+        done; \
+     fi
 
 # Leak detection stays ON. SDL and LVGL do clean up on the paths the tests
 # take; if that ever stops being true the noise is fixed at its source rather

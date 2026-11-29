@@ -71,11 +71,18 @@ int model_messages_append(int chat_idx, const ui_message_t *m)
             break;
         }
     }
-    if (pos >= UI_MSG_MAX_PER_CHAT) {
-        /* Slot full: drop the oldest, shift the rest down. */
+    if (s->count == UI_MSG_MAX_PER_CHAT) {
+        /* Slot full: the insert evicts the OLDEST, never a neighbour of the
+         * newcomer. pos == 0 means the message is older than everything
+         * retained — dropping it costs nothing newer, so do not evict.
+         * (The pre-fix shift-right here wrote one element past msgs[] and
+         * smashed s->count; #41 B1.) */
+        if (pos == 0) {
+            return 0;
+        }
         memmove(&s->msgs[0], &s->msgs[1],
-                (size_t)(UI_MSG_MAX_PER_CHAT - 1) * sizeof s->msgs[0]);
-        pos = UI_MSG_MAX_PER_CHAT - 1;
+                (size_t)(pos - 1) * sizeof s->msgs[0]);
+        pos--;
     } else if (pos < s->count) {
         memmove(&s->msgs[pos + 1], &s->msgs[pos],
                 (size_t)(s->count - pos) * sizeof s->msgs[0]);

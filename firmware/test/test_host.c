@@ -975,6 +975,97 @@ static void test_message_ts(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* model/messages — out-of-order append into a FULL chat (#41 B1).       */
+/* Before the fix this overflowed msgs[] by one element (304 B),        */
+/* smashing s->count and the neighbouring slot; under ASan it is a      */
+/* global-buffer-overflow abort.                                         */
+/* ------------------------------------------------------------------ */
+
+static void test_messages_append_full(void)
+{
+    model_messages_reset();
+
+    /* Fill chat 0 to the cap: 24 messages, ts ascending. */
+    ui_message_t seed[UI_MSG_MAX_PER_CHAT];
+    for (int i = 0; i < UI_MSG_MAX_PER_CHAT; i++) {
+        memset(&seed[i], 0, sizeof seed[i]);
+        seed[i].ts = 1000 + (uint32_t)i * 60;
+        snprintf(seed[i].id, sizeof seed[i].id, "m%d", i);
+        snprintf(seed[i].body, sizeof seed[i].body, "msg %d", i);
+    }
+    model_messages_set(0, seed, UI_MSG_MAX_PER_CHAT);
+
+    /* A sentinel in the neighbouring slot: the pre-fix overflow wrote past
+     * msgs[24] into exactly this slot. */
+    ui_message_t other;
+    memset(&other, 0, sizeof other);
+    other.ts = 2000;
+    snprintf(other.id, sizeof other.id, "o1");
+    snprintf(other.body, sizeof other.body, "neighbour");
+    model_messages_set(1, &other, 1);
+
+    ui_chat_msgs_t out;
+
+    /* 1) Mid-insert into a full chat: the oldest is dropped, the newcomer
+     * lands between m4 and m5 (pos 4), the count stays at the cap. */
+    ui_message_t late;
+    memset(&late, 0, sizeof late);
+    late.ts = 1000 + 4 * 60 + 30;
+    snprintf(late.id, sizeof late.id, "late");
+    snprintf(late.body, sizeof late.body, "late arrival");
+    CHECK(model_messages_append(0, &late) == 0,
+          "append-full: mid insert returns 0");
+    CHECK(ui_chat_messages_load(0, &out) == 0, "append-full: load ok");
+    CHECK(out.count == UI_MSG_MAX_PER_CHAT, "append-full: count stays at cap");
+    CHECK(strcmp(out.msgs[0].id, "m1") == 0, "append-full: oldest (m0) dropped");
+    CHECK(strcmp(out.msgs[4].id, "late") == 0, "append-full: newcomer at pos 4");
+    CHECK(strcmp(out.msgs[5].id, "m5") == 0, "append-full: m5 follows the insert");
+    CHECK(strcmp(out.msgs[23].id, "m23") == 0, "append-full: newest intact");
+    bool ordered = true;
+    for (int i = 1; i < out.count; i++) {
+        if (out.msgs[i - 1].ts > out.msgs[i].ts) {
+            ordered = false;
+        }
+    }
+    CHECK(ordered, "append-full: ts order after mid insert");
+
+    /* 2) Older than the oldest in a full chat: dropped, nothing evicted. */
+    ui_message_t ancient;
+    memset(&ancient, 0, sizeof ancient);
+    ancient.ts = 500;
+    snprintf(ancient.id, sizeof ancient.id, "ancient");
+    CHECK(model_messages_append(0, &ancient) == 0,
+          "append-full: oldest insert returns 0");
+    CHECK(ui_chat_messages_load(0, &out) == 0, "append-full: load ok 2");
+    CHECK(out.count == UI_MSG_MAX_PER_CHAT, "append-full: count unchanged");
+    CHECK(strcmp(out.msgs[0].id, "m1") == 0,
+          "append-full: nothing evicted for an older message");
+
+    /* 3) Newer than the newest in a full chat: oldest dropped, tail gained.
+     * (The pre-existing tail path — it must keep working through the fix.) */
+    ui_message_t newer;
+    memset(&newer, 0, sizeof newer);
+    newer.ts = 1000 + 24 * 60;
+    snprintf(newer.id, sizeof newer.id, "newer");
+    CHECK(model_messages_append(0, &newer) == 0,
+          "append-full: tail insert returns 0");
+    CHECK(ui_chat_messages_load(0, &out) == 0, "append-full: load ok 3");
+    CHECK(out.count == UI_MSG_MAX_PER_CHAT, "append-full: count at cap again");
+    CHECK(strcmp(out.msgs[0].id, "m2") == 0,
+          "append-full: m1 dropped for the newer message");
+    CHECK(strcmp(out.msgs[23].id, "newer") == 0, "append-full: newer at tail");
+
+    /* 4) The neighbour survived every overflow attempt. */
+    ui_chat_msgs_t nout;
+    CHECK(ui_chat_messages_load(1, &nout) == 0 && nout.count == 1,
+          "append-full: neighbouring slot intact");
+    CHECK(nout.count == 1 && strcmp(nout.msgs[0].id, "o1") == 0,
+          "append-full: neighbour's message untouched");
+
+    model_messages_reset();
+}
+
+/* ------------------------------------------------------------------ */
 /* hal_gram — the panel's pixel arithmetic (issue #35 item 1 / #37).    */
 /* The S3 backend copies a dirty rectangle into a strided shadow and     */
 /* hands the DMA one contiguous run; both halves are asserted here with */
@@ -2400,6 +2491,7 @@ int main(void)
     test_field_numeric();
     test_dial_matches();
     test_message_ts();
+    test_messages_append_full();
     test_gram();
     test_sync();
     test_store_replay();

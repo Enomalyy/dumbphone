@@ -730,7 +730,7 @@ static bool page_dial_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 }
 
 /* The dial page's OK / right softkey / CALL: the call is the honest stub the
- * speed dials open — there is no modem until R5b (issue #22). */
+ * shortcuts' call action opens — there is no modem until R5b (issue #22). */
 static void page_dial_activate(void)
 {
     const char *title = ui_dial_call_title();
@@ -823,7 +823,7 @@ static void page_menu_activate(void)
         }
         return;
     }
-    open_page(t);   /* real target: Display / Speed Dials / Held Presses */
+    open_page(t);   /* real target: Display / Shortcuts (#23) */
 }
 
 static void page_display_activate(void)
@@ -1282,7 +1282,7 @@ static bool can_repeat_key(hal_key_t key)
     }
     /* A page may declare its own repeatable keys (#25: the backspace
      * shoulder). It wins over the scroll default and keeps working while an
-     * explicit held-press binding exists — the page asked for the hold. */
+     * explicit shortcut assignment exists — the page asked for the hold. */
     const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
     if (pg && pg->repeatable && pg->repeatable(key)) {
         return true;

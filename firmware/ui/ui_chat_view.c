@@ -131,19 +131,24 @@ static void del_and_null(lv_obj_t **slot)
     }
 }
 
-/* Tear down the previous conversation's objects (opening a new chat). */
+/* Tear down the previous conversation's objects (opening a new chat).
+ * Only g_flow's DIRECT children are deleted: lv_obj_delete() frees every
+ * descendant recursively, so deleting a bubble has already freed its body,
+ * sender line, ticks, pending bar and fail mark — handing those pointers to
+ * lv_obj_delete() a second time is a use-after-free (#41 B2). The child
+ * slots are just cleared. */
 static void clear_chain(void)
 {
     for (int i = 0; i < UI_MSG_MAX_PER_CHAT; i++) {
-        del_and_null(&g_bubble[i]);
-        del_and_null(&g_body[i]);
-        del_and_null(&g_from[i]);
+        del_and_null(&g_bubble[i]);   /* frees its children with it */
+        g_body[i] = NULL;
+        g_from[i] = NULL;
+        g_tick[i][0] = NULL;
+        g_tick[i][1] = NULL;
+        g_pend[i] = NULL;
+        g_fail[i] = NULL;
         del_and_null(&g_time[i]);
         del_and_null(&g_divider[i]);
-        del_and_null(&g_tick[i][0]);
-        del_and_null(&g_tick[i][1]);
-        del_and_null(&g_pend[i]);
-        del_and_null(&g_fail[i]);
     }
     if (g_pend_timer) {
         lv_timer_delete(g_pend_timer);

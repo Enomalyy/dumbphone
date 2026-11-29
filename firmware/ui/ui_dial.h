@@ -11,7 +11,7 @@
  * (issue #22's own option); UP/DOWN move the selection; OK or the right
  * softkey/CALL places the call; BACK and END delete one digit and leave for
  * HOME when the number is empty. Nothing here dials: the call is the same
- * honest stub the speed dials open, until R5b.
+ * honest stub the shortcut call action opens, until R5b.
  *
  * Owns: the page's menu_t, its field and its keymap. Must not touch: the
  * navigation stack, the shell's bars, any other page.

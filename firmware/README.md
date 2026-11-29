@@ -41,8 +41,7 @@ ui/                  the phone shell (LVGL) — target-agnostic, one thread owns
   ui_text.h/.c         data-text entry point: text + base direction (Hebrew/RTL vs LTR)
   ui_options.h/.c      per-page option tables behind the SHOULDER-L sidebar
   ui_settings.h/.c     settings tree (working toggles)
-  ui_speeddial.h/.c    HOME speed dials (T9 1-9) + their sub-page
-  ui_heldpress.h/.c    long-press key config + its sub-page
+  ui_shortcuts.h/.c    the one shortcut menu (arrows + T9 1-9) + its picker (#23)
   ui_calls.h/.c        Call History + Contacts pages
   ui_icons.h           Font Awesome glyph strings, named once
   chat_model.h         what the chat list renders; the source is per-target
@@ -87,7 +86,8 @@ unchanged. The UI has no idea a mouse exists.
 Wired today: UP/DOWN move the list selection, LEFT/RIGHT cycle the current page's category
 strip, OK opens the selected item (on HOME it opens the main menu), CALL jumps to Calls from
 HOME, END goes home (a second END on HOME locks the phone), SHOULDER-L opens the options
-sidebar and SHOULDER-R goes back. T9 1-9 are speed dials on HOME; * and # are reserved for the
+sidebar and SHOULDER-R goes back. A HELD T9 1-9 is its shortcut on HOME (a call or a page); an
+ASSIGNED arrow fires on a plain press; * and # are reserved for the
 T9 composer.
 
 ```bash
@@ -115,8 +115,8 @@ Keys are not hard-wired to screens. Each page declares what every control does
 | d-pad UP/DOWN | move selection |
 | CENTER (OK) | activate — on HOME this opens the MAIN MENU |
 | END | home, from anywhere; a second END on HOME locks the phone |
-| T9 1-9 | speed dials on HOME (unbound elsewhere) |
-| long press | the configured custom action for that key (Settings ➜ Held Presses) |
+| T9 1-9 | tap = dial screen on HOME, hold = that key's shortcut (#23) |
+| long press | that key's shortcut, if assigned (Settings ➜ Shortcuts, #23) |
 
 Shoulders and d-pad arrows are **different controls**. Slots a page does not use are
 `ACT_NOOP`. Adding a page is a keymap plus data (the full checklist is
