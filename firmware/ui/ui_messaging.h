@@ -33,12 +33,12 @@ list_page_t *ui_messaging_page(void);
 /* The contextual keymap for this screen. */
 const keymap_t *ui_messaging_keymap(void);
 
-/* Step the category strip by `dir` (-1/1) and re-render the rows. */
+/* Step the group strip by `dir` (-1/1) — the rows do not re-slice. */
 void ui_messaging_cycle_cat(int dir);
 
 /* Re-resolve the rows after the live store changed (a transport event was
- * applied). The current category is kept. Safe to call from the shell's
- * iteration loop. */
+ * applied). The current group selection is kept (clamped to the new cell
+ * count). Safe to call from the shell's iteration loop. */
 void ui_messaging_refresh(void);
 
 /* Total unread across all categories (0 when the source is unavailable).
@@ -50,6 +50,15 @@ int ui_messaging_unread_total(void);
  * no data / a contact hit / the empty search state). The shell uses it to
  * open the conversation (spec §14.7). */
 int ui_messaging_selected_chat(void);
+
+/* The chat index behind the strip's selected group cell, or -1 (unknown
+ * cell / no groups). */
+int ui_messaging_selected_group(void);
+
+/* Register the group-open callback: tapping a group cell opens that
+ * group's conversation — the recorded working assumption for the strip's
+ * select (issue #26). Pass NULL to unregister. */
+void ui_messaging_set_open_group_cb(void (*cb)(int chat_idx));
 
 /* ---- the search box (#29) ----------------------------------------------- */
 

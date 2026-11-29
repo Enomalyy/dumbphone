@@ -167,6 +167,33 @@ static lv_obj_t *mk_center_label(lv_obj_t *parent, const char *text, lv_font_t *
     return lbl;
 }
 
+static int text_px(const char *s, const lv_font_t *font);
+
+/* Title text with the same one-line idiom as a tray cell: short names draw
+ * exactly as before (auto width, no truncation); only a title wider than the
+ * panel clips, with an ellipsis rather than panelling the fat middle. */
+static void set_title_text(lv_obj_t *lbl, const char *text)
+{
+    lv_label_set_text(lbl, text);
+    const lv_font_t *f_ = lv_obj_get_style_text_font(lbl, 0);
+    (void)f_;
+    const lv_font_t *f = lv_obj_get_style_text_font(lbl, 0);
+    if (text_px(text, f) > PANEL_W - 40) {
+        int line_h = (int)lv_font_get_line_height(f);
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_width(lbl, PANEL_W - 40);
+        lv_obj_set_height(lbl, line_h);
+        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+        return;
+    }
+    /* Short name: restore the exact state mk_center_label leaves (WRAP +
+     * auto width), undoing anything a previous long-name call set. */
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_remove_style(lbl, NULL, LV_STYLE_TEXT_ALIGN);
+    lv_obj_remove_style(lbl, NULL, LV_STYLE_WIDTH);
+    lv_obj_remove_style(lbl, NULL, LV_STYLE_HEIGHT);
+}
+
 /* A DATA-bearing one-line label: chat names, previews, contact names and
  * live values go through ui_text_set(), which also picks the base direction
  * (ui_text.h). Chrome labels keep mk_label(). */
@@ -316,6 +343,13 @@ static void place_cell(list_page_t *p, int idx, int cx)
     bool sel = (idx == m->cat_sel);
     int w = sel ? UI_TRAY_CELL_HI_W : UI_TRAY_CELL_W;
     int h = sel ? UI_TRAY_CELL_HI_H : UI_TRAY_CELL_H;
+    if (m->cat_style == CAT_STYLE_TEXT) {
+        /* Rectangular text cell: wider than tall, fills the column with a
+         * small inset; the selected cell gets a 4 px extra height. */
+        int cell_w = PANEL_W / m->n_cats;
+        w = cell_w - 6;
+        h = sel ? UI_TRAY_CELL_HI_H + 4 : UI_TRAY_CELL_H + 4;
+    }
     lv_obj_set_size(p->cells[idx], w, h);
     /* Centred on the NORMAL cell's centre: a taller hi box grows up and
      * down equally, so its neighbours never shift. */
@@ -326,6 +360,21 @@ static void place_cell(list_page_t *p, int idx, int cx)
     lv_obj_set_pos(p->cells[idx], cx - w / 2, y);
 
     lv_obj_t *ic = p->cell_icon[idx];
+    if (m->cat_style == CAT_STYLE_TEXT) {
+        /* Rectangular text cell: name centred, truncated with an ellipsis.
+         * The label is inset 2 px per side, height pinned to one line of the
+         * face in use — taller or auto, the dots logic never fires (text fits
+         * the height, so it wraps instead). */
+        lv_font_t *f = ui_font_chrome_s();
+        int line_h = (int)lv_font_get_line_height(f);
+        lv_obj_set_width(ic, w - 4);
+        lv_obj_set_height(ic, line_h);
+        lv_obj_set_pos(ic, 2, (h - line_h) / 2);
+        lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_font(ic, f, 0);
+        lv_label_set_long_mode(ic, LV_LABEL_LONG_MODE_DOTS);
+        return;
+    }
     /* Both sizes centre the glyph in the cell the same way (issue #27). The
      * non-selected branch used to be a 20-px left-aligned label at (4, 1):
      * the box was centred but the ink inside was not, so each glyph landed
@@ -406,6 +455,9 @@ static void style_cell(list_page_t *p, int idx)
      * hi sizing of the active cell is layout_strip()'s job (§14.5). */
     lv_obj_set_style_border_color(p->cells[idx], sel ? C_ACCENT : C_BORDER, 0);
     lv_obj_set_style_text_color(p->cell_icon[idx], sel ? C_ACCENT : C_TEXT_DIM, 0);
+    if (p->m->cat_style == CAT_STYLE_TEXT) {
+        lv_label_set_long_mode(p->cell_icon[idx], LV_LABEL_LONG_MODE_DOTS);
+    }
 }
 
 /* The ONE shared "paint a row" helper (declared in ui_menu.h): the base
@@ -724,8 +776,22 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
             lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
             lv_obj_set_style_border_width(box, 2, 0);
             lv_obj_set_style_radius(box, 0, 0);
-            p->cell_icon[i] = mk_label(box, m->cats[i].icon, ui_font_icon(),
-                                       C_ACCENT, 4, 1, 20);
+            if (m->cat_style == CAT_STYLE_TEXT) {
+                /* Rectangular text cell (issue #26): the group name, one
+                 * line, truncated with an ellipsis. mk_label sets the width
+                 * once; refresh zeros keep it the same. */
+                lv_obj_t *lbl = lv_label_create(box);
+                lv_label_set_text(lbl, m->cats[i].label ? m->cats[i].label : "");
+                lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
+                lv_obj_set_style_text_font(lbl, ui_font_chrome_s(), 0);
+                lv_obj_set_style_text_color(lbl, C_TEXT_DIM, 0);
+                lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+                ui_text_set(lbl, m->cats[i].label ? m->cats[i].label : "");
+                p->cell_icon[i] = lbl;
+            } else {
+                p->cell_icon[i] = mk_label(box, m->cats[i].icon, ui_font_icon(),
+                                           C_ACCENT, 4, 1, 20);
+            }
         }
 
         /* --- centered category title flanked by << >> chevrons --- */
@@ -735,6 +801,7 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
                              PANEL_W - 20, TITLE_Y + 4, 16);
         p->title_lbl = mk_center_label(p->root, m->cats[m->cat_sel].label,
                                        ui_font_title(), C_TEXT, TITLE_Y);
+        set_title_text(p->title_lbl, m->cats[m->cat_sel].label);
 
         /* Size + position every cell (the selected one hi-sized, §14.5),
          * then paint the accent on the active one. */
@@ -749,6 +816,7 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
          * (Eli, 27/11). Same slot as a strip page's title. */
         p->title_lbl = mk_center_label(p->root, m->title, ui_font_title(),
                                        C_TEXT, TITLE_Y);
+        set_title_text(p->title_lbl, m->title);
     }
 
     /* --- scrollable row area: long lists (e.g. the chat list) hold more
@@ -838,7 +906,7 @@ void ui_list_set_category(list_page_t *p, uint8_t cat)
     }
     layout_strip(p);
     if (p->title_lbl) {
-        lv_label_set_text(p->title_lbl, m->cats[cat].label);
+        set_title_text(p->title_lbl, m->cats[cat].label);
     }
     rebuild_rows(p);
     lv_obj_scroll_to_y(p->rows_box, 0, LV_ANIM_OFF);   /* new list: top */
@@ -917,7 +985,7 @@ void ui_menu_restyle(void)
              * re-reads it here; a category page's title is owned by the
              * category switch (ui_list_set_category). */
             if (p->m->n_cats == 0 && p->m->title) {
-                lv_label_set_text(p->title_lbl, p->m->title);
+                set_title_text(p->title_lbl, p->m->title);
             }
             lv_obj_set_style_text_color(p->title_lbl, C_TEXT, 0);
             /* The banner wears the HEADERS role, so a font change has to
@@ -970,7 +1038,7 @@ void ui_list_refresh(list_page_t *p)
      * it is assigning, #23; the Font role page names its role). A category
      * page's banner belongs to the category switch. */
     if (p->title_lbl && p->m->n_cats == 0 && p->m->title) {
-        lv_label_set_text(p->title_lbl, p->m->title);
+        set_title_text(p->title_lbl, p->m->title);
     }
     rebuild_rows(p);
     ensure_visible(p);

@@ -35,7 +35,7 @@ extern "C" {
  * FAVORITES · ARCHIVED); the main menu has four. Every tray-cell array in
  * the renderer is this size — a page with more categories is clamped at
  * build time (ui_list_build prints a message). */
-#define MENU_MAX_CATS  5
+#define MENU_MAX_CATS  8
 
 /* Where a menu item's CENTER goes. The shell maps page_id_t -> a screen. */
 typedef enum {
@@ -85,9 +85,17 @@ typedef struct {
 } menu_item_t;
 
 typedef struct {
-    const char *label;   /* "MESSAGING"                */
+    const char *label;   /* "MESSAGING" / a group name (text cells) */
     const char *icon;    /* Font Awesome glyph string  */
 } menu_cat_t;
+
+/* How a strip cell is drawn (issue #26): the classic icon tray, or a
+ * rectangular text cell carrying a long name (the chat list's strip of
+ * WhatsApp groups). */
+typedef enum {
+    CAT_STYLE_ICON = 0,
+    CAT_STYLE_TEXT = 1,
+} cat_style_t;
 
 /* How a page's item list is rendered (spec §2: the main menu's carousel and
  * grid are two renderings of the SAME menu_t data — only this differs). */
@@ -109,6 +117,7 @@ typedef struct {
     uint8_t            cat_sel; /* selected category           */
     keymap_t           keys;    /* this page's contextual keys */
     menu_layout_t      layout;  /* list rows | icon grid       */
+    cat_style_t        cat_style; /* icon tray | rectangular text */
 } menu_t;
 
 /* A rendered list page: the LVGL objects behind one menu_t. Built from a

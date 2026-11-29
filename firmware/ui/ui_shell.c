@@ -44,6 +44,7 @@
 #include "ui_pages.h"
 #include "ui_port.h"
 #include "ui_home.h"
+#include "model/chat_model.h"
 #include "ui_messaging.h"
 #include "ui_input.h"
 #include "ui_typing.h"
@@ -764,12 +765,16 @@ static void build_softkey_bar(lv_obj_t *parent)
 
 #define ARRAY_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
+static void chat_open_conversation(int idx, const char *name);
+static void chat_open_group(int idx);
+
 /* Build wrappers — each builds its page under the content area and,
  * for list pages, records the renderer's handle in the parallel state. */
 static lv_obj_t *page_chatlist_build(void)
 {
     list_page_t *p = ui_messaging_build(content_area);
     page_lists[ROW_CHATLIST] = p;
+    ui_messaging_set_open_group_cb(chat_open_group);   /* issue #26 */
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -1022,6 +1027,34 @@ static bool page_chatlist_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     return ui_messaging_key(key, held_ms, now_ms);
 }
 
+/* Open a chat conversation — the shared path for the row tap, CENTER and
+ * a tapped group strip cell (issue #26). */
+static void chat_open_conversation(int idx, const char *name)
+{
+    if (name == NULL) {
+        name = "";
+    }
+    /* Opening a chat reads it: clear the local unread count, and tell the
+     * backend (fire-and-forget — tr_mark_read never blocks the UI task). */
+    model_chat_clear_unread(idx);
+    store_journal_row(idx);   /* a read badge stays read across a reboot */
+    tr_mark_read(model_chat_id(idx));
+    ui_chatview_open(idx, name);
+    push_screen(UI_SCREEN_CONV);
+}
+
+/* Tapping a group strip cell opens that group's conversation — the
+ * recorded working assumption for the strip's select (issue #26). The
+ * model resolves the name; the shell never sees the id. */
+static void chat_open_group(int idx)
+{
+    ui_chat_t row;
+    if (model_chat_get(idx, &row, NULL) != 0) {
+        return;
+    }
+    chat_open_conversation(idx, row.name);
+}
+
 static void page_chatlist_activate(void)
 {
     /* The selected chat row opens its CONVERSATION (spec §14.7): the model's
@@ -1035,13 +1068,7 @@ static void page_chatlist_activate(void)
         push_screen(UI_SCREEN_STUB);
         return;
     }
-    /* Opening a chat reads it: clear the local unread count, and tell the
-     * backend (fire-and-forget — tr_mark_read never blocks the UI task). */
-    model_chat_clear_unread(idx);
-    store_journal_row(idx);   /* a read badge stays read across a reboot */
-    tr_mark_read(model_chat_id(idx));
-    ui_chatview_open(idx, name);
-    push_screen(UI_SCREEN_CONV);
+    chat_open_conversation(idx, name);
 }
 
 static void page_menu_activate(void)

@@ -25,11 +25,10 @@
 # ---- panel frames (320x480 default geometry) ------------------------------
 home                    panel --screen home --data fixtures/chats.sample.json
 chat                    panel --screen chat --data fixtures/chats.sample.json
-family                  panel --screen chat --cycle right 1 --data fixtures/chats.sample.json
-unread                  panel --screen chat --cycle right 2 --data fixtures/chats.sample.json
-chat-tap-cat            panel --screen chat --tap 160 41 --data fixtures/chats.sample.json
-favorites               panel --screen chat --cycle right 3 --data fixtures/chats.sample.json
-archived                panel --screen chat --cycle right 4 --data fixtures/chats.sample.json
+groups                  panel --screen chat --data fixtures/chats.groups.json
+groups-sel              panel --screen chat --cycle right 2 --data fixtures/chats.groups.json
+groups-tap              panel --screen chat --tap 288 40 --data fixtures/chats.groups.json
+groups-long             panel --screen chat --data fixtures/chats.groups.json --menu-style moving --cycle right 4 --settle 30
 menu                    panel --screen menu --data fixtures/chats.sample.json
 menu-calls              panel --screen menu --cycle right 1 --data fixtures/chats.sample.json
 menu-settings           panel --screen menu --cycle right 3 --data fixtures/chats.sample.json

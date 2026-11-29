@@ -39,16 +39,46 @@
 #include "ui_shell.h"       /* ui_shell_typing_sync — the strip shows the mode */
 #include "ui_typing.h"      /* the phone's one T9 engine + base dictionary    */
 
-#define CHAT_N_CATS     5
-#define CHAT_POOL_CAT   (UI_CHAT_MAX + 1)   /* per-category slice size */
+#define CHAT_POOL_CAT   (UI_CHAT_MAX + 1)   /* slice size (ALL + New Chat) */
 
-static const menu_cat_t g_chat_cats[] = {
-    { "ALL",       I_INBOX   },
-    { "FAMILY",    I_USERS   },
-    { "UNREAD",    I_BOLT    },
-    { "FAVORITES", I_HEART   },
-    { "ARCHIVED",  I_ARCHIVE },
-};
+/* The strip is the WhatsApp groups (issue #26): one rectangular text cell
+ * per group chat in the snapshot. The cells are rebuilt whenever the source
+ * resolves. Only chats the source flags group=true are cells — SMS chats and
+ * plain 1:1 conversations never get a cell (they stay in the list below). */
+static char g_group_names[MENU_MAX_CATS][UI_CHAT_NAME_LEN];
+static menu_cat_t g_group_cats[MENU_MAX_CATS];
+static int g_group_chat_idx[MENU_MAX_CATS];   /* chat index per cell     */
+static int g_group_n = 0;
+
+/* Where a group cell was tapped. The shell registers this: a tapped cell
+ * opens that group's conversation (the recorded working assumption). */
+static void (*g_open_group_cb)(int chat_idx) = NULL;
+
+static const ui_chat_list_t *g_src;      /* the resolved snapshot (in g_list_scratch) */
+
+/* Rebuild the group strip from the resolved snapshot. Called at build and
+ * on every refresh. Cells beyond MENU_MAX_CATS are clamped (printed). */
+static void build_groups(void)
+{
+    g_group_n = 0;
+    if (!g_src) {
+        return;
+    }
+    for (int i = 0; i < g_src->count && g_group_n < MENU_MAX_CATS; i++) {
+        const ui_chat_t *c = &g_src->chats[i];
+        if (!c->group || !c->name[0]) {
+            continue;
+        }
+        snprintf(g_group_names[g_group_n], sizeof g_group_names[0], "%s", c->name);
+        g_group_cats[g_group_n] = (menu_cat_t){ g_group_names[g_group_n], NULL };
+        g_group_chat_idx[g_group_n] = i;
+        g_group_n++;
+    }
+    if (g_src->count > 0 && g_group_n == 0) {
+        /* A source with no group chats: no strip (title-only page) — the
+         * title still names the page. */
+    }
+}
 
 /* Shared row text store: one entry per chat, shared by every category
  * slice that contains it (no duplicated strings). After the chats come the
@@ -68,14 +98,11 @@ typedef struct {
 #define N_TEXT_SLOTS      (UI_CHAT_MAX + 4 + MODEL_CONTACTS_MAX)
 
 static DP_BIG_BSS chat_text_t g_chat_text[N_TEXT_SLOTS];
-static DP_BIG_BSS menu_item_t g_chat_items[CHAT_N_CATS * CHAT_POOL_CAT];
+static DP_BIG_BSS menu_item_t g_chat_items[CHAT_POOL_CAT];
 
-static int chat_cat_off[CHAT_N_CATS];   /* pool offset per category  */
-static int chat_cat_n[CHAT_N_CATS];     /* item count per category   */
-
-/* The model chat index behind each row of each category (-1 = synthetic
- * row: New Chat / Archived / no data). Filled alongside add_chat_item(). */
-static DP_BIG_BSS int g_row_chat[CHAT_N_CATS][CHAT_POOL_CAT];
+/* The model chat index behind each row (-1 = synthetic row: New Chat /
+ * Archived / no data / contact hit). Filled alongside add_chat_item(). */
+static DP_BIG_BSS int g_row_chat[CHAT_POOL_CAT];
 
 /* Scratch for resolve_source()/fill_chat_items(): the snapshot this page
  * renders and one category's slice of it. File-static so the UI task's stack
@@ -95,7 +122,6 @@ static int g_unread_total = 0;   /* sum of unread, filled at build time */
 #define SEARCH_GAP_Y   6   /* clearance between the box and the rows  */
 
 static DP_BIG_BSS ui_field_t g_search;
-static const ui_chat_list_t *g_src;      /* the resolved snapshot (in g_list_scratch) */
 static char g_query[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
 static bool g_query_live;                /* a non-empty query is filtering */
 
@@ -126,23 +152,28 @@ static menu_t g_chat_m = {
     .items   = NULL,      /* set by fill_chat_items()             */
     .n_items = 0,
     .sel     = 0,
-    .cats    = g_chat_cats,
-    .n_cats  = CHAT_N_CATS,
+    .cats    = g_group_cats,
+    .n_cats  = 0,   /* set at build time */
+    .cat_style = CAT_STYLE_TEXT,
     .cat_sel = 0,
     .keys    = km_messaging,
 };
 
-/* Append one row to category `cat`'s slice, pointing at shared text slot
- * `tidx`. Returns the row's index in the shared item pool, or -1 when the
- * slice is full (the source is capped anyway) — callers that restyle the
- * row they just added must check, or a full slice would repaint an
+/* How many rows are currently in the pool. */
+static int g_chat_n;
+
+/* Append one row, pointing at shared text slot `tidx` (-1 for synthetic
+ * rows). Returns the row's index in the shared item pool, or -1 when the
+ * pool is full (the source is capped anyway) — callers that restyle the
+ * row they just added must check, or a full pool would repaint an
  * unrelated row. */
-static int add_chat_item(int cat, const ui_chat_t *c, int tidx)
+static int add_chat_item(const ui_chat_t *c, int tidx)
 {
-    if (chat_cat_n[cat] >= CHAT_POOL_CAT) {
+    int n = g_chat_n;
+    if (n >= CHAT_POOL_CAT) {
         return -1;
     }
-    int i = chat_cat_off[cat] + chat_cat_n[cat]++;
+    int i = n++;
     menu_item_t *it = &g_chat_items[i];
     it->label  = g_chat_text[tidx].name;
     it->sub    = g_chat_text[tidx].prev;
@@ -150,7 +181,8 @@ static int add_chat_item(int cat, const ui_chat_t *c, int tidx)
     it->meta   = g_chat_text[tidx].time;
     it->badge  = c ? (int)c->unread : 0;
     it->target = PAGE_NONE;   /* activation goes through the page's callback */
-    g_row_chat[cat][i - chat_cat_off[cat]] = (c && tidx < UI_CHAT_MAX) ? tidx : -1;
+    g_row_chat[i] = (c && tidx < UI_CHAT_MAX) ? tidx : -1;
+    g_chat_n = n;
     return i;
 }
 
@@ -172,6 +204,7 @@ static void resolve_source(void)
     } else if (ui_chat_source_load(&g_list_scratch) == 0) {
         g_src = &g_list_scratch;
     }
+    build_groups();   /* the strip's cells come from the same snapshot */
     g_unread_total = model_chats_unread_total(g_src);   /* for HOME widget */
     /* Push it: HOME built its card from this value once and has no other
      * way to hear about a live message (issue #35 item 7). */
@@ -225,150 +258,149 @@ static bool a_chat_has_name(const char *name)
  * matches" row, which is the issue's second acceptance frame. */
 static void fill_chat_items(void)
 {
-    memset(g_chat_items, 0, sizeof g_chat_items);
-    for (int c = 0; c < CHAT_N_CATS; c++) {
-        chat_cat_off[c] = 0;
-        chat_cat_n[c] = 0;
-    }
+    g_chat_n = 0;
 
-    /* Categories are filled in order, each at the running offset — the
-     * slices must not overlap in the shared item pool. */
-    int off = 0;
-    for (int c = 0; c < CHAT_N_CATS; c++) {
-        int n = model_chats_slice(g_src, (model_chat_cat_t)c, g_rows_scratch,
-                                  CHAT_POOL_CAT);
-        chat_cat_off[c] = off;
-        for (int i = 0; i < n; i++) {
-            switch (g_rows_scratch[i].kind) {
-            case MODEL_CHAT_ROW_CHAT: {
-                const ui_chat_t *ch = g_rows_scratch[i].chat;
-                if (g_query_live && !model_search_match(ch->name, g_query)) {
-                    break;
-                }
-                int tidx = (int)(ch - g_src->chats);   /* shared text slot */
-                snprintf(g_chat_text[tidx].name, sizeof g_chat_text[0].name,
-                         "%s", ch->name);
-                if (ch->mine && ch->last[0]) {
-                    snprintf(g_chat_text[tidx].prev,
-                             sizeof g_chat_text[0].prev, "You: %s", ch->last);
-                } else {
-                    snprintf(g_chat_text[tidx].prev,
-                             sizeof g_chat_text[0].prev, "%s", ch->last);
-                }
-                snprintf(g_chat_text[tidx].time, sizeof g_chat_text[0].time,
-                         "%s", ch->time);
-                add_chat_item(c, ch, tidx);
+    /* The rows are the ALL slice (issue #26): the strip is the groups, the
+     * rows are the chats — filtering lives in the search box, not the
+     * strip. The model owns the ALL slicing (ALL gets every chat plus a
+     * trailing New Chat row; ARCHIVED stays on the ALL slice as a summary
+     * row).
+     *
+     * With a query active (#29) only hits survive: a chat whose name
+     * matches, and in ALL the contacts the query names (people, even
+     * without a chat). Action and summary rows (New Chat, Archived) step
+     * aside while filtering — a filter shows results. An empty slice gets
+     * the honest "No matches" row. */
+    int n = model_chats_slice(g_src, MODEL_CHAT_CAT_ALL, g_rows_scratch,
+                              CHAT_POOL_CAT);
+    for (int i = 0; i < n; i++) {
+        switch (g_rows_scratch[i].kind) {
+        case MODEL_CHAT_ROW_CHAT: {
+            const ui_chat_t *ch = g_rows_scratch[i].chat;
+            if (g_query_live && !model_search_match(ch->name, g_query)) {
                 break;
             }
-            case MODEL_CHAT_ROW_NEW_CHAT:
-                if (g_query_live) {
-                    break;
-                }
-                snprintf(g_chat_text[SLOT_NEW_CHAT].name,
-                         sizeof g_chat_text[0].name, "New Chat");
-                add_chat_item(c, NULL, SLOT_NEW_CHAT);
-                break;
-            case MODEL_CHAT_ROW_ARCHIVED:
-                if (g_query_live) {
-                    break;   /* a count summary is not a search hit */
-                }
-                snprintf(g_chat_text[SLOT_ARCHIVED].name,
-                         sizeof g_chat_text[0].name, "Archived");
-                snprintf(g_chat_text[SLOT_ARCHIVED].prev,
-                         sizeof g_chat_text[0].prev, "%d chats",
-                         g_rows_scratch[i].archived_count);
-                int at = add_chat_item(c, NULL, SLOT_ARCHIVED);
-                if (at >= 0) {
-                    g_chat_items[at].icon = I_ARCHIVE;
-                }
-                break;
-            case MODEL_CHAT_ROW_NO_DATA:
-            default:
-                /* The source itself is missing: always the honest row. */
-                snprintf(g_chat_text[SLOT_NO_DATA].name,
-                         sizeof g_chat_text[0].name, "No chats");
-                snprintf(g_chat_text[SLOT_NO_DATA].prev,
-                         sizeof g_chat_text[0].prev, "source unavailable");
-                int no_data = add_chat_item(c, NULL, SLOT_NO_DATA);
-                if (no_data >= 0) {
-                    g_chat_items[no_data].icon = I_INBOX;
-                }
-                break;
+            int tidx = (int)(ch - g_src->chats);   /* shared text slot */
+            snprintf(g_chat_text[tidx].name, sizeof g_chat_text[0].name,
+                     "%s", ch->name);
+            if (ch->mine && ch->last[0]) {
+                snprintf(g_chat_text[tidx].prev,
+                         sizeof g_chat_text[0].prev, "You: %s", ch->last);
+            } else {
+                snprintf(g_chat_text[tidx].prev,
+                         sizeof g_chat_text[0].prev, "%s", ch->last);
             }
+            snprintf(g_chat_text[tidx].time, sizeof g_chat_text[0].time,
+                     "%s", ch->time);
+            add_chat_item(ch, tidx);
+            break;
         }
-
-        /* People the query names (issue #29: "search for people or for
-         * chats"). ALL is the union list, so contact hits land only there;
-         * a contact whose name is already a chat row is not repeated. The
-         * row is honest but inert — starting a chat is #25's flow — so its
-         * chat index stays -1 and CENTER keeps today's placeholder. */
-        if (g_query_live && c == MODEL_CHAT_CAT_ALL) {
-            for (int ci = 0; ci < model_contacts_count(); ci++) {
-                const char *nm = model_contact_name(ci);
-                if (!nm[0] || !model_search_match(nm, g_query)) {
-                    continue;
-                }
-                if (a_chat_has_name(nm)) {
-                    continue;
-                }
-                int slot = SLOT_CONTACT(ci);
-                snprintf(g_chat_text[slot].name, sizeof g_chat_text[0].name,
-                         "%s", nm);
-                snprintf(g_chat_text[slot].prev, sizeof g_chat_text[0].prev,
-                         "%s", "Contact");
-                snprintf(g_chat_text[slot].time, sizeof g_chat_text[0].time,
-                         "%s", model_contact_number(ci));
-                int at = add_chat_item(c, NULL, slot);
-                if (at >= 0) {
-                    g_chat_items[at].icon = I_USER;
-                }
+        case MODEL_CHAT_ROW_NEW_CHAT:
+            if (g_query_live) {
+                break;
             }
-        }
-
-        /* Nothing matched here: say so instead of an empty panel. */
-        if (g_query_live && chat_cat_n[c] == 0) {
-            snprintf(g_chat_text[SLOT_NO_MATCH].name,
-                     sizeof g_chat_text[0].name, "No matches");
-            text_copy_utf8(g_chat_text[SLOT_NO_MATCH].prev,
-                           sizeof g_chat_text[0].prev, g_query);
-            int at = add_chat_item(c, NULL, SLOT_NO_MATCH);
+            snprintf(g_chat_text[SLOT_NEW_CHAT].name,
+                     sizeof g_chat_text[0].name, "New Chat");
+            add_chat_item(NULL, SLOT_NEW_CHAT);
+            break;
+        case MODEL_CHAT_ROW_ARCHIVED:
+            if (g_query_live) {
+                break;   /* a count summary is not a search hit */
+            }
+            snprintf(g_chat_text[SLOT_ARCHIVED].name,
+                     sizeof g_chat_text[0].name, "Archived");
+            snprintf(g_chat_text[SLOT_ARCHIVED].prev,
+                     sizeof g_chat_text[0].prev, "%d chats",
+                     g_rows_scratch[i].archived_count);
+            int at = add_chat_item(NULL, SLOT_ARCHIVED);
             if (at >= 0) {
-                g_chat_items[at].icon = I_INBOX;
+                g_chat_items[at].icon = I_ARCHIVE;
             }
+            break;
+        case MODEL_CHAT_ROW_NO_DATA:
+        default:
+            /* The source itself is missing: always the honest row. */
+            snprintf(g_chat_text[SLOT_NO_DATA].name,
+                     sizeof g_chat_text[0].name, "No chats");
+            snprintf(g_chat_text[SLOT_NO_DATA].prev,
+                     sizeof g_chat_text[0].prev, "source unavailable");
+            int no_data = add_chat_item(NULL, SLOT_NO_DATA);
+            if (no_data >= 0) {
+                g_chat_items[no_data].icon = I_INBOX;
+            }
+            break;
         }
-
-        off += chat_cat_n[c];
     }
 
-    /* Point the page at ALL (the default category) before it is built. */
-    g_chat_m.items   = &g_chat_items[chat_cat_off[0]];
-    g_chat_m.n_items = (uint8_t)chat_cat_n[0];
-    g_chat_m.sel     = 0;
+    /* People the query names (issue #29: "search for people or for
+     * chats"). Contact hits land only in the ALL slice. The row is honest
+     * but inert — starting a chat is #25's flow — so its chat index stays
+     * -1 and CENTER keeps today's placeholder. */
+    if (g_query_live) {
+        for (int ci = 0; ci < model_contacts_count(); ci++) {
+            const char *nm = model_contact_name(ci);
+            if (!nm[0] || !model_search_match(nm, g_query)) {
+                continue;
+            }
+            if (a_chat_has_name(nm)) {
+                continue;
+            }
+            int slot = SLOT_CONTACT(ci);
+            snprintf(g_chat_text[slot].name, sizeof g_chat_text[0].name,
+                     "%s", nm);
+            snprintf(g_chat_text[slot].prev, sizeof g_chat_text[0].prev,
+                     "%s", "Contact");
+            snprintf(g_chat_text[slot].time, sizeof g_chat_text[0].time,
+                     "%s", model_contact_number(ci));
+            int at = add_chat_item(NULL, slot);
+            if (at >= 0) {
+                g_chat_items[at].icon = I_USER;
+            }
+        }
+    }
+
+    /* Nothing matched here: say so instead of an empty panel. */
+    if (g_query_live && g_chat_n == 0) {
+        snprintf(g_chat_text[SLOT_NO_MATCH].name,
+                 sizeof g_chat_text[0].name, "No matches");
+        text_copy_utf8(g_chat_text[SLOT_NO_MATCH].prev,
+                       sizeof g_chat_text[0].prev, g_query);
+        int at = add_chat_item(NULL, SLOT_NO_MATCH);
+        if (at >= 0) {
+            g_chat_items[at].icon = I_INBOX;
+        }
+    }
+
+    g_chat_m.items   = g_chat_items;
+    g_chat_m.n_items = (uint8_t)g_chat_n;
+    g_chat_m.sel = 0;   /* a filter changes what the rows ARE */
 }
 
-/* Point the chat list at category `cat`: repoint its item slice, reset the
- * selection, then refresh the strip + rows (same as the main menu). */
+/* Point the chat list at group cell `cat`: move the highlight (the strip
+ * is the groups; the rows do NOT re-slice — filtering lives in the search
+ * box). Selection resets. */
 static void chat_set_cat(int cat)
 {
     if (cat < 0) {
         cat = 0;
     }
-    if (cat >= CHAT_N_CATS) {
-        cat = CHAT_N_CATS - 1;
+    if (cat >= g_group_n) {
+        cat = g_group_n > 0 ? g_group_n - 1 : 0;
     }
-    g_chat_m.items   = &g_chat_items[chat_cat_off[cat]];
-    g_chat_m.n_items = (uint8_t)chat_cat_n[cat];
-    g_chat_m.sel     = 0;
+    g_chat_m.cat_sel = (uint8_t)cat;
     ui_list_set_category(g_chat, (uint8_t)cat);
 }
 
 static void chat_cycle_cat(int dir)
 {
-    int c = (g_chat_m.cat_sel + dir + CHAT_N_CATS) % CHAT_N_CATS;
+    if (g_group_n == 0) {
+        return;
+    }
+    int c = (g_chat_m.cat_sel + dir + g_group_n) % g_group_n;
     chat_set_cat(c);
 }
 
-/* Horizontal swipe on the row area cycles the category strip (spec §1):
+/* Horizontal swipe on the row area cycles the group strip (spec §1):
  * swipe left = next, swipe right = previous — the d-pad L/R equivalents. */
 static void chat_gesture(list_page_t *p, int dir)
 {
@@ -376,13 +408,22 @@ static void chat_gesture(list_page_t *p, int dir)
     chat_cycle_cat(dir);
 }
 
-/* The strip's tap callback (spec §14.1): the tapped cell's index goes to the
- * same setter the d-pad cycle drives — one behaviour, no second path. */
+/* Tapping a group cell opens that group's conversation — the recorded
+ * working assumption for the strip's select (issue #26, status note). The
+ * highlight moves first so the tap is acknowledged before the screen
+ * changes. No-op when the cell has no chat index. */
 static void chat_cat_tap(list_page_t *p, int idx)
 {
     (void)p;
+    if (idx < 0 || idx >= g_group_n) {
+        return;
+    }
     chat_set_cat(idx);
+    if (g_open_group_cb) {
+        g_open_group_cb(g_group_chat_idx[idx]);
+    }
 }
+
 
 
 /* ------------------------------------------------------------------ */
@@ -427,7 +468,7 @@ static void apply_search(void)
     }
     uint8_t cat = ui_list_cat(g_chat);
     fill_chat_items();
-    chat_set_cat(cat);
+    chat_set_cat(cat);   /* re-apply the highlight (title/style only) */
 }
 
 /* Reserve exactly the band the box needs: the line alone normally, the line
@@ -582,10 +623,12 @@ void ui_messaging_relayout(void)
 list_page_t *ui_messaging_build(lv_obj_t *parent)
 {
     resolve_source();     /* read the chat source once                 */
-    fill_chat_items();    /* slice it into the category pools          */
+    g_chat_m.n_cats = (uint8_t)g_group_n;
+    g_chat_m.cat_sel = 0;
+    fill_chat_items();    /* slice it into the row pool                */
     g_chat = ui_list_build(parent, &g_chat_m);
-    ui_list_set_gesture_cb(g_chat, chat_gesture);   /* swipes cycle cats */
-    ui_list_set_cat_cb(g_chat, chat_cat_tap);       /* tappable strip (§14.1) */
+    ui_list_set_gesture_cb(g_chat, chat_gesture);   /* swipes cycle the strip */
+    ui_list_set_cat_cb(g_chat, chat_cat_tap);       /* tappable strip (§14.1)   */
     build_search();       /* the box reserves its band under the banner */
     return g_chat;
 }
@@ -602,7 +645,7 @@ const keymap_t *ui_messaging_keymap(void)
 
 void ui_messaging_cycle_cat(int dir)
 {
-    chat_cycle_cat(dir);
+    chat_cycle_cat(dir);   /* moves the strip highlight only */
 }
 
 /* Re-resolve the rows after the live store changed (a transport event was
@@ -627,10 +670,29 @@ int ui_messaging_selected_chat(void)
     if (!g_chat) {
         return -1;
     }
-    int cat = ui_list_cat(g_chat);
     int row = ui_list_sel(g_chat);
-    if (cat >= CHAT_N_CATS || row >= CHAT_POOL_CAT) {
+    if (row < 0 || row >= g_chat_n) {
         return -1;
     }
-    return g_row_chat[cat][row];
+    return g_row_chat[row];
+}
+
+/* The chat index behind the strip's selected group cell, or -1 (unknown
+ * cell / no groups). The shell's group-open callback registers itself in
+ * ui_messaging_set_open_group_cb; tapping a cell fires it. */
+int ui_messaging_selected_group(void)
+{
+    if (!g_chat) {
+        return -1;
+    }
+    int cat = ui_list_cat(g_chat);
+    if (cat < 0 || cat >= g_group_n) {
+        return -1;
+    }
+    return g_group_chat_idx[cat];
+}
+
+void ui_messaging_set_open_group_cb(void (*cb)(int chat_idx))
+{
+    g_open_group_cb = cb;
 }
