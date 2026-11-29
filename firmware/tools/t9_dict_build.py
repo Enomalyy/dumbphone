@@ -91,6 +91,10 @@ LATIN_ALLOW = _allow_list()
 # from the Latin dictionary; longer words are still validated against the
 # spelling list.
 LATIN_ONE = set("ai")
+# Hebrew's real one-letter words are the function letters (and, in, to, the,
+# that, from, as). A subtitle count also carries initials and noise (a bare ג
+# at the top of the list); those must not be candidates.
+HEBREW_ONE = set("ובלהשמכ")
 LATIN_TWO = set("""of to in it is be as at so we he by or on do if me my up an go
 no us am ah oh hi ok yo uh um ha eh tv pc dj cd pm gm mr ms dr st vs id ie eg ty
 np gg dm om btw""".split())
@@ -243,10 +247,13 @@ def build(args):
         short_kept = {w: c for w, c in words.items()
                       if (len(w) > 2 or (len(w) == 1 and w in LATIN_ONE)
                           or (len(w) == 2 and w in LATIN_TWO))}
-        if len(short_kept) != len(words):
-            print(f"short-word filter: dropped {len(words) - len(short_kept)} "
-                  f"single/double-letter tokens")
-        words = short_kept
+    else:
+        short_kept = {w: c for w, c in words.items()
+                      if len(w) > 1 or w in HEBREW_ONE}
+    if len(short_kept) != len(words):
+        print(f"short-word filter: dropped {len(words) - len(short_kept)} "
+              f"token(s) the keypad must not offer")
+    words = short_kept
 
     if args.spell:
         spell = read_spellings(args.spell)

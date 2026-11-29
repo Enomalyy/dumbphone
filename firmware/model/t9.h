@@ -14,6 +14,12 @@
  *   - within a group, lower score wins: base rank, minus boosts for words the
  *     user has actually accepted, with user-added words above stock words.
  *
+ * Hebrew is agglutinative, so when a query has no exact match the engine
+ * peels a leading function letter (ו ב ל כ מ ש ה) or a common suffix (ים ות
+ * נו ך י) and retries the remainder. The rebuilt word is marked
+ * T9_CAND_PEELED and scored a little behind a real surface form, so a
+ * dictionary hit always wins over a reconstruction (#34's Hebrew comment).
+ *
  * The overlay is deliberately small and fixed-size (it must fit in SRAM next
  * to Wi-Fi and audio buffers). Persistence is the caller's job: t9_export()
  * writes a text form that setting/LittleFS storage can keep; t9_import()
@@ -45,6 +51,7 @@ typedef enum {
     T9_CAND_EXACT = 1u << 0,   /* same length as the digits typed */
     T9_CAND_USER  = 1u << 1,   /* in the user overlay */
     T9_CAND_BOOST = 1u << 2,   /* the user has accepted it before */
+    T9_CAND_PEELED = 1u << 3,  /* rebuilt from a prefix/suffix peel (§ below) */
 } t9_cand_flag_t;
 
 typedef struct {

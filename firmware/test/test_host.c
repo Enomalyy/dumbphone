@@ -1024,6 +1024,87 @@ static void test_t9_overlay(void)
     CHECK(t9_accept(&e, "") != 0, "t9: empty accept refused");
 }
 
+static uint8_t *t9_blob_he(size_t *out_len)
+{
+    static uint8_t *bytes;
+    static size_t len;
+    static int state;
+    if (state == 0) {
+        bytes = read_blob_file(T9_TEST_DICT_HE, &len);
+        state = bytes ? 1 : -1;
+    }
+    *out_len = len;
+    return state == 1 ? bytes : NULL;
+}
+
+static void test_t9_hebrew(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    t9_set_language(&e, T9_LANG_HEBREW);
+    t9_cand_t c[8];
+
+    /* The Hebrew key table is exercised in test_t9_language(); this is the
+     * dictionary and the peeling fallback. */
+    size_t len = 0;
+    uint8_t *blob = t9_blob_he(&len);
+    CHECK(blob != NULL, "t9-he: sample hebrew blob exists (run `just t9-sample`)");
+    if (!blob) {
+        return;
+    }
+    t9_dict_t d;
+    CHECK(t9_dict_open(&d, blob, len) == T9_DICT_OK, "t9-he: sample blob opens");
+    CHECK(d.lang == 1, "t9-he: blob says it is the hebrew dictionary");
+    CHECK(t9_dict_verify(&d) == T9_DICT_OK, "t9-he: body crc32 matches");
+
+    char key[T9_DICT_KEY_MAX + 1];
+    CHECK(t9_key_from_word(&e, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d", key, sizeof key) &&
+          strcmp(key, "8536") == 0, "t9-he: shalom -> 8536");
+
+    /* A surface form that is in the dictionary: exact, not peeled. */
+    int n = t9_candidates(&e, &d, "8536", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d") == 0 &&
+          (c[0].flags & T9_CAND_EXACT) && !(c[0].flags & T9_CAND_PEELED),
+          "t9-he: shalom is a dictionary hit, not a merge");
+    n = t9_candidates(&e, &d, "55356", c, 8);
+    CHECK(n > 0 && find_cand(c, n, "\xd7\x99\xd7\x9c\xd7\x93\xd7\x99\xd7\x9d") != NULL &&
+          (find_cand(c, n, "\xd7\x99\xd7\x9c\xd7\x93\xd7\x99\xd7\x9d")->flags & T9_CAND_EXACT),
+          "t9-he: yeladim (the plural) is a dictionary hit");
+    bool any_peeled = false;
+    for (int i = 0; i < n; i++) {
+        any_peeled = any_peeled || (c[i].flags & T9_CAND_PEELED) != 0;
+    }
+    CHECK(!any_peeled, "t9-he: an exact hit needs no peeling");
+
+    /* Prefix peel: hey-bayit (3259) is not in the list, bayit (259) is. */
+    n = t9_candidates(&e, &d, "3259", c, 8);
+    const t9_cand_t *habet = find_cand(c, n, "\xd7\x94\xd7\x91\xd7\x99\xd7\xaa");
+    CHECK(habet != NULL && (habet->flags & T9_CAND_PEELED) &&
+          (habet->flags & T9_CAND_EXACT),
+          "t9-he: hey-prefixed word is rebuilt from bayit");
+
+    /* Suffix peel: batim (2956) is not in the list, bat (29) is. */
+    n = t9_candidates(&e, &d, "2956", c, 8);
+    const t9_cand_t *batim = find_cand(c, n, "\xd7\x91\xd7\xaa\xd7\x99\xd7\x9d");
+    CHECK(batim != NULL && (batim->flags & T9_CAND_PEELED),
+          "t9-he: yod-mem suffixed word is rebuilt from bat");
+
+    /* Language selection is a persisted setting (#34 P1a). */
+    CHECK(model_settings()->keyboard_lang == MODEL_KB_LATIN,
+          "t9-he: factory keyboard language is latin");
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    CHECK(model_settings()->keyboard_lang == MODEL_KB_HEBREW,
+          "t9-he: the keyboard language can be set");
+    model_settings_reset();
+    CHECK(model_settings_load() == 0 &&
+          model_settings()->keyboard_lang == MODEL_KB_HEBREW,
+          "t9-he: the keyboard language survives a reload");
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    model_settings_set_keyboard_lang(MODEL_KB_COUNT);   /* out of range: ignored */
+    CHECK(model_settings()->keyboard_lang == MODEL_KB_LATIN,
+          "t9-he: an out-of-range language is ignored");
+}
+
 static void test_t9_language(void)
 {
     t9_t e;
@@ -1074,6 +1155,7 @@ int main(void)
     test_t9_engine();
     test_t9_overlay();
     test_t9_language();
+    test_t9_hebrew();
 
     printf("test-host: %d passed, %d failed\n", n_pass, n_fail);
     if (n_fail > 0) {

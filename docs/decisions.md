@@ -309,3 +309,21 @@ settled that the note left open, so the next agent does not re-derive it from th
   ranking, so a learned stock word keeps one candidate with both flags.
 - **The overlay is fixed-size in RAM** (512 user words, 256 boosts) and exports as text lines
   (`t9u`/`t9b`); persistence is the store's job (#38), not the engine's.
+
+## 24. Hebrew ships a real surface-form list, and peeling is the fallback (29/11, #34 P1a, continued)
+
+- **Two dictionaries, one format.** `t9_dict_he` (2 MB partition) holds 45,871 Hebrew
+  surface forms built from the OpenSubtitles Hebrew list (924,437 B — the note's 1.5-2 MB
+  estimate was for a larger list; the partition leaves room to grow). The English blob is
+  500,447 B in `t9_dict`.
+- **One-letter Hebrew words are curated, not counted.** The raw list's most frequent
+  one-letter token is a bare `ג` (508k) — initials, not words. Only the function letters
+  `ו ב ל ה ש מ כ` survive, the same policy as the Latin one/two-letter lists.
+- **Peeling runs only when the query has no exact match**, so a surface form always wins.
+  A leading `ו/ב/ל/כ/מ/ש/ה` or a trailing `ים/ות/נו/ך/י` is stripped, the remainder is
+  queried, and the word is rebuilt for display with `T9_CAND_PEELED` and a +24 score
+  penalty. Digits that can be two letters (`3` = ה or ו, `5` = כ or ל) produce one candidate
+  per letter, which is what the keypad actually means.
+- **The keyboard language is `model_settings.keyboard_lang`**, persisted with the rest of
+  the settings (`keyboard_lang=0|1`); the engine's `t9_lang_t` is numerically identical and
+  the UI casts at the boundary, like every other settings enum.

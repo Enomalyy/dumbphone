@@ -334,6 +334,113 @@ static void scan_dictionary(const t9_dict_t *d, const char *digits, int len,
     }
 }
 
+/* ---- Hebrew prefix/suffix peeling -----------------------------------
+ *
+ * The dictionary is a list of surface forms; Hebrew puts prefixes and
+ * suffixes on almost every word. When a query has no exact match, peel one
+ * leading function letter or a common suffix and retry the remainder, then
+ * rebuild the word for display. The rebuild is marked T9_CAND_PEELED and
+ * scored 24 behind the same base word, so a real surface form always wins.
+ *
+ * Digits: ו=3 ב=2 ל=5 כ=5 מ=6 ש=8 ה=3 · ים=56 ות=39 נו=63 ך=5 י=5.
+ * A prefix digit can belong to two letters (3 = ה or ו, 5 = כ or ל), so each
+ * matching letter is tried and offered as its own candidate.
+ */
+typedef struct {
+    const char *text;      /* UTF-8 affix as displayed */
+    const char *digits;    /* its T9 key */
+    uint8_t letters;       /* letters in text (UTF-8 bytes / 2 for Hebrew) */
+} t9_affix_t;
+
+static const t9_affix_t HE_PREFIX[] = {
+    { "\xd7\x95", "3", 1 },   /* ו */
+    { "\xd7\x91", "2", 1 },   /* ב */
+    { "\xd7\x9c", "5", 1 },   /* ל */
+    { "\xd7\x9b", "5", 1 },   /* כ */
+    { "\xd7\x9e", "6", 1 },   /* מ */
+    { "\xd7\xa9", "8", 1 },   /* ש */
+    { "\xd7\x94", "3", 1 },   /* ה */
+};
+
+static const t9_affix_t HE_SUFFIX[] = {
+    { "\xd7\x99\xd7\x9d", "56", 2 },   /* ים */
+    { "\xd7\x95\xd7\xaa", "39", 2 },   /* ות */
+    { "\xd7\xa0\xd7\x95", "63", 2 },   /* נו */
+    { "\xd7\x9a", "5", 1 },             /* ך */
+    { "\xd7\x99", "5", 1 },             /* י */
+};
+
+#define ARRAY_LEN(a) ((int)(sizeof (a) / sizeof (a)[0]))
+
+static bool compose_word(char *dst, size_t dst_len, const char *a, const char *b)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    if (la + lb + 1 > dst_len) {
+        return false;
+    }
+    memcpy(dst, a, la);
+    memcpy(dst + la, b, lb + 1);
+    return true;
+}
+
+static void scan_peeled(const t9_dict_t *d, const char *digits, int len,
+                        t9_cand_t *buf, int *n)
+{
+    t9_cand_t sub[SCAN_CAP];
+
+    for (int p = 0; p < ARRAY_LEN(HE_PREFIX); p++) {
+        if (len < 3 || digits[0] != HE_PREFIX[p].digits[0]) {
+            continue;
+        }
+        int m = 0;
+        scan_dictionary(d, digits + 1, len - 1, sub, &m);
+        for (int i = 0; i < m; i++) {
+            t9_cand_t c = sub[i];
+            char word[T9_CAND_WORD];
+            if (!compose_word(word, sizeof word, HE_PREFIX[p].text, sub[i].word)) {
+                continue;
+            }
+            c.keylen = (uint8_t)(sub[i].keylen + HE_PREFIX[p].letters);
+            if (c.keylen > T9_DICT_KEY_MAX) {
+                continue;
+            }
+            memcpy(c.word, word, strlen(word) + 1);
+            c.flags = (uint8_t)((c.keylen == (uint8_t)len ? T9_CAND_EXACT : 0) |
+                                T9_CAND_PEELED);
+            c.score = (int16_t)(sub[i].score + 24);
+            cand_add(buf, n, &c);
+        }
+    }
+
+    for (int sfx = 0; sfx < ARRAY_LEN(HE_SUFFIX); sfx++) {
+        size_t sl = strlen(HE_SUFFIX[sfx].digits);
+        if ((size_t)len < sl + 2) {
+            continue;
+        }
+        if (strncmp(digits + len - sl, HE_SUFFIX[sfx].digits, sl) != 0) {
+            continue;
+        }
+        int m = 0;
+        scan_dictionary(d, digits, len - (int)sl, sub, &m);
+        for (int i = 0; i < m; i++) {
+            t9_cand_t c = sub[i];
+            char word[T9_CAND_WORD];
+            if (!compose_word(word, sizeof word, sub[i].word, HE_SUFFIX[sfx].text)) {
+                continue;
+            }
+            c.keylen = (uint8_t)(sub[i].keylen + HE_SUFFIX[sfx].letters);
+            if (c.keylen > T9_DICT_KEY_MAX) {
+                continue;
+            }
+            memcpy(c.word, word, strlen(word) + 1);
+            c.flags = (uint8_t)((c.keylen == (uint8_t)len ? T9_CAND_EXACT : 0) |
+                                T9_CAND_PEELED);
+            c.score = (int16_t)(sub[i].score + 24);
+            cand_add(buf, n, &c);
+        }
+    }
+}
+
 /* ---- query ---------------------------------------------------------- */
 
 int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
@@ -371,6 +478,19 @@ int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
                   (u->keylen == (uint8_t)len ? T9_CAND_EXACT : 0);
         c.score = (int16_t)(-400 - (int)(u->uses < 99 ? u->uses : 99));
         cand_add(buf, &n, &c);
+    }
+
+    /* Hebrew has no exact surface form for many ordinary words: peel a
+     * prefix or suffix and rebuild. A real hit (dictionary or user) wins
+     * because a peeled candidate scores behind its base word. */
+    if (t9->lang == T9_LANG_HEBREW && dict && dict->status == T9_DICT_OK) {
+        bool have_exact = false;
+        for (int i = 0; i < n && !have_exact; i++) {
+            have_exact = (buf[i].flags & T9_CAND_EXACT) != 0;
+        }
+        if (!have_exact) {
+            scan_peeled(dict, digits, (int)len, buf, &n);
+        }
     }
 
     /* The user's accepted words move up within their group. */

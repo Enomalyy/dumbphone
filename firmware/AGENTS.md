@@ -16,7 +16,7 @@ ESP-IDF image for the ESP32-S3 and the Tier-1 Linux desktop simulator (SDL2 + LV
 | `golden-check` / `golden-update` | compare committed frames to `scenes.txt` recipes / the only frame-rewrite path |
 | `test-host` | display-free unit tests (`test/test_host.c`); the T9 tests read the sample blob built by `t9-sample` |
 | `t9-sample` | build `build-host/t9_sample.base` from `fixtures/t9_sample_words.txt` (the T9 tests' dictionary) |
-| `t9-dict` | build the real base dictionary (~500 KB, 30k words) with `T9_FREQ=<en_50k.txt>`; pinned inputs, artefact never committed |
+| `t9-dict` / `t9-dict-he` | build the real base dictionaries with `T9_FREQ=<en_50k.txt>` / `T9_FREQ_HE=<he_50k.txt>`; pinned inputs, artefacts never committed |
 | `test-asan` | the same tests under ASan + UBSan (needs the system `libasan`/`libubsan`; says so and stops when absent) |
 | `build-web` | the WebAssembly bundle in `../web/dist` (its own source list) |
 | `check` | the gate: desktop build + colours + **asan + s3 + web** + goldens + tests (~2 min warm); `check-desktop-only` is the fast inner loop |

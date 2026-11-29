@@ -171,6 +171,8 @@ golden-update: build-desktop
 t9-sample:
     python3 tools/t9_dict_build.py --freq fixtures/t9_sample_words.txt \
         --lang latin --limit 200 --out build-host/t9_sample.base
+    python3 tools/t9_dict_build.py --freq fixtures/t9_sample_words_he.txt \
+        --lang hebrew --limit 200 --out build-host/t9_sample_he.base
 
 test-host: build-desktop t9-sample
     ./build-host/test-host
@@ -188,6 +190,18 @@ t9-dict:
     python3 tools/t9_dict_build.py --freq "$T9_FREQ" \
         --spell "${T9_SPELL:-/usr/share/dict/words}" --lang latin --limit 30000 \
         --pins tools/t9_dict.pins --out build-host/t9_dict_en.base
+
+# The Hebrew base dictionary: same tool, same format, its own partition
+# (t9_dict_he, 2 MB). Point T9_FREQ_HE at an OpenSubtitles Hebrew list:
+#   curl -sLO https://raw.githubusercontent.com/hermitdave/FrequencyWords/\
+#            master/content/2018/he/he_50k.txt
+#   T9_FREQ_HE=he_50k.txt just t9-dict-he
+# 46k surface forms build to ~925 KB; prefix/suffix peeling in the engine
+# covers the forms the list does not have.
+t9-dict-he:
+    @test -n "$T9_FREQ_HE" || { echo "t9-dict-he: set T9_FREQ_HE to the Hebrew frequency list (see the justfile comment)"; exit 2; }
+    python3 tools/t9_dict_build.py --freq "$T9_FREQ_HE" --lang hebrew --limit 50000 \
+        --pins tools/t9_dict.pins --out build-host/t9_dict_he.base
 
 # The one-command local gate (issue #37): every build path the project ships,
 # not just the desktop one. `just check` used to be desktop-only, and the two

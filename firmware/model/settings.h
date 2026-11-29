@@ -37,6 +37,14 @@ typedef enum {
     MODEL_MENU_COUNT
 } model_menu_style_t;
 
+/* Which keypad layout and dictionary the T9 field uses (#34). The engine's
+ * t9_lang_t is numerically identical; the UI casts at the boundary. */
+typedef enum {
+    MODEL_KB_LATIN = 0,
+    MODEL_KB_HEBREW,
+    MODEL_KB_COUNT
+} model_keyboard_lang_t;
+
 typedef enum {
     MODEL_CALL_PREF_WHATSAPP = 0,
     MODEL_CALL_PREF_STANDARD,
@@ -66,6 +74,7 @@ typedef struct {
     uint8_t menu_style;              /* model_menu_style_t */
     uint8_t call_pref;               /* model_call_pref_t  */
     uint8_t theme;                   /* model_theme_t      */
+    uint8_t keyboard_lang;           /* model_keyboard_lang_t */
     bool    softkeys;                /* action bar shown   */
     model_font_pref_t fonts[MODEL_SETTINGS_FONT_ROLES];
     char     speeddial[MODEL_SETTINGS_SPEEDDIAL_N][MODEL_SETTINGS_NAME_LEN];
@@ -85,6 +94,7 @@ void model_settings_reset(void);
 void model_settings_set_menu_style(uint8_t style);
 void model_settings_set_call_pref(uint8_t pref);
 void model_settings_set_theme(uint8_t theme);
+void model_settings_set_keyboard_lang(uint8_t lang);
 void model_settings_set_softkeys(bool shown);
 void model_settings_set_font(int role, uint8_t face, uint8_t px);
 void model_settings_set_speeddial(uint8_t i, const char *name);

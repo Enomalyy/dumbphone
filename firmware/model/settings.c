@@ -27,6 +27,7 @@ static const model_settings_t g_factory = {
     .menu_style = MODEL_MENU_CAROUSEL,
     .call_pref  = MODEL_CALL_PREF_WHATSAPP,
     .theme      = MODEL_THEME_DARK,
+    .keyboard_lang = MODEL_KB_LATIN,
     .softkeys   = true,
     /* The shipped font roles — Silkscreen 24 / VT323 24 / Pixelify 16,
      * ladder entry 0 in ui_theme.h (face ids follow ui_face_t order). */
@@ -91,6 +92,15 @@ void model_settings_set_theme(uint8_t theme)
         return;
     }
     g_settings.theme = theme;
+    save();
+}
+
+void model_settings_set_keyboard_lang(uint8_t lang)
+{
+    if (lang >= MODEL_KB_COUNT) {
+        return;
+    }
+    g_settings.keyboard_lang = lang;
     save();
 }
 
@@ -242,6 +252,7 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "menu_style=%u\n", s->menu_style);
     app(buf, sizeof buf, &off, "call_pref=%u\n", s->call_pref);
     app(buf, sizeof buf, &off, "theme=%u\n", s->theme);
+    app(buf, sizeof buf, &off, "keyboard_lang=%u\n", s->keyboard_lang);
     app(buf, sizeof buf, &off, "softkeys=%d\n", s->softkeys ? 1 : 0);
     for (int r = 0; r < MODEL_SETTINGS_FONT_ROLES; r++) {
         const char *k = r == 0 ? "font_header" : r == 1 ? "font_text"
@@ -300,6 +311,9 @@ int model_settings_load(void)
             } else if (strcmp(key, "theme") == 0) {
                 v = atoi(val);
                 if (v >= 0 && v < MODEL_THEME_COUNT) g_settings.theme = (uint8_t)v;
+            } else if (strcmp(key, "keyboard_lang") == 0) {
+                v = atoi(val);
+                if (v >= 0 && v < MODEL_KB_COUNT) g_settings.keyboard_lang = (uint8_t)v;
             } else if (strcmp(key, "softkeys") == 0) {
                 g_settings.softkeys = (atoi(val) != 0);
             } else if (strncmp(key, "font_", 5) == 0) {
