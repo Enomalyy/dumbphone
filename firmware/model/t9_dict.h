@@ -36,7 +36,7 @@ enum {
     T9_DICT_ERR_ARG = -1,       /* NULL / not a blob */
     T9_DICT_ERR_MAGIC = -2,
     T9_DICT_ERR_VERSION = -3,
-    T9_DICT_ERR_SIZE = -4,      /* header size != supplied size */
+    T9_DICT_ERR_SIZE = -4,      /* header size outside [64, supplied size] */
     T9_DICT_ERR_LAYOUT = -5,    /* offset/length out of bounds or unordered */
     T9_DICT_ERR_LUT = -6,       /* LUT not monotone or beyond word_count */
     T9_DICT_ERR_ENTRY = -7,     /* keylen or pool offset out of range */

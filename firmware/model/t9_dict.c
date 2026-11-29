@@ -112,7 +112,10 @@ int t9_dict_open(t9_dict_t *d, const void *base, size_t size)
     d->lang = rd_u32(p + 36);
     d->crc32 = rd_u32(p + 40);
 
-    if (d->size != size) {
+    /* The blob may sit in a larger, aligned container: on the chip the
+     * partition is 64 KB-aligned and bigger than the built blob. Accept any
+     * supplied size at least as big as the header claims, never smaller. */
+    if (d->size < HDR_LEN || d->size > size) {
         d->status = T9_DICT_ERR_SIZE;
         return d->status;
     }

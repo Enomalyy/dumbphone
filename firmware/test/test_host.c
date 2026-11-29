@@ -22,6 +22,7 @@
 #include "model/compose.h"
 #include "model/contacts.h"
 #include "model/dial.h"
+#include "hal/hal_flash_maps.h"
 #include "model/messages.h"
 #include "model/search.h"
 #include "model/settings.h"
@@ -36,6 +37,7 @@
 #include "ui/ui_geometry.h"
 #include "ui/ui_input.h"
 #include "ui/ui_shortcuts.h"
+#include "ui/ui_typing.h"
 #include "ui/ui_text.h"
 
 static int n_pass = 0;
@@ -1269,6 +1271,21 @@ static void test_t9_dict(void)
     put_u32(m + 8, (uint32_t)len + 4);
     CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_SIZE, "t9: size mismatch refused");
 
+    /* B3 (#41): on the chip the blob sits in a 64 KB-aligned partition that
+     * is BIGGER than the built blob — open must accept the padded size, not
+     * demand equality. (The line above stays refused: a header claiming more
+     * than the container holds is still corrupt.) */
+    {
+        t9_dict_t pd;
+        size_t padded = (len + 0xFFFFu) & ~(size_t)0xFFFFu;
+        CHECK(padded > len, "t9: the padded partition is bigger than the blob");
+        CHECK(t9_dict_open(&pd, blob, padded) == T9_DICT_OK,
+              "t9: a padded (flash-sized) blob opens");
+        CHECK(pd.size == get_u32(blob + 8),
+              "t9: the padded open keeps the header's own size");
+        CHECK(t9_dict_verify(&pd) == T9_DICT_OK, "t9: the padded blob verifies");
+    }
+
     memcpy(m, blob, len);
     m[pool_off + pool_len - 1] = 'x';
     CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_LAYOUT,
@@ -1587,6 +1604,80 @@ static void test_t9_language(void)
           "t9: latin letters are not hebrew digits");
     CHECK(!t9_key_from_word(&e, "\xd7\xa9\xd7\x9c" "1", key, sizeof key),
           "t9: a digit is not a hebrew letter");
+}
+
+/* B3 (#41): the label-keyed mapping slots. The ESP backend delegates its
+ * lookup to this table; on the host it is filled with plain buffers so the
+ * rule that broke — a second partition silently returning the first — is
+ * pinned by a test. */
+static void test_flash_map_slots(void)
+{
+    static uint8_t en[64], he[64];
+    size_t l = 0;
+
+    hal_flash_maps_clear();
+    CHECK(hal_flash_maps_find("t9_dict", &l) == NULL, "flash-maps: starts empty");
+
+    int a = hal_flash_maps_free_slot();
+    CHECK(a >= 0, "flash-maps: the first slot is free");
+    CHECK(hal_flash_maps_set(a, "t9_dict", en, sizeof en) == 0,
+          "flash-maps: the first partition is stored");
+
+    int b = hal_flash_maps_free_slot();
+    CHECK(b >= 0 && b != a, "flash-maps: the second slot is distinct");
+    CHECK(hal_flash_maps_set(b, "t9_dict_he", he, sizeof he) == 0,
+          "flash-maps: the second partition is stored");
+
+    CHECK(hal_flash_maps_find("t9_dict", &l) == en && l == sizeof en,
+          "flash-maps: the first partition is found with its own length");
+    CHECK(hal_flash_maps_find("t9_dict_he", &l) == he && l == sizeof he,
+          "flash-maps: the second partition is NOT the first");
+    CHECK(hal_flash_maps_find("t9_dict", &l) == en, "flash-maps: a re-ask is stable");
+    CHECK(hal_flash_maps_free_slot() < 0, "flash-maps: there is no third slot");
+    CHECK(hal_flash_maps_set(7, "x", en, 1) == -1, "flash-maps: a bad slot is refused");
+
+    hal_flash_maps_clear();
+    CHECK(hal_flash_maps_find("t9_dict_he", &l) == NULL,
+          "flash-maps: clear drops every mapping");
+}
+
+/* B3 (#41): a dictionary is only valid for the language it was opened for.
+ * On the host the partition seam is NULL, so a switch must come back as
+ * NONE — never as the old-language dictionary. */
+static void test_t9_dict_language_switch(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    CHECK(blob != NULL, "t9-dl: sample blob exists (run `just t9-sample`)");
+    if (!blob) {
+        return;
+    }
+    t9_dict_t d;
+    CHECK(t9_dict_open(&d, blob, len) == T9_DICT_OK, "t9-dl: the sample opens");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(&d);
+    CHECK(ui_typing_dict() == &d, "t9-dl: the bound dictionary is served");
+
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    ui_typing_apply_language();
+    CHECK(ui_typing_dict() == NULL,
+          "t9-dl: switching language drops the old dictionary");
+    CHECK(strcmp(ui_typing_partition_label(), "t9_dict_he") == 0,
+          "t9-dl: the hebrew partition is now wanted");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    CHECK(ui_typing_dict() == NULL,
+          "t9-dl: switching back re-opens (host: no partition)");
+    ui_typing_set_dict(&d);
+    CHECK(ui_typing_dict() == &d, "t9-dl: the re-bound dictionary is served");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    CHECK(ui_typing_dict() == &d, "t9-dl: the same language keeps it");
+
+    ui_typing_set_dict(NULL);   /* leave no dangling binding for later tests */
 }
 
 /* ------------------------------------------------------------------ */
@@ -2503,6 +2594,8 @@ int main(void)
     test_t9_engine();
     test_t9_overlay();
     test_t9_language();
+    test_flash_map_slots();
+    test_t9_dict_language_switch();
     test_t9_hebrew();
     test_t9_digit_letters();
     test_field_t9();
