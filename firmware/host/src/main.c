@@ -204,7 +204,7 @@ typedef struct {
  * drop — a scene that lands one key short is a lie in the golden frame.
  * The #48 growth scenes need a longer typed message, hence 64: four times
  * the old cap, still a hard error rather than a silent drop. */
-#define KEY_SEQ_MAX 128
+#define KEY_SEQ_MAX 160
 static key_seq_t g_key_seq[KEY_SEQ_MAX];
 static int       g_key_seq_n = 0;
 

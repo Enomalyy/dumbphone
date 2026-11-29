@@ -3030,6 +3030,37 @@ static void test_field_picker_cycle(void)
     CHECK(ui_field_text(&f)[0] == '\0', "field-picker: no mark inserted while cycling");
 }
 
+/* #48: tapping a picker cap inserts the tapped mark (via the picker API),
+ * and OK inserts the highlighted mark and closes the picker. */
+static void test_field_picker_commit(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    field_key(&f, HAL_KEY_DIGIT_2, 100);     /* ABC letters cycle; one tap */
+    field_key(&f, HAL_KEY_DIGIT_3, 300);
+    /* Picker: open, then commit the highlighted mark with OK. */
+    field_key(&f, HAL_KEY_DIGIT_1, 400);
+    CHECK(ui_field_picker_open(&f), "field-picker-commit: 1 opens the picker");
+    field_key(&f, HAL_KEY_OK, 500);
+    CHECK(!ui_field_picker_open(&f), "field-picker-commit: OK closes the picker");
+    /* The mark landed at the caret (end of text, with its trailing space). */
+    const char *t = ui_field_text(&f);
+    size_t n = strlen(t);
+    CHECK(n >= 1 && (t[n - 2] == '.' || t[n - 2] == ',' || t[n - 2] == '?' ||
+                     t[n - 2] == '!' || t[n - 2] == '\'' || t[n - 2] == '-'),
+          "field-picker-commit: OK inserts a punctuation mark");
+    /* Picker API as well: open, tap cap 2 (?), assert the mark lands. */
+    ui_field_t f2;
+    ui_field_init(&f2, NULL, NULL);
+    field_key(&f2, HAL_KEY_DIGIT_2, 100);
+    field_key(&f2, HAL_KEY_DIGIT_1, 200);
+    ui_field_picker_tap(&f2, 2);   /* the '?' cap */
+    const char *t2 = ui_field_text(&f2);
+    size_t n2 = strlen(t2);
+    CHECK(n2 >= 2 && t2[n2 - 2] == '?',
+          "field-picker-commit: cap 2 inserts '?'");
+}
+
 static void test_field_numeric(void)
 {
     t9_t e;
@@ -3161,6 +3192,7 @@ int main(void)
     test_field_rows_cap();
     test_field_caret_insert();
     test_field_picker_cycle();
+    test_field_picker_commit();
     test_field_numeric();
     test_dial_matches();
     test_message_ts();
