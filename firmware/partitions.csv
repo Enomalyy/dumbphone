@@ -8,11 +8,17 @@
 #   otadata    which OTA slot the bootloader boots (0x2000, two copies).
 #   ota_0/1    two 4 MB app slots: the image is ~2.39 MB at -Og, so a slot
 #              holds a full build plus room for the first real UI growth.
-#   t9_dict    the frequency-ordered word blob (#34 P1a), read with
+#   t9_dict    the English base dictionary (#34 P1a), read with
 #              esp_partition_mmap() so the engine sees it as rodata and no RAM
-#              is spent on it. 256 KB is ~4x the 10k-word estimate.
-#   littlefs   the offline store (#38): chat list, recent messages, SMS, and
-#              the compaction journal. 7.6 MB is deliberate headroom.
+#              is spent on it. 576 KB: the built 30k-word blob is 500,447 B
+#              (docs/t9-keyboard-design.md predicted 480-520 KB), leaving room
+#              for a 33k-word list without a reflash.
+#   t9_dict_he the Hebrew base dictionary, same format, selected by language
+#              (#34's Hebrew comment: agglutinative surface forms need their
+#              own 1.5-2 MB list; finals folded onto the base letters).
+#   littlefs   the offline store (#38): chat list, recent messages, SMS, the
+#              T9 user overlay and the compaction journal. 5.3 MB is still
+#              deliberate headroom after the second dictionary slot.
 #
 # Name,     Type, SubType, Offset,   Size,     Flags
 nvs,        data, nvs,     0x9000,   0x10000,
@@ -20,5 +26,6 @@ phy_init,   data, phy,     0x19000,  0x1000,
 otadata,    data, ota,     0x1A000,  0x2000,
 ota_0,      app,  ota_0,   0x20000,  0x400000,
 ota_1,      app,  ota_1,   0x420000, 0x400000,
-t9_dict,    data, 0x40,    0x820000, 0x40000,
-littlefs,   data, spiffs,  0x860000, 0x7A0000,
+t9_dict,    data, 0x40,    0x820000, 0x90000,
+t9_dict_he, data, 0x40,    0x8B0000, 0x200000,
+littlefs,   data, spiffs,  0xAB0000, 0x550000,

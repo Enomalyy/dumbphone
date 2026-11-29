@@ -14,8 +14,20 @@
 #include <sys/stat.h>
 
 #include "hal/hal_audio.h"
+#include "hal/hal_flash.h"
 #include "hal/hal_net.h"
 #include "hal/hal_storage.h"
+
+/* ---- flash (stub) --------------------------------------------------
+ * There is no partition table on the host: the T9 dictionary image is a file
+ * (fixtures/t9_sample.base or a build artefact) opened by the caller. */
+
+const void *hal_flash_map_ro(const char *partition_label, size_t *out_len)
+{
+    (void)partition_label;
+    (void)out_len;
+    return NULL;
+}
 
 /* ---- net (stub) --------------------------------------------------- */
 

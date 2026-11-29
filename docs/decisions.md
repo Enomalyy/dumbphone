@@ -272,3 +272,40 @@ drop.
 a string element *ending* in `;` loses it to the separator; and `string(JOIN)` splits its
   input on semicolons. The table is therefore built with `string(APPEND)` only, one quoted
   argument per call.
+
+## 23. The T9 base dictionary is one mmap'd blob, and here is its byte layout (29/11, issue #34 P1a)
+
+`docs/t9-keyboard-design.md` §2/§3 is the agreement; this entry records what the implementation
+settled that the note left open, so the next agent does not re-derive it from the code.
+
+- **The blob is a file format, not an API.** `tools/t9_dict_build.py` writes: 64-byte header
+  (magic `T9D1`, counts, five table offsets, language, CRC32 of the body), an 8-byte entry table
+  sorted by T9 key then by frequency, a 4096-entry `u32` LUT of 4-digit bucket starts, a 584-row
+  prefix table (`u16[6]` per 1-3 digit sequence, `0xFFFF` empty), and the NUL-terminated string
+  pool. `model/t9_dict.c` validates every offset, the LUT's monotonicity and every entry before
+  any read; a rejected blob reports a status and no accessor touches it.
+- **Entries are 8 bytes:** `keylen:4 | rank:8 | pool_off:20` in the first word, and the digits
+  after the fourth packed 3 bits each in the second — **left-aligned**, first continuation digit
+  in bits 21..23. Getting that alignment wrong is invisible in the 4-digit tests and breaks every
+  5+ digit query; it cost one debugging round and is now pinned by `43556 -> hello`.
+- **The prefix table mixes exact matches and completions on purpose.** Up to four exact-length
+  entries by rank, then completions by rank, six per row. The engine's Slot-1 lock (exact before
+  completion) is therefore satisfied from the first press, without a scan.
+- **The rank byte is inverted log-frequency: 0 = most frequent** (255 = least). The first build
+  had it the other way round and every "most likely word" came out last.
+- **Language is a 8-key table with finals folded** (22 Hebrew letters + 5 finals → the same
+  `8^4` space): `2 אבג · 3 דהו · 4 זחט · 5 יכלך · 6 מנסם · 7 עפצף · 8 קרשץ · 9 ת`.
+  `t9_key_from_word()` is the single place that mapping lives.
+- **Spelling validation is not a whitelist of the spelling list.** Subtitle counts are full of
+  initials (`ba`, `cb`, `aa`) that `dict(1)` accepts; one- and two-letter tokens come from a
+  curated list instead, and unambiguous contractions get their apostrophe back for display
+  (`dont` → `don't`, key 3668) while the key never carries it.
+- **Two dictionary partitions, not one**, because English (~500 KB at 30k words) and Hebrew
+  (1.5-2 MB of surface forms) have different sizes and are selected by language:
+  `t9_dict` 576 KB at 0x820000 and `t9_dict_he` 2 MB at 0x8B0000, `littlefs` now 5.3 MB.
+  The built English blob is 500,447 B — inside the note's predicted 480-520 KB.
+- **Engine ranking:** exact-length first, then score = base rank minus 12 per acceptance boost
+  (user-typed words start at -400 and outrank stock words outright). Dedupe by word after
+  ranking, so a learned stock word keeps one candidate with both flags.
+- **The overlay is fixed-size in RAM** (512 user words, 256 boosts) and exports as text lines
+  (`t9u`/`t9b`); persistence is the store's job (#38), not the engine's.

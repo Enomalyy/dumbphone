@@ -13,6 +13,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "hal/hal_gram.h"
@@ -21,6 +22,8 @@
 #include "model/messages.h"
 #include "model/settings.h"
 #include "model/sync.h"
+#include "model/t9.h"
+#include "model/t9_dict.h"
 #include "ui/ui_theme.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_input.h"
@@ -685,6 +688,377 @@ static void test_gram(void)
     CHECK(same, "gram: a full-width band is one contiguous run in place");
 }
 
+/* ------------------------------------------------------------------ */
+/* T9 dictionary and engine (#34 P1a)                                  */
+/* ------------------------------------------------------------------ */
+
+#ifndef T9_TEST_DICT
+#define T9_TEST_DICT "build-host/t9_sample.base"
+#endif
+
+static uint8_t *read_blob_file(const char *path, size_t *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz <= 0) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    uint8_t *buf = malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) {
+        free(buf);
+        return NULL;
+    }
+    *out_len = (size_t)sz;
+    return buf;
+}
+
+/* One shared, unmutated copy of the sample blob (the `t9-sample` recipe makes
+ * it from fixtures/t9_sample_words.txt). Malformed-blob tests mutate their own
+ * copy so the shared dictionary stays valid. */
+static uint8_t *t9_blob(size_t *out_len)
+{
+    static uint8_t *bytes;
+    static size_t len;
+    static int state;
+    if (state == 0) {
+        bytes = read_blob_file(T9_TEST_DICT, &len);
+        state = bytes ? 1 : -1;
+    }
+    *out_len = len;
+    return state == 1 ? bytes : NULL;
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    p[2] = (uint8_t)((v >> 16) & 0xFF);
+    p[3] = (uint8_t)((v >> 24) & 0xFF);
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static const t9_cand_t *find_cand(const t9_cand_t *c, int n, const char *word)
+{
+    for (int i = 0; i < n; i++) {
+        if (strcmp(c[i].word, word) == 0) {
+            return &c[i];
+        }
+    }
+    return NULL;
+}
+
+static void test_t9_dict(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    CHECK(blob != NULL, "t9: sample blob exists (run `just t9-sample`)");
+    if (!blob) {
+        return;
+    }
+
+    t9_dict_t d;
+    CHECK(t9_dict_open(&d, blob, len) == T9_DICT_OK, "t9: sample blob opens");
+    CHECK(d.status == T9_DICT_OK, "t9: status stays OK after open");
+    CHECK(d.word_count >= 25, "t9: every sample word made it in");
+    CHECK(d.lang == 0, "t9: sample blob is the latin dictionary");
+    CHECK(t9_dict_verify(&d) == T9_DICT_OK, "t9: body crc32 matches");
+
+    /* The LUT is non-decreasing, and a 4-digit bucket starts at or before its
+     * first word. */
+    uint32_t prev = 0;
+    bool monotone = true;
+    for (uint32_t i = 0; i < T9_DICT_LUT_N; i++) {
+        uint32_t v = t9_dict_lut(&d, i);
+        if (v < prev || v > d.word_count) {
+            monotone = false;
+        }
+        prev = v;
+    }
+    CHECK(monotone, "t9: dictionary LUT is monotone and in range");
+
+    /* Every refusal path: a blob must be rejected, not read. */
+    uint8_t *m = malloc(len);
+    CHECK(m != NULL, "t9: malformed-blob scratch buffer");
+    if (!m) {
+        return;
+    }
+    uint32_t entry_off = get_u32(blob + 16);
+    uint32_t lut_off = get_u32(blob + 20);
+    uint32_t pool_off = get_u32(blob + 28);
+    uint32_t pool_len = get_u32(blob + 32);
+    t9_dict_t bad;
+
+    memcpy(m, blob, len);
+    m[0] = 'X';
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_MAGIC, "t9: bad magic refused");
+
+    memcpy(m, blob, len);
+    m[4] = 2;
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_VERSION, "t9: bad version refused");
+
+    memcpy(m, blob, len);
+    put_u32(m + 8, (uint32_t)len + 4);
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_SIZE, "t9: size mismatch refused");
+
+    memcpy(m, blob, len);
+    m[pool_off + pool_len - 1] = 'x';
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_LAYOUT,
+          "t9: unterminated pool refused");
+
+    memcpy(m, blob, len);
+    put_u32(m + lut_off, d.word_count + 1);
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_LUT, "t9: LUT past the table refused");
+
+    memcpy(m, blob, len);
+    put_u32(m + entry_off, get_u32(m + entry_off) & ~0xFu);
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_ENTRY, "t9: zero keylen refused");
+
+    /* Structure intact, one payload bit changed: open succeeds, verify does
+     * not. The engine must never trust a checksum it has not checked. */
+    memcpy(m, blob, len);
+    m[entry_off + 7] ^= 0x80;
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_OK, "t9: crc-only damage still opens");
+    CHECK(t9_dict_verify(&bad) == T9_DICT_ERR_CRC, "t9: body crc32 catches it");
+
+    free(m);
+}
+
+static void test_t9_engine(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "t9: engine has a dictionary");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+
+    t9_t e;
+    t9_reset(&e);
+    t9_cand_t c[8];
+
+    /* The table from the design note and issue #34. */
+    int n = t9_candidates(&e, &d, "4663", c, 8);
+    CHECK(n >= 4, "t9: 4663 has several exact matches");
+    CHECK(n > 0 && strcmp(c[0].word, "good") == 0 &&
+          (c[0].flags & T9_CAND_EXACT),
+          "t9: 4663 slot 1 is good (the most frequent exact match)");
+    CHECK(find_cand(c, n, "home") != NULL && find_cand(c, n, "gone") != NULL &&
+          find_cand(c, n, "hoof") != NULL,
+          "t9: 4663 collides with home, gone and hoof");
+
+    /* Exact matches before prefix completions, always: the Slot-1 lock. */
+    bool saw_completion_first = false;
+    bool completion_seen = false;
+    for (int i = 0; i < n; i++) {
+        if (c[i].flags & T9_CAND_EXACT) {
+            if (completion_seen) {
+                saw_completion_first = true;
+            }
+        } else {
+            completion_seen = true;
+        }
+    }
+    CHECK(!saw_completion_first, "t9: an exact match never sorts after a completion");
+
+    /* Contractions carry their apostrophe in the display word and not in the
+     * key: 3668 -> don't. */
+    n = t9_candidates(&e, &d, "3668", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "don't") == 0 &&
+          (c[0].flags & T9_CAND_EXACT),
+          "t9: 3668 slot 1 is don't");
+    CHECK(find_cand(c, n, "foot") != NULL, "t9: 3668 also offers foot");
+
+    /* 8378: test is the exact word, testing a prefix completion. */
+    n = t9_candidates(&e, &d, "8378", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "test") == 0 && (c[0].flags & T9_CAND_EXACT),
+          "t9: 8378 slot 1 is test");
+    const t9_cand_t *tst = find_cand(c, n, "testing");
+    CHECK(tst != NULL && tst->keylen == 7 && !(tst->flags & T9_CAND_EXACT),
+          "t9: 8378 offers testing as a completion");
+
+    /* 4355: hell exact, hello the longer completion. */
+    n = t9_candidates(&e, &d, "4355", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "hell") == 0, "t9: 4355 slot 1 is hell");
+    CHECK(find_cand(c, n, "hello") != NULL, "t9: 4355 completes to hello");
+
+    /* 5+ digits go through the bucket binary search, not a whole-bucket scan. */
+    n = t9_candidates(&e, &d, "43556", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "hello") == 0 && (c[0].flags & T9_CAND_EXACT),
+          "t9: 43556 slot 1 is hello (5-digit exact)");
+    n = t9_candidates(&e, &d, "62753", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "maple") == 0, "t9: 62753 slot 1 is maple");
+    n = t9_candidates(&e, &d, "83784", c, 8);
+    CHECK(n > 0 && find_cand(c, n, "testing") != NULL &&
+          !(find_cand(c, n, "testing")->flags & T9_CAND_EXACT),
+          "t9: 83784 completes to testing");
+
+    /* First presses come from the prefix table (no scan). */
+    n = t9_candidates(&e, &d, "4", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "i") == 0 && (c[0].flags & T9_CAND_EXACT),
+          "t9: one press 4 offers i first");
+    n = t9_candidates(&e, &d, "435", c, 8);
+    CHECK(find_cand(c, n, "help") != NULL || find_cand(c, n, "hello") != NULL,
+          "t9: three presses 435 reach help/hello");
+    n = t9_candidates(&e, &d, "627", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "map") == 0, "t9: 627 slot 1 is map");
+    CHECK(find_cand(c, n, "maple") != NULL, "t9: 627 completes to maple");
+
+    /* Invalid input yields no candidates rather than junk. */
+    CHECK(t9_candidates(&e, &d, "", c, 8) == 0, "t9: empty query has no candidates");
+    CHECK(t9_candidates(&e, &d, "1", c, 8) == 0, "t9: key 1 is not a digit query");
+    CHECK(t9_candidates(&e, &d, "04663", c, 8) == 0, "t9: zero is not a digit query");
+    CHECK(t9_candidates(&e, &d, "4663x", c, 8) == 0, "t9: a letter is not a digit query");
+    CHECK(t9_candidates(&e, &d, "1234567890123", c, 8) == 0,
+          "t9: a query longer than a word is refused");
+    CHECK(t9_candidates(&e, &d, "4663", c, 0) == 0, "t9: max 0 writes nothing");
+    CHECK(t9_candidates(&e, NULL, "4663", c, 8) == 0,
+          "t9: no dictionary, no stock candidates");
+}
+
+static void test_t9_overlay(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "t9: overlay tests have a dictionary");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+
+    t9_t e;
+    t9_reset(&e);
+    t9_cand_t c[8];
+
+    /* A learned word is a candidate even when no dictionary has it. */
+    CHECK(t9_learn(&e, "noya") == 0, "t9: learn a word");
+    CHECK(t9_user_count(&e) == 1, "t9: one user word");
+    int n = t9_candidates(&e, NULL, "6692", c, 8);
+    CHECK(n == 1 && strcmp(c[0].word, "noya") == 0 &&
+          (c[0].flags & (T9_CAND_USER | T9_CAND_EXACT)),
+          "t9: a learned word is a candidate for its own key");
+
+    /* Learning the same word twice refreshes, it does not duplicate. */
+    CHECK(t9_learn(&e, "NOYA") == 0 && t9_user_count(&e) == 1,
+          "t9: learning the same word twice keeps one entry");
+
+    /* Learning a stock word puts it above the stock ranking for that key. */
+    CHECK(t9_learn(&e, "hone") == 0, "t9: learn a stock word");
+    n = t9_candidates(&e, &d, "4663", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "hone") == 0 &&
+          (c[0].flags & T9_CAND_USER),
+          "t9: a learned stock word outranks the base dictionary");
+
+    /* Forgetting restores the base order. */
+    CHECK(t9_forget(&e, "hone") == 0, "t9: forget it");
+    n = t9_candidates(&e, &d, "4663", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "good") == 0 &&
+          !(c[0].flags & T9_CAND_USER),
+          "t9: forgetting restores the base order");
+    CHECK(t9_forget(&e, "never-learned") != 0, "t9: forgetting an absent word says so");
+
+    /* Accepting a candidate lifts it within its group — the base blob never
+     * changes. */
+    t9_reset(&e);
+    for (int i = 0; i < 20; i++) {
+        t9_accept(&e, "hone");
+    }
+    n = t9_candidates(&e, &d, "4663", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "hone") == 0 &&
+          (c[0].flags & T9_CAND_BOOST),
+          "t9: accepted words climb the ranking");
+    CHECK(t9_boost_count(&e) == 1, "t9: one boost entry, not twenty");
+
+    /* Export/import round trip: what the store keeps is what comes back. */
+    t9_reset(&e);
+    CHECK(t9_learn(&e, "noya") == 0, "t9: learn for export");
+    for (int i = 0; i < 3; i++) {
+        t9_accept(&e, "hone");
+    }
+    char buf[4096];
+    int blen = t9_export(&e, buf, sizeof buf);
+    CHECK(blen > 0 && strstr(buf, "t9u noya 1") != NULL &&
+          strstr(buf, "t9b hone 3") != NULL,
+          "t9: overlay exports as text");
+    char tiny[4];
+    CHECK(t9_export(&e, tiny, sizeof tiny) == -1,
+          "t9: a short export buffer is refused");
+
+    t9_reset(&e);
+    CHECK(t9_import(&e, buf) == 2, "t9: overlay imports both records");
+    CHECK(t9_user_count(&e) == 1 && t9_boost_count(&e) == 1,
+          "t9: import restored the counts");
+    n = t9_candidates(&e, NULL, "6692", c, 8);
+    CHECK(n == 1 && strcmp(c[0].word, "noya") == 0, "t9: imported word queries");
+
+    /* Malformed lines are skipped, never crash the parser. */
+    int got = t9_import(&e, "garbage\nt9u noya 5\nt9b hone x\nt9z nope 1\n");
+    CHECK(got == 1 && t9_user_count(&e) == 1 && t9_boost_count(&e) == 0,
+          "t9: malformed overlay lines are skipped");
+
+    /* Words the keypad cannot produce are refused, not stored. */
+    CHECK(t9_learn(&e, "") != 0, "t9: empty word refused");
+    CHECK(t9_learn(&e, "no ya1") != 0, "t9: a word outside the keypad refused");
+    CHECK(t9_accept(&e, "") != 0, "t9: empty accept refused");
+}
+
+static void test_t9_language(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    char key[T9_DICT_KEY_MAX + 1];
+
+    CHECK(!t9_key_from_word(&e, "", key, sizeof key), "t9: empty word has no key");
+    CHECK(t9_key_from_word(&e, "don't", key, sizeof key) &&
+          strcmp(key, "3668") == 0, "t9: don't -> 3668 (apostrophe not a digit)");
+    CHECK(t9_key_from_word(&e, "GOOD", key, sizeof key) &&
+          strcmp(key, "4663") == 0, "t9: case does not change the key");
+    CHECK(!t9_key_from_word(&e, "abcdefghijklmn", key, sizeof key),
+          "t9: a word longer than the key cap is refused");
+
+    /* Hebrew: 22 letters on the same eight keys, finals folded onto base
+     * letters (docs/t9-keyboard-design.md, issue #34's Hebrew comment). */
+    t9_set_language(&e, T9_LANG_HEBREW);
+    CHECK(t9_language(&e) == T9_LANG_HEBREW, "t9: language is hebrew now");
+    CHECK(t9_key_from_word(&e, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d", key, sizeof key) &&
+          strcmp(key, "8536") == 0, "t9: shalom -> 8536");
+    CHECK(t9_key_from_word(&e, "\xd7\x91\xd7\x99\xd7\xaa", key, sizeof key) &&
+          strcmp(key, "259") == 0, "t9: bayit -> 259");
+    /* final kaf -> kaf (5), final tsadi -> tsadi (7) */
+    CHECK(t9_key_from_word(&e, "\xd7\x9a", key, sizeof key) && key[0] == '5',
+          "t9: final kaf folds onto kaf");
+    CHECK(t9_key_from_word(&e, "\xd7\xa5", key, sizeof key) && key[0] == '7',
+          "t9: final tsadi folds onto tsadi");
+    CHECK(t9_key_from_word(&e, "\xd7\x90\xd7\x91\xd7\x92", key, sizeof key) &&
+          strcmp(key, "222") == 0, "t9: alef-bet-gimel are all on 2");
+    CHECK(!t9_key_from_word(&e, "abc", key, sizeof key),
+          "t9: latin letters are not hebrew digits");
+    CHECK(!t9_key_from_word(&e, "\xd7\xa9\xd7\x9c" "1", key, sizeof key),
+          "t9: a digit is not a hebrew letter");
+}
+
 int main(void)
 {
     test_ui_text();
@@ -696,6 +1070,10 @@ int main(void)
     test_sync();
     test_ui_font_prefs();
     test_model_settings();
+    test_t9_dict();
+    test_t9_engine();
+    test_t9_overlay();
+    test_t9_language();
 
     printf("test-host: %d passed, %d failed\n", n_pass, n_fail);
     if (n_fail > 0) {

@@ -160,10 +160,34 @@ golden-check: build-desktop
 golden-update: build-desktop
     ./golden.sh update
 
-# Host unit tests: the data-text direction rule (ui_text) and the geometry
-# derivations (ui_geometry). Display-free; built by build-desktop.
-test-host: build-desktop
+# Host unit tests: the data-text direction rule (ui_text), the geometry
+# derivations (ui_geometry), the GRAM pixel arithmetic and the T9 dictionary +
+# engine (#34 P1a). Display-free; built by build-desktop.
+#
+# The T9 tests read build-host/t9_sample.base, generated here from
+# fixtures/t9_sample_words.txt — small, deterministic, and built by the same
+# tool that makes the real dictionary, so generator and engine are pinned to
+# each other.
+t9-sample:
+    python3 tools/t9_dict_build.py --freq fixtures/t9_sample_words.txt \
+        --lang latin --limit 200 --out build-host/t9_sample.base
+
+test-host: build-desktop t9-sample
     ./build-host/test-host
+
+# The real base dictionary (#34 P1a). Inputs are not in the repo (multi-MB);
+# point T9_FREQ at an OpenSubtitles frequency list:
+#   curl -sLO https://raw.githubusercontent.com/hermitdave/FrequencyWords/\
+#            master/content/2018/en/en_50k.txt
+#   T9_FREQ=en_50k.txt just t9-dict
+# The pinned input hashes live in tools/t9_dict.pins, so a rebuild from a
+# different list is refused rather than silently shipping other words. The
+# blob is a build artefact (~500 KB for 30k words) — never committed.
+t9-dict:
+    @test -n "$T9_FREQ" || { echo "t9-dict: set T9_FREQ to the frequency list (see the justfile comment)"; exit 2; }
+    python3 tools/t9_dict_build.py --freq "$T9_FREQ" \
+        --spell "${T9_SPELL:-/usr/share/dict/words}" --lang latin --limit 30000 \
+        --pins tools/t9_dict.pins --out build-host/t9_dict_en.base
 
 # The one-command local gate (issue #37): every build path the project ships,
 # not just the desktop one. `just check` used to be desktop-only, and the two
@@ -178,11 +202,11 @@ test-host: build-desktop
 #
 # Warm, this is about a minute and a half. `just check-desktop-only` is the fast
 # inner loop (build + frames + tests, exactly what this used to be).
-check: build-desktop test-asan build-s3 build-web
+check: build-desktop test-asan build-s3 build-web t9-sample
     ./golden.sh check
     ./build-host/test-host
 
-check-desktop-only: build-desktop
+check-desktop-only: build-desktop t9-sample
     ./golden.sh check
     ./build-host/test-host
 

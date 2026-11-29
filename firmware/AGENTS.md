@@ -14,7 +14,9 @@ ESP-IDF image for the ESP32-S3 and the Tier-1 Linux desktop simulator (SDL2 + LV
 | `shot-window <screen> [press]` | composed bezel+panel mock-up, optionally holding a key |
 | `geom=WxH …` | any target at another panel geometry (spec §15); non-default writes `<name>-WxH.png` |
 | `golden-check` / `golden-update` | compare committed frames to `scenes.txt` recipes / the only frame-rewrite path |
-| `test-host` | display-free unit tests (`test/test_host.c`) |
+| `test-host` | display-free unit tests (`test/test_host.c`); the T9 tests read the sample blob built by `t9-sample` |
+| `t9-sample` | build `build-host/t9_sample.base` from `fixtures/t9_sample_words.txt` (the T9 tests' dictionary) |
+| `t9-dict` | build the real base dictionary (~500 KB, 30k words) with `T9_FREQ=<en_50k.txt>`; pinned inputs, artefact never committed |
 | `test-asan` | the same tests under ASan + UBSan (needs the system `libasan`/`libubsan`; says so and stops when absent) |
 | `build-web` | the WebAssembly bundle in `../web/dist` (its own source list) |
 | `check` | the gate: desktop build + colours + **asan + s3 + web** + goldens + tests (~2 min warm); `check-desktop-only` is the fast inner loop |
@@ -25,9 +27,9 @@ ESP-IDF image for the ESP32-S3 and the Tier-1 Linux desktop simulator (SDL2 + LV
 
 ## Source map
 - `ui/` — the whole UI: one `menu_t` renderer, page modules, theme tokens, keymaps, page registry. Read `ui/AGENTS.md`.
-- `model/` — data layer (chats, contacts, call log, settings); pages are readers only. Read `model/AGENTS.md`.
+- `model/` — data layer (chats, contacts, call log, settings, and the T9 engine `t9.c`/`t9_dict.c` + `tools/t9_dict_build.py`); pages are readers only. Read `model/AGENTS.md`.
 - `host/` — SDL2 HAL backends, `bezel.c` (physical-key table), `frame_server.c` (browser viewport over HTTP/WebSocket), fixture loading, stubs.
-- `hal/` — contract headers (display, input, audio, modem, storage, net, and `hal_mem.h`'s `DP_BIG_BSS` for big statics) plus the S3 backends in `hal/esp32s3/`: display (ST7796U over SPI), input, storage (NVS), and the `ui_port.h` port. Audio, modem and net are still header-only.
+- `hal/` — contract headers (display, input, audio, modem, storage, net, flash mapping via `hal_flash.h`, and `hal_mem.h`'s `DP_BIG_BSS` for big statics) plus the S3 backends in `hal/esp32s3/`: display (ST7796U over SPI), input, storage (NVS), flash (partition mmap for the T9 dictionary), and the `ui_port.h` port. Audio, modem and net are still header-only.
 - `vendor/lvgl` — LVGL pinned v9.4.0; `just vendor` fetches it on a fresh clone.
 - `main/` — ESP-IDF entry: bring up the backends, then one FreeRTOS task that owns LVGL (pinned to core 1).
 - `test/` — host unit tests · `fixtures/` — sample chat JSON for fresh clones · `data/` — runtime user storage, wiped by the gate.

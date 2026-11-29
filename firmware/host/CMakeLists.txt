@@ -133,3 +133,8 @@ target_link_libraries(dumbphone-desktop PRIVATE
 # its own: the linker pulls only the objects the tests reference.
 add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c)
 target_link_libraries(test-host PRIVATE dp_ui dp_model dp_hal dp_port)
+
+# The T9 tests read the sample dictionary the `t9-sample` recipe builds from
+# fixtures/t9_sample_words.txt (a build artefact, like the real blob).
+target_compile_definitions(test-host PRIVATE
+    T9_TEST_DICT="${FW_DIR}/build-host/t9_sample.base")
