@@ -20,6 +20,7 @@
 
 #include "lvgl.h"
 
+#include "hal/hal_mem.h"   /* DP_BIG_BSS: the loaded thread lives in PSRAM on the chip */
 #include "model/chat_model.h"
 #include "model/messages.h"
 #include "ui_icons.h"
@@ -58,7 +59,7 @@ static lv_timer_t *g_pend_timer;
 static int g_pend_frame = 0;
 static lv_obj_t *g_empty;
 
-static ui_chat_msgs_t g_cur;
+static DP_BIG_BSS ui_chat_msgs_t g_cur;
 static int  g_count = 0;
 static bool g_open  = false;   /* a conversation with messages is shown */
 static bool g_sms   = false;   /* non-WhatsApp chat: no WA treatment    */

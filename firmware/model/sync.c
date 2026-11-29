@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hal/hal_mem.h"     /* DP_BIG_BSS: the store lives in PSRAM on the chip */
 #include "model/sync.h"
 #include "model/chat_model.h"
 #include "model/messages.h"
@@ -16,7 +17,9 @@
 /* The dedup table: message ids already applied. A transport may redeliver
  * (a reconnect re-sends the last page of messages); the store must not. */
 #define SYNC_SEEN_MAX 1024
-static char g_seen[SYNC_SEEN_MAX][UI_MSG_ID_LEN];
+/* 24 KB of ids, read only by the UI task: PSRAM on the device, plain BSS on
+ * the host (issue #35 item 5). */
+static DP_BIG_BSS char g_seen[SYNC_SEEN_MAX][UI_MSG_ID_LEN];
 static int  g_seen_n = 0;
 
 /* The transport's first CHAT event takes ownership of the message store:

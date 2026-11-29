@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hal/hal_mem.h"   /* DP_BIG_BSS: the page pool lives in PSRAM on the chip */
 #include "lvgl.h"
 
 /* Geometry — every value is a design token (ui_theme.h, the ONE place to
@@ -103,7 +104,7 @@ struct ui_list_page {
     lv_obj_t *row_badge[MENU_MAX_ITEMS]; /* optional unread badge      */
 };
 
-static list_page_t g_pool[LIST_POOL];
+static DP_BIG_BSS list_page_t g_pool[LIST_POOL];
 static int         g_pool_n = 0;
 
 /* ------------------------------------------------------------------ */

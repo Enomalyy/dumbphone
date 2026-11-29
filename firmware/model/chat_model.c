@@ -13,6 +13,7 @@
 
 #include "model/chat_model.h"
 #include "model/messages.h"
+#include "hal/hal_mem.h"   /* DP_BIG_BSS: the live list lives in PSRAM on the chip */
 
 int model_chats_slice(const ui_chat_list_t *list, model_chat_cat_t cat,
                       model_chat_row_t *rows, int max)
@@ -97,8 +98,8 @@ int model_chats_unread_total(const ui_chat_list_t *list)
 /* issue #20) through model/sync.c, read as a snapshot by the UI.     */
 /* ------------------------------------------------------------------ */
 
-static ui_chat_t g_live[UI_CHAT_MAX];
-static char g_live_id[UI_CHAT_MAX][UI_CHAT_ID_LEN];
+static DP_BIG_BSS ui_chat_t g_live[UI_CHAT_MAX];
+static DP_BIG_BSS char g_live_id[UI_CHAT_MAX][UI_CHAT_ID_LEN];
 static int  g_live_count = 0;
 static int  g_live_archived = 0;
 

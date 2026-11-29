@@ -58,9 +58,14 @@ void app_main(void)
     }
     if (hal_input_init() != 0) ESP_LOGW(TAG, "input backend failed");
 
-    /* 8 KB: LVGL's redraw plus the shell's layout pass, on a task that is not
-     * the default one. The default task's stack is raised in sdkconfig.defaults. */
-    if (xTaskCreate(ui_task, "ui", 8192, NULL, 5, NULL) != pdPASS) {
+    /* 8 KB, pinned to core 1 (issue #35 item 5). The figure is now measured
+     * rather than assumed: with -fstack-usage the deepest frame on this task's
+     * path is ui_shell_run_iteration() at 672 B (host build; LVGL's worst is
+     * ~1.1 KB in lv_log_add/draw_main), and build_chat_items() went from a
+     * ~5 KB frame to 64 B when its snapshot and slice buffers became
+     * file-static (ui_messaging.c). Core 1 keeps LVGL off the core the Wi-Fi
+     * stack drives. */
+    if (xTaskCreatePinnedToCore(ui_task, "ui", 8192, NULL, 5, NULL, 1) != pdPASS) {
         ESP_LOGE(TAG, "could not create the ui task");
         return;
     }

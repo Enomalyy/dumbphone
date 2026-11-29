@@ -21,6 +21,7 @@
 
 #include "lvgl.h"
 
+#include "hal/hal_mem.h"   /* DP_BIG_BSS: the row pools live in PSRAM on the chip */
 #include "model/chat_model.h"
 #include "ui_home.h"      /* ui_home_set_unread: the other reader of the total */
 #include "ui_icons.h"
@@ -48,15 +49,21 @@ typedef struct {
     char time[8];
 } chat_text_t;
 
-static chat_text_t g_chat_text[UI_CHAT_MAX + 3];
-static menu_item_t g_chat_items[CHAT_N_CATS * CHAT_POOL_CAT];
+static DP_BIG_BSS chat_text_t g_chat_text[UI_CHAT_MAX + 3];
+static DP_BIG_BSS menu_item_t g_chat_items[CHAT_N_CATS * CHAT_POOL_CAT];
 
 static int chat_cat_off[CHAT_N_CATS];   /* pool offset per category  */
 static int chat_cat_n[CHAT_N_CATS];     /* item count per category   */
 
 /* The model chat index behind each row of each category (-1 = synthetic
  * row: New Chat / Archived / no data). Filled alongside add_chat_item(). */
-static int g_row_chat[CHAT_N_CATS][CHAT_POOL_CAT];
+static DP_BIG_BSS int g_row_chat[CHAT_N_CATS][CHAT_POOL_CAT];
+
+/* Scratch for build_chat_items(): the snapshot this page renders and one
+ * category's slice of it. File-static so the UI task's stack does not carry
+ * them (issue #35 item 5). */
+static DP_BIG_BSS ui_chat_list_t g_list_scratch;
+static DP_BIG_BSS model_chat_row_t g_rows_scratch[CHAT_POOL_CAT];
 
 /* The page this module owns. */
 static list_page_t *g_chat;
@@ -129,13 +136,16 @@ static void build_chat_items(void)
     /* The LIVE store — fed by the transport seam through model/sync.c
      * (spec §9) — takes priority; the JSON source is the fallback for a
      * run with no transport data. A NULL list means no data: the renderer
-     * shows its honest empty state and the row pool stays hidden. */
-    ui_chat_list_t list;
+     * shows its honest empty state and the row pool stays hidden.
+     *
+     * Both buffers are file-static, not locals (issue #35 item 5): a
+     * snapshot plus a per-category slice put ~5 KB on the UI task's stack,
+     * and only that task ever runs this. */
     const ui_chat_list_t *have = NULL;
-    if (model_chats_snapshot(&list) == 0) {
-        have = &list;
-    } else if (ui_chat_source_load(&list) == 0) {
-        have = &list;
+    if (model_chats_snapshot(&g_list_scratch) == 0) {
+        have = &g_list_scratch;
+    } else if (ui_chat_source_load(&g_list_scratch) == 0) {
+        have = &g_list_scratch;
     }
     g_unread_total = model_chats_unread_total(have);   /* for HOME widget */
     /* Push it: HOME built its card from this value once and has no other
@@ -146,16 +156,15 @@ static void build_chat_items(void)
      * slices must not overlap in the shared item pool. */
     int off = 0;
     for (int c = 0; c < CHAT_N_CATS; c++) {
-        model_chat_row_t rows[CHAT_POOL_CAT];
-        int n = model_chats_slice(have, (model_chat_cat_t)c, rows,
+        int n = model_chats_slice(have, (model_chat_cat_t)c, g_rows_scratch,
                                   CHAT_POOL_CAT);
         chat_cat_off[c] = off;
         off += n;
         for (int i = 0; i < n; i++) {
-            switch (rows[i].kind) {
+            switch (g_rows_scratch[i].kind) {
             case MODEL_CHAT_ROW_CHAT: {
-                const ui_chat_t *ch = rows[i].chat;
-                int tidx = (int)(ch - list.chats);   /* shared text slot */
+                const ui_chat_t *ch = g_rows_scratch[i].chat;
+                int tidx = (int)(ch - g_list_scratch.chats);   /* shared text slot */
                 snprintf(g_chat_text[tidx].name, sizeof g_chat_text[0].name,
                          "%s", ch->name);
                 if (ch->mine && ch->last[0]) {
@@ -180,7 +189,7 @@ static void build_chat_items(void)
                          sizeof g_chat_text[0].name, "Archived");
                 snprintf(g_chat_text[UI_CHAT_MAX + 2].prev,
                          sizeof g_chat_text[0].prev, "%d chats",
-                         rows[i].archived_count);
+                         g_rows_scratch[i].archived_count);
                 add_chat_item(c, NULL, UI_CHAT_MAX + 2);
                 g_chat_items[chat_cat_off[c] + chat_cat_n[c] - 1].icon = I_ARCHIVE;
                 break;

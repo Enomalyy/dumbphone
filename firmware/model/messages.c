@@ -11,10 +11,10 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
-
+#include "hal/hal_mem.h"   /* DP_BIG_BSS: the store lives in PSRAM on the chip */
 #include "model/chat_model.h"   /* UI_CHAT_MAX: one slot per chat */
 
-static ui_chat_msgs_t g_store[UI_CHAT_MAX];
+static DP_BIG_BSS ui_chat_msgs_t g_store[UI_CHAT_MAX];
 
 void model_messages_reset(void)
 {

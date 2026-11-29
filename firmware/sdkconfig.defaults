@@ -16,5 +16,11 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 
+# The model's tables (the message store alone is 228 KB) are plain data with
+# no DMA or ISR requirement: they belong in PSRAM, not in the 512 KB of
+# internal DRAM the panel driver, the LVGL draw buffer and the task stacks
+# share (issue #35 item 5). DP_BIG_BSS in hal/hal_mem.h is the marker.
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+
 # Panics decoded to UART, then halt (readable in `idf.py qemu monitor`).
 CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y
