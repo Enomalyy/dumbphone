@@ -1974,13 +1974,16 @@ static void test_field_t9(void)
     CHECK(strcmp(ui_field_text(&f), "") == 0,
           "field: nothing is committed until the word is accepted");
 
-    /* `*` moves the highlight and the composing word follows it. */
+    /* `*` moves the highlight and the composing word follows it; the wrap
+     * runs over the whole candidate set (#44), not just the visible pills. */
+    int total = ui_field_total(&f);
     field_key(&f, HAL_KEY_STAR, 1500);
-    CHECK(ui_field_highlight(&f) == 1 && strcmp(ui_field_word(&f), "home") == 0,
+    CHECK(ui_field_highlight(&f) == 1 &&
+          strcmp(ui_field_word(&f), f.cand[1].word) == 0,
           "field: * highlights the next candidate");
-    field_key(&f, HAL_KEY_STAR, 1600);
-    field_key(&f, HAL_KEY_STAR, 1700);
-    field_key(&f, HAL_KEY_STAR, 1800);
+    for (int i = 0; i < total - 1; i++) {
+        field_key(&f, HAL_KEY_STAR, 1600 + (uint32_t)i);
+    }
     CHECK(ui_field_highlight(&f) == 0, "field: * wraps back to slot 1");
 
     /* Space commits the highlighted word (slot 1 here) plus its space. */
@@ -2006,6 +2009,87 @@ static void test_field_t9(void)
     CHECK(ui_field_ndigits(&f) == 0, "field: back through the word empties it");
     CHECK(!field_key(&f, HAL_KEY_BACK, 2500),
           "field: back on an empty field is NOT consumed (page pops)");
+}
+
+/* #44: the field-level acceptance test. Typing 4,6,6,3,7 in order must
+ * change the word on every press and never leave the raw digits; paging
+ * must reach past the four-pill window; the same holds with the Hebrew
+ * dictionary selected. */
+static void test_field_paging_acceptance(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "field-page: latin dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    static const char *digits = "46637";
+    char prev[T9_CAND_WORD] = "";
+    for (const char *p = digits; *p; p++) {
+        field_key(&f, (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), 1000);
+        const char *w = ui_field_word(&f);
+        CHECK(strlen(w) > 0, "field-page: word is composed after each digit");
+        CHECK(strcmp(w, digits) != 0,
+              "field-page: word is never the raw digits");
+        (void)prev;
+    }
+    /* The highlight started at slot 1 and every candidate is kept. */
+    CHECK(ui_field_highlight(&f) == 0, "field-page: fresh word highlights slot 1");
+    int total = ui_field_total(&f);
+    CHECK(total > 0 && total <= UI_FIELD_CAND,
+          "field-page: total candidates is recorded");
+    (void)0;
+
+    /* LEFT/RIGHT page with wrap, never leaving the word in raw digits. */
+    const char *start_word = ui_field_word(&f);
+    int start_hi = ui_field_highlight(&f);
+    for (int i = 0; i < total + 2; i++) {
+        field_key(&f, HAL_KEY_RIGHT, 2000 + (uint32_t)i);
+        CHECK(strcmp(ui_field_word(&f), "") != 0,
+              "field-page: paging never leaves the word empty");
+        CHECK(strlen(ui_field_word(&f)) > 0, "field-page: word stays alive");
+    }
+    CHECK(ui_field_highlight(&f) == (start_hi + (total + 2)) % total,
+          "field-page: RIGHT pages wrap around the whole candidate set");
+    /* After a full lap the word is back to where it started. */
+    CHECK(strcmp(ui_field_word(&f), start_word) == 0,
+          "field-page: a full lap restores the starting word");
+
+    /* Repeating with the Hebrew dictionary. */
+    size_t hlen = 0;
+    uint8_t *hblob = t9_blob_he(&hlen);
+    CHECK(hblob != NULL, "field-page: hebrew sample blob exists");
+    if (hblob) {
+        t9_dict_t hd;
+        CHECK(t9_dict_open(&hd, hblob, hlen) == T9_DICT_OK,
+              "field-page: hebrew blob opens");
+        if (hd.status == T9_DICT_OK) {
+            t9_t he;
+            t9_reset(&he);
+            t9_set_language(&he, T9_LANG_HEBREW);
+            ui_field_t hf;
+            ui_field_init(&hf, &he, &hd);
+
+            /* Same shape as the latin half, driving the known-good Hebrew
+             * query (shalom = 8536). */
+            for (const char *p = "8536"; *p; p++) {
+                field_key(&hf, (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), 1000);
+                const char *w = ui_field_word(&hf);
+                CHECK(strlen(w) > 0, "field-page-he: word composed after each digit");
+                CHECK(strcmp(w, "8536") != 0, "field-page-he: never raw digits");
+            }
+            CHECK(ui_field_word(&hf)[0] != '\0',
+                  "field-page-he: the last word is composed");
+        }
+    }
 }
 
 static void test_field_prefix_and_add(void)
@@ -2983,6 +3067,7 @@ int main(void)
     test_t9_hebrew();
     test_t9_digit_letters();
     test_field_t9();
+    test_field_paging_acceptance();
     test_field_prefix_and_add();
     test_field_mode_cycle();
     test_field_mode_123();

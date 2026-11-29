@@ -167,6 +167,7 @@ static void word_reset(ui_field_t *f)
     f->spell = false;
     f->mt_key = HAL_KEY__COUNT;
     f->ncand = 0;
+    f->total = 0;
     f->exact_n = 0;
     f->hi = 0;
 }
@@ -184,10 +185,13 @@ static void query(ui_field_t *f)
         }
         return;
     }
-    int n = t9_candidates(f->engine, f->dict, f->digits, f->cand, UI_FIELD_CAND);
-    if (n < 0) {
-        n = 0;
+    int total = t9_candidates_page(f->engine, f->dict, f->digits, 0,
+                                   f->cand, UI_FIELD_CAND);
+    if (total < 0) {
+        total = 0;
     }
+    f->total = total;
+    int n = total < UI_FIELD_CAND ? total : UI_FIELD_CAND;
     f->ncand = n;
     for (int i = 0; i < n; i++) {
         if (f->cand[i].flags & T9_CAND_EXACT) {
@@ -411,8 +415,7 @@ static void move_highlight(ui_field_t *f, int step)
     if (f->ncand <= 0) {
         return;
     }
-    int n = f->ncand < UI_FIELD_PILLS ? f->ncand : UI_FIELD_PILLS;
-    f->hi = (f->hi + step + n) % n;
+    f->hi = (f->hi + step + f->ncand) % f->ncand;
     utf8_copy(f->word, sizeof f->word, f->cand[f->hi].word);
     f->punct_idx = -1;
 }
@@ -691,7 +694,7 @@ void ui_field_clear(ui_field_t *f)
 
 void ui_field_commit_at(ui_field_t *f, int idx, bool with_space)
 {
-    if (idx >= 0 && idx < f->ncand && idx < UI_FIELD_PILLS) {
+    if (idx >= 0 && idx < f->ncand) {
         f->hi = idx;
         utf8_copy(f->word, sizeof f->word, f->cand[idx].word);
     }
@@ -774,6 +777,7 @@ bool ui_field_spelling(const ui_field_t *f)
 
 int ui_field_ndigits(const ui_field_t *f) { return f ? f->ndigits : 0; }
 int ui_field_ncand(const ui_field_t *f)   { return f ? f->ncand : 0; }
+int ui_field_total(const ui_field_t *f)   { return f ? f->total : 0; }
 int ui_field_exact_count(const ui_field_t *f) { return f ? f->exact_n : 0; }
 int ui_field_highlight(const ui_field_t *f)   { return f ? f->hi : 0; }
 const char *ui_field_word(const ui_field_t *f) { return f ? f->word : ""; }

@@ -104,14 +104,54 @@ static void field_sync(ui_field_t *f)
                  : FIELD_PAD_X + text_w + 2;
     lv_obj_set_pos(f->caret, cx, (FIELD_BOX_H - CARET_H) / 2);
 
-    /* The ribbon. */
+    /* The ribbon: a window of UI_FIELD_PILLS candidates starting at the page
+     * containing the highlight. When the set spills past one page and the
+     * highlight is on a later page, the ribbon drops the 4th pill to a tiny
+     * "n/N" strip so the user can see where they are (#44). At page 0 the
+     * ribbon looks exactly as it always has. */
+    bool ind = ui_field_total(f) > UI_FIELD_PILLS && f->hi >= UI_FIELD_PILLS;
+    int w0 = (f->hi / UI_FIELD_PILLS) * UI_FIELD_PILLS;
+    if (f->ncand > UI_FIELD_PILLS && w0 + UI_FIELD_PILLS > f->ncand) {
+        w0 = f->ncand - UI_FIELD_PILLS;
+    }
     int cand_slots = ui_field_cand_slots(f);
+    if (ind) {
+        /* 3 pills + an indicator strip on the right. */
+        int inner = lv_obj_get_width(f->ribbon) - 2 * PILL_INSET_X;
+        int strip = 40;
+        int pill_w = (inner - strip - 2 * PILL_GAP) / 3;
+        for (int i = 0; i < 3; i++) {
+            lv_obj_set_size(f->pill[i], pill_w, PILL_H);
+            lv_obj_set_pos(f->pill[i], PILL_INSET_X + i * (pill_w + PILL_GAP), 0);
+            lv_obj_set_width(f->pill_lbl[i], pill_w - 8);
+        }
+        lv_obj_add_flag(f->pill[3], LV_OBJ_FLAG_HIDDEN);
+        char ind_txt[24];
+        snprintf(ind_txt, sizeof ind_txt, "%d/%d", f->hi + 1, ui_field_total(f));
+        ui_text_set(f->ind, ind_txt);
+        lv_obj_remove_flag(f->ind, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(f->ind, C_TEXT_DIM, 0);
+        lv_obj_set_pos(f->ind, PILL_INSET_X + 3 * (pill_w + PILL_GAP) + 2, (PILL_H - 18) / 2);
+    } else {
+        int pill_w = (lv_obj_get_width(f->ribbon) - 2 * PILL_INSET_X -
+                      (UI_FIELD_PILLS - 1) * PILL_GAP) / UI_FIELD_PILLS;
+        for (int i = 0; i < UI_FIELD_PILLS; i++) {
+            lv_obj_set_size(f->pill[i], pill_w, PILL_H);
+            lv_obj_set_pos(f->pill[i], PILL_INSET_X + i * (pill_w + PILL_GAP), 0);
+            lv_obj_set_width(f->pill_lbl[i], pill_w - 8);
+        }
+        lv_obj_add_flag(f->ind, LV_OBJ_FLAG_HIDDEN);
+    }
     for (int i = 0; i < UI_FIELD_PILLS; i++) {
-        if (i < cand_slots) {
-            bool exact = (f->cand[i].flags & T9_CAND_EXACT) != 0;
-            pill_apply(f, i, f->cand[i].word, true, i == f->hi,
+        int idx = w0 + i;
+        if (ind && i >= 3) {
+            continue;   /* the indicator strip occupies this slot */
+        }
+        if (i < cand_slots && idx < f->ncand) {
+            bool exact = (f->cand[idx].flags & T9_CAND_EXACT) != 0;
+            pill_apply(f, i, f->cand[idx].word, true, idx == f->hi,
                        exact ? C_TEXT : C_TEXT_DIM);
-        } else if (ui_field_pill_is_add(f, i)) {
+        } else if (!ind && ui_field_pill_is_add(f, i)) {
             pill_apply(f, i, ADD_LABEL, true, false, C_ACCENT);
         } else {
             pill_apply(f, i, "", false, false, C_TEXT);
@@ -153,10 +193,15 @@ static void on_pill_tap(lv_event_t *e)
     if (idx < 0) {
         return;
     }
+    int w0 = (f->hi / UI_FIELD_PILLS) * UI_FIELD_PILLS;
+    if (f->ncand > UI_FIELD_PILLS && w0 + UI_FIELD_PILLS > f->ncand) {
+        w0 = f->ncand - UI_FIELD_PILLS;
+    }
+    int global = w0 + idx;
     if (ui_field_pill_is_add(f, idx)) {
         ui_field_spell_current(f);
-    } else if (idx < f->ncand && idx < UI_FIELD_PILLS) {
-        ui_field_commit_at(f, idx, true);
+    } else if (global < f->ncand) {
+        ui_field_commit_at(f, global, true);
     }
     field_sync(f);
 }
@@ -237,6 +282,13 @@ void ui_field_build(ui_field_t *f, lv_obj_t *parent, int x, int y, int w)
         ui_text_set(lbl, "");
         f->pill_lbl[i] = lbl;
     }
+
+    f->ind = lv_label_create(f->ribbon);
+    lv_obj_set_style_text_font(f->ind, ui_font_body_m(), 0);
+    lv_obj_set_style_pad_all(f->ind, 0, 0);
+    lv_obj_add_flag(f->ind, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(f->ind, LV_OBJ_FLAG_CLICKABLE);
+    ui_text_set(f->ind, "");
 
     ui_field_restyle(f);
     field_sync(f);

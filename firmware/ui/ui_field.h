@@ -51,7 +51,7 @@ extern "C" {
 #define UI_FIELD_PILLS       4   /* ribbon slots (design note §10 q2: 3
                                   * on a 320-px panel — 4 fits at 73 px,
                                   * all >= 42 px tall)                  */
-#define UI_FIELD_CAND       12   /* candidates kept per query (ribbon +  */
+#define UI_FIELD_CAND       32   /* candidates kept per query (ribbon +  */
                                  /* the exact-group count Slot 1 needs)  */
 #define UI_FIELD_MT_TIMEOUT_MS 1000 /* multi-tap: a pause this long starts a
                                      * new letter on the same key (the only
@@ -104,6 +104,7 @@ typedef struct ui_field {
 
     t9_cand_t cand[UI_FIELD_CAND];
     int       ncand;
+    int       total;        /* candidates the engine reports (best first) */
     int       exact_n;       /* candidates with the typed length       */
     int       hi;            /* highlighted candidate (Slot 1 default) */
 
@@ -130,6 +131,7 @@ typedef struct ui_field {
     lv_obj_t *ribbon;
     lv_obj_t *pill[UI_FIELD_PILLS];
     lv_obj_t *pill_lbl[UI_FIELD_PILLS];
+    lv_obj_t *ind;   /* the n/N indicator strip (#44) */
 } ui_field_t;
 
 /* Bind the engine/dictionary and clear the buffer. Call before build. */
@@ -193,6 +195,7 @@ bool            ui_field_spelling(const ui_field_t *f);
 int             ui_field_ndigits(const ui_field_t *f);
 int             ui_field_ncand(const ui_field_t *f);
 int             ui_field_exact_count(const ui_field_t *f);
+int             ui_field_total(const ui_field_t *f);
 int             ui_field_highlight(const ui_field_t *f);
 const char     *ui_field_word(const ui_field_t *f);
 /* Pills actually drawn (candidates + a trailing "+ ADD" when unknown). */
