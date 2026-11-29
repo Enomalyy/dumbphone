@@ -546,12 +546,15 @@ int main(int argc, char **argv)
         tcfg.poll_ms   = 2000;
 
 #ifdef __EMSCRIPTEN__
-        /* The web build may only use the fixture (no sockets there). */
-        int use_waha = 0;
+        /* The web build may only use the fixture (no sockets there), and the
+         * WAHA ops are not even declared — naming them in a ternary is what
+         * broke this build (issue #37: it has its own source list). */
+        const int use_waha = 0;
+        tr_set_ops(&tr_fixture_ops);
 #else
-        int use_waha = strcmp(transport_name, "waha") == 0;
-#endif
+        const int use_waha = strcmp(transport_name, "waha") == 0;
         tr_set_ops(use_waha ? &tr_waha_ops : &tr_fixture_ops);
+#endif
         tr_start(&tcfg);
         printf("[main] transport: %s\n", tr_status());
 

@@ -374,13 +374,17 @@ absorbed, and the Stage 0 chapter once it shipped — now lives in [`decisions.m
 The spec keeps only what is still the design: §14 (the UI wave, Stages A–D) and §16 (the structural
 work, R1–R5).
 
-## 14. The big UI wave (26/11, Eli's voice note) — A BUILT; B, C, D NOT BUILT
+## 14. The big UI wave (26/11, Eli's voice note) — A, B, C, D ALL BUILT
 
-**Status (27/11):** §14.9–§14.12 are built — one nine-role palette with DARK and LIGHT, a real
-apply pass, Settings → Display (Theme / Font / Menu Style / Softkey bar), and the font mechanism
-with three roles. `just check-colours` fails the build on any colour literal outside the palette
-tables. §14.1–§14.4 and §14.8 (Stages B + C) are built; §14.5–§14.7 remain. The typeface
-question is still open: the faces are selectable, and none has been declared the winner.
+**Status (29/11):** all four stages are in the tree. §14.9–§14.12 (A): one nine-role palette with
+DARK and LIGHT, a real apply pass, Settings → Display (Theme / Font / Menu Style / Softkey bar), and
+the three-role font mechanism; `just check-colours` fails the build on any colour literal outside the
+palette tables. §14.1–§14.6 (B): tappable category strip, the moving carousel, one cycling Menu Style
+control, larger highlight icons, centred cell text. §14.4/§14.8 (C): uniform drag-scroll and
+held-down acceleration. §14.7 (D): the conversation page with bubbles, grouping, dividers, delivery
+marks, RTL and emoji. §14.13 removed the settings-tree page. What is still open is not build work
+but Eli's sign-off on the *design*: the typeface is selectable and none has been declared the
+winner (issues #2–#5 stay open for that reason).
 On 27/11 the settings-tree page was deleted (issue #15): its rows live in the main menu's
 SETTINGS category — see §14.13.
 
@@ -609,7 +613,12 @@ The check has to be a command, not a careful person.
   because it is display-free by design; then `ui_geometry`'s derivations at several sizes.
 - **CI**: the public repo is a *publish mirror*, so a GitHub workflow proves the mirror builds, not
   that the tree is good — a PR there cannot be merged and will be overwritten by the next publish.
-  The gate is **local** (`just check` = build + golden-check + test-host). A mirror workflow is
+  The gate is **local**. Since issue #37 it covers every build path the project ships:
+  `just check` = desktop build + colour literals + **ASan/UBSan tests** + **`build-s3`** +
+  **`build-web`** + golden-check + test-host (~2 min warm; `check-desktop-only` is the fast loop).
+  Before #37 it was the desktop target only, and both failures that mattered — the S3 image
+  overrunning `dram0` and the WebAssembly bundle no longer linking — were invisible to it.
+  A mirror workflow is
   optional and, if added, is a smoke test only; the source of truth never moves.
 
 ### 16.2 R2 — the port seam (`ui_port.h`) — overtaken by Stage 0
@@ -617,7 +626,9 @@ The check has to be a command, not a careful person.
 The proposal was for `ui/` to stop owning display creation, the tick (`clock_gettime`), the clock
 (`localtime_r`), font loading by path (`FONT_DIR`) and the UI-thread assertion, and for the target
 to supply them through one small `ui_port.h`. Stage 0 made geometry runtime but shipped the rest as
-it was, so the seam is **not built**.
+it was; **the seam is built now** (issue #17, 28/11): `ui/ui_port.h` with
+`host/src/ui_port_host.c` for the simulator, `hal/esp32s3/ui_port_esp32.c` for the chip, and
+`ui/ui_port_flush.c` shared by both. Nothing in `ui/` creates a display or names a clock.
 
 It is not lost work: the same five calls are exactly what §11's S3 port needs. It is therefore
 folded into **R5** rather than run as its own stage — R5 cannot land without it, and doing it alone

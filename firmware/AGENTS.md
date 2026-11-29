@@ -5,7 +5,7 @@ ESP-IDF image for the ESP32-S3 and the Tier-1 Linux desktop simulator (SDL2 + LV
 ## Build targets (run from this folder)
 | Target | What it proves |
 |---|---|
-| `build-s3` | device image compiles for esp32s3 (no UI in this build yet — R5, spec §16.5) |
+| `build-s3` | the device image: the full UI, model and HAL for esp32s3 (issue #17); does **not** flash anything |
 | `run-qemu` | the image boots under xtensa QEMU, UART streamed |
 | `flash-s3` | flashes a tethered board over USB (`ESPPORT` overrides the port) |
 | `build-desktop` | simulator compiles; runs `vendor` + `check-colours` first |
@@ -15,7 +15,9 @@ ESP-IDF image for the ESP32-S3 and the Tier-1 Linux desktop simulator (SDL2 + LV
 | `geom=WxH …` | any target at another panel geometry (spec §15); non-default writes `<name>-WxH.png` |
 | `golden-check` / `golden-update` | compare committed frames to `scenes.txt` recipes / the only frame-rewrite path |
 | `test-host` | display-free unit tests (`test/test_host.c`) |
-| `check` | the one-command gate: build + goldens + tests |
+| `test-asan` | the same tests under ASan + UBSan (needs the system `libasan`/`libubsan`; says so and stops when absent) |
+| `build-web` | the WebAssembly bundle in `../web/dist` (its own source list) |
+| `check` | the gate: desktop build + colours + **asan + s3 + web** + goldens + tests (~2 min warm); `check-desktop-only` is the fast inner loop |
 | `picker` | panel-geometry picker page on :8096 (see `../tools/AGENTS.md`) |
 | `publish-web` | build + deploy the web demo (see `../tools/AGENTS.md`) |
 
@@ -25,9 +27,9 @@ ESP-IDF image for the ESP32-S3 and the Tier-1 Linux desktop simulator (SDL2 + LV
 - `ui/` — the whole UI: one `menu_t` renderer, page modules, theme tokens, keymaps, page registry. Read `ui/AGENTS.md`.
 - `model/` — data layer (chats, contacts, call log, settings); pages are readers only. Read `model/AGENTS.md`.
 - `host/` — SDL2 HAL backends, `bezel.c` (physical-key table), `frame_server.c` (browser viewport over HTTP/WebSocket), fixture loading, stubs.
-- `hal/` — contract headers (display, input, audio, modem, storage, net); no S3 backends yet (R5).
+- `hal/` — contract headers (display, input, audio, modem, storage, net, and `hal_mem.h`'s `DP_BIG_BSS` for big statics) plus the S3 backends in `hal/esp32s3/`: display (ST7796U over SPI), input, storage (NVS), and the `ui_port.h` port. Audio, modem and net are still header-only.
 - `vendor/lvgl` — LVGL pinned v9.4.0; `just vendor` fetches it on a fresh clone.
-- `main/` — ESP-IDF entry: boot + one FreeRTOS task (no UI yet).
+- `main/` — ESP-IDF entry: bring up the backends, then one FreeRTOS task that owns LVGL (pinned to core 1).
 - `test/` — host unit tests · `fixtures/` — sample chat JSON for fresh clones · `data/` — runtime user storage, wiped by the gate.
 - `scenes.txt` + `golden.sh` — golden-frame recipes and comparison engine.
 

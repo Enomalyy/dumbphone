@@ -31,11 +31,11 @@ Stage 0 = decisions §15 · R1, R3, R5 = §16.1, §16.3, §16.5 · R4 = §16.4 (
 | 2 | **R1** — safety net | `scenes.txt`, `just golden-check` / `golden-update`, `just test-host` with real tests (`ui_text` direction, then `ui_geometry` derivations), one `just check` = build + frames + tests. Local gate: the public repo is a publish mirror, so a GitHub workflow there is a smoke test at most. | §16.1 | [#7](https://github.com/Enomalyy/dumbphone/issues/7) |
 | 3 | **R3** — page registry | One `ui_page_t` per page in one table; show/keymap/activate/move/swipe/options/`--screen` become loops; `LIST_POOL` becomes the table length; §10 shrinks to "write the module, add a row". | §16.3 | [#8](https://github.com/Enomalyy/dumbphone/issues/8) |
 | 4 | **Stage A** — appearance plumbing | **Built 27/11** (issue stays open for Eli's sign-off): nine-role palette, dark + light palettes as data, `just check-colours` build gate, Settings → Display (Theme / Font / Menu Style / Softkey bar) with a real apply pass, the three-role font mechanism (Headers / Text / Subtext, face + size, each Font row previews its own level), and the runtime softkey bar. Typeface choice stays provisional — five faces shipped, none declared the winner. | §14.9–14.12 | [#2](https://github.com/Enomalyy/dumbphone/issues/2) |
-| 5 | **Stage B** — menu feel | Tappable category strip, the moving-carousel menu style, one cycling Menu Style control, larger highlight icons, centred cell text. | §14.1–14.3, 14.5, 14.6 | [#3](https://github.com/Enomalyy/dumbphone/issues/3) |
-| 6 | **Stage C** — touch feel | Uniform drag-scroll everywhere, and held-down acceleration through long lists. | §14.4, 14.8 | [#4](https://github.com/Enomalyy/dumbphone/issues/4) |
-| 7 | **R4** — model layer | `model/` for chats, messages, contacts, call log and settings; `chat_model.h` generalised; settings persist through `hal_storage`. | §16.4 | folded into #5 |
-| 8 | **Stage D** — conversations | A real message model and a conversation page: bubbles, grouping, timestamps, scrollback, RTL and emoji. The biggest stage. | §14.7 | [#5](https://github.com/Enomalyy/dumbphone/issues/5) |
-| 9 | **R5** — UI in the S3 build | `hal`/`ui`/`model` as ESP-IDF components that also build as plain CMake libraries; LVGL pinned once; draw buffer in PSRAM; the `ui_port.h` seam implemented for the chip. | §16.5, §16.2 | [#9](https://github.com/Enomalyy/dumbphone/issues/9) |
+| 5 | **Stage B** — menu feel ✅ *built 27/11* (open for sign-off) | Tappable category strip, the moving-carousel menu style, one cycling Menu Style control, larger highlight icons, centred cell text. | §14.1–14.3, 14.5, 14.6 | [#3](https://github.com/Enomalyy/dumbphone/issues/3) |
+| 6 | **Stage C** — touch feel ✅ *built 27/11* (open for sign-off) | Uniform drag-scroll everywhere, and held-down acceleration through long lists. | §14.4, 14.8 | [#4](https://github.com/Enomalyy/dumbphone/issues/4) |
+| 7 | **R4** — model layer ✅ *built 27/11* | `model/` for chats, messages, contacts, call log and settings; `chat_model.h` generalised; settings persist through `hal_storage`. | §16.4 | folded into #5 |
+| 8 | **Stage D** — conversations ✅ *built 28/11* (open for sign-off) | A real message model and a conversation page: bubbles, grouping, timestamps, scrollback, delivery marks, RTL and emoji. The biggest stage. | §14.7 | [#5](https://github.com/Enomalyy/dumbphone/issues/5) |
+| 9 | **R5** — UI in the S3 build ✅ *built 28–29/11* | `hal`/`ui`/`model` as ESP-IDF components that also build as plain CMake libraries; LVGL pinned once; draw buffer and the model's tables in PSRAM; the `ui_port.h` seam implemented for the chip. `just build-s3` links the full UI (issue #17). | §16.5, §16.2 | [#9](https://github.com/Enomalyy/dumbphone/issues/9) |
 
 **Why this order.** R1 first because every later item moves pixels and the only current check is a
 person. R3 before A because A adds pages, and the registry is what makes adding one cheap. R4 is the
@@ -50,8 +50,9 @@ drag-scrolling, which has to be as smooth as the panel allows because a stutter 
 
 ## After the board arrives (9–18/12)
 
-- R5 — wire the S3 HAL backends (display flush is already region-based and bounded), then the UI
-  compiles and runs on the chip.
+- R5 — **the UI already compiles and links for the chip** (28–29/11); what is left is bring-up:
+  the panel pins/timing on the real board, the backlight curve, touch calibration, and the first
+  frame on glass.
 - Integrate cellular, battery, and the physical keypad.
 - ~~Move the messaging backbone onto WAHA (spec §9)~~ **DONE (28/11, #20)** — the
   `tr_*` seam + WAHA transport are built and proven live; the UI runs on WAHA via

@@ -165,12 +165,57 @@ golden-update: build-desktop
 test-host: build-desktop
     ./build-host/test-host
 
-# The one-command local gate: build + goldens + tests. Fast enough for every
-# commit. Local only — the public repo is a publish mirror, so there is no
-# CI workflow for it.
-check: build-desktop
+# The one-command local gate (issue #37): every build path the project ships,
+# not just the desktop one. `just check` used to be desktop-only, and the two
+# failures that mattered — build-s3 overrunning DRAM and build-web not linking
+# at all — were both invisible to it.
+#
+#   desktop  build + colour literals + host unit tests
+#   asan     the same tests in a second configuration (ASan + UBSan)
+#   s3       the real device image (port seam, IDF-only sources)
+#   web      the WebAssembly bundle (its own source list)
+#   frames   the 90 golden scenes, AE=0
+#
+# Warm, this is about a minute and a half. `just check-desktop-only` is the fast
+# inner loop (build + frames + tests, exactly what this used to be).
+check: build-desktop test-asan build-s3 build-web
     ./golden.sh check
     ./build-host/test-host
+
+check-desktop-only: build-desktop
+    ./golden.sh check
+    ./build-host/test-host
+
+# ---- sanitizer build (issue #37) -----------------------------------------#
+#
+# A second host configuration with AddressSanitizer + UndefinedBehaviorSanitizer
+# and its own build directory: the sanitizers change codegen, and the golden
+# frames must keep coming from the plain Debug binary. This is the
+# configuration that would have caught the sb_lbl[5] write the day it landed.
+#
+# The sanitizer RUNTIME is a separate system package on Fedora/Nobara
+# (libasan + libubsan). When it is missing the recipe says so loudly and stops
+# with status 0 rather than pretending the tests ran: `sudo dnf install libasan
+# libubsan` is the fix, and `just test-asan` then runs the real thing.
+asan_flags := "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
+
+build-host-asan: vendor
+    @if printf 'int main(void){return 0;}' | cc -x c -fsanitize=address,undefined -o /tmp/.dp-asan-probe - >/dev/null 2>&1; then \
+        rm -f /tmp/.dp-asan-probe; \
+        cmake -S host -B build-host-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DDEPS_PREFIX={{deps_prefix}} -DCMAKE_C_FLAGS='{{asan_flags}}' -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined' && \
+        cmake --build build-host-asan --parallel; \
+     else \
+        echo "asan: NOT RUN - this machine has no sanitizer runtime."; \
+        echo "asan:   sudo dnf install libasan libubsan"; \
+        echo "asan:   then: just test-asan"; \
+     fi
+
+test-asan: build-host-asan
+    @if [ -x build-host-asan/test-host ]; then ./build-host-asan/test-host; else echo "asan: NOT RUN - no sanitizer runtime (see build-host-asan)"; fi
+
+# Leak detection stays ON. SDL and LVGL do clean up on the paths the tests
+# take; if that ever stops being true the noise is fixed at its source rather
+# than switched off here.
 
 # ---- housekeeping --------------------------------------------------------
 
