@@ -400,18 +400,28 @@ static int dcs_alphabet(uint8_t dcs, sms_pdu_alpha_t *out)
         default: return SMS_PDU_EDCS;
         }
     }
-    /* Data coding / message class (1111 xxxx). */
+    /* Data coding / message class (1111 xxxx): bit 3 is reserved and bit 2
+     * alone picks the alphabet; the message class is in bits 1..0. Reading
+     * bits 3..2 as the general alphabet (as this once did) made the 8-bit
+     * class codes 0xF4-0xF7 decode as UCS2 and let the reserved 0xF8-0xFF
+     * through as if they were valid. */
     if ((dcs & 0xF0) == 0xF0) {
-        switch ((dcs >> 2) & 0x03) {
-        case 0: *out = SMS_PDU_GSM7; return SMS_PDU_OK;
-        case 1: *out = SMS_PDU_8BIT; return SMS_PDU_OK;
-        case 2: *out = SMS_PDU_UCS2; return SMS_PDU_OK;
-        default: return SMS_PDU_EDCS;
+        if (dcs & 0x08) {
+            return SMS_PDU_EDCS;        /* reserved bit set: malformed     */
         }
+        *out = (dcs & 0x04) ? SMS_PDU_8BIT : SMS_PDU_GSM7;
+        return SMS_PDU_OK;
     }
-    /* Message-waiting groups: bit 2 picks 7-bit or UCS2. */
-    if ((dcs & 0xF0) == 0xC0 || (dcs & 0xF0) == 0xE0) {
-        *out = (dcs & 0x04) ? SMS_PDU_UCS2 : SMS_PDU_GSM7;
+    /* Message-waiting groups. The alphabet is fixed by the group, not by a
+     * bit: 1100 discard and 1101 store carry GSM 7-bit text (bits 1..0 say
+     * what is waiting — voicemail, fax, email, other), and 1110 store carries
+     * UCS2. 0xD0-0xDF is what carriers actually send for voicemail. */
+    if ((dcs & 0xF0) == 0xC0 || (dcs & 0xF0) == 0xD0) {
+        *out = SMS_PDU_GSM7;
+        return SMS_PDU_OK;
+    }
+    if ((dcs & 0xF0) == 0xE0) {
+        *out = SMS_PDU_UCS2;
         return SMS_PDU_OK;
     }
     return SMS_PDU_EDCS;                /* 0x80-0xBF is reserved */

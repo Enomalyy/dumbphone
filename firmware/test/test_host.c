@@ -1495,6 +1495,37 @@ static void test_sms_pdu_deliver(void)
     CHECK(sms_pdu_decode_deliver(
               "00040C91795214325476000C6211924002218000", &d) == SMS_PDU_EDCS,
           "sms: a reserved alphabet code is refused");
+
+    /* 10. TP-DCS coding groups above 0xBF (TS 23.038 §4). Before the fix the
+     * MWI store-7-bit group (0xD0-0xDF, what carriers send for voicemail) was
+     * refused outright and the class group read bits 3..2 as the alphabet, so
+     * the 7-bit class 2/3 codes came out as UCS2 mojibake. Pin each group. */
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600D062119240022180" "02C834", &d) == SMS_PDU_OK,
+          "sms: DCS 0xD0 (MWI store, GSM-7) is not refused");
+    CHECK(d.alphabet == SMS_PDU_GSM7 && strcmp(d.text, "Hi") == 0,
+          "sms: DCS 0xD0 decodes its text as GSM-7");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600C862119240022180" "02C834", &d) == SMS_PDU_OK &&
+          d.alphabet == SMS_PDU_GSM7 && strcmp(d.text, "Hi") == 0,
+          "sms: DCS 0xC8 (MWI discard, other) is GSM-7");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600E062119240022180" "0400480069", &d) == SMS_PDU_OK,
+          "sms: DCS 0xE0 (MWI store, UCS2) decodes");
+    CHECK(d.alphabet == SMS_PDU_UCS2 && strcmp(d.text, "Hi") == 0,
+          "sms: DCS 0xE0 decodes its text as UCS2, not as GSM-7");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600F262119240022180" "02C834", &d) == SMS_PDU_OK,
+          "sms: DCS 0xF2 (data coding, class 2, GSM-7) decodes");
+    CHECK(d.alphabet == SMS_PDU_GSM7 && strcmp(d.text, "Hi") == 0,
+          "sms: DCS 0xF2 reads bit 2, not bits 3..2, so it is GSM-7");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600F662119240022180" "024869", &d) == SMS_PDU_OK &&
+          d.alphabet == SMS_PDU_8BIT && strcmp(d.text, "Hi") == 0,
+          "sms: DCS 0xF6 (class 2, 8-bit data) decodes as 8-bit");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600F862119240022180" "02C834", &d) == SMS_PDU_EDCS,
+          "sms: DCS 0xF8 sets the reserved bit 3 and is refused");
     CHECK(sms_pdu_decode_deliver(
               "00040C9179521432547600086211924002218003E920E9", &d) == SMS_PDU_EENCODING,
           "sms: odd-length UCS2 is refused");

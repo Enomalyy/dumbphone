@@ -9,7 +9,9 @@
  *
  * Covered (3GPP TS 23.040):
  *   - TP-DELIVER decode: originating address (international, national and
- *     alphanumeric), TP-PID, TP-DCS (GSM 7-bit, UCS2, 8-bit), TP-SCTS to unix
+ *     alphanumeric), TP-PID, TP-DCS (GSM 7-bit, UCS2, 8-bit, and the
+ *     message-waiting groups 0xC0-0xDF/0xE0-0xEF and the data
+ *     coding/message class group 0xF0-0xFF), TP-SCTS to unix
  *     seconds, TP-UD with a user-data header and concatenation (IE 0x00 and
  *     0x08);
  *   - TP-STATUS-REPORT decode: TP-MR, TP-RA, TP-SCTS, TP-ST — the ack side of
