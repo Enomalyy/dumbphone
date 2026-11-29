@@ -48,6 +48,7 @@
 #include "ui/ui_icons.h"
 #include "ui/ui_keymap.h"
 #include "ui/ui_theme.h"
+#include "ui/ui_wallpaper.h"
 
 /* Display strings. Row metas must fit the measured value column; the face
  * names are short on purpose (see ui_face_short) because "SILKSCREEN 24"
@@ -87,6 +88,9 @@ static menu_item_t g_disp_items[N_DISPLAY_SETTINGS] = {
      * column is the duty the HAL reports. No glyph yet: the icon set has none
      * that reads as a lamp and #40 re-cuts the font anyway. */
     { .label = "Brightness",  .icon = "",        .target = PAGE_NONE },
+    /* Wallpaper cycles NONE -> HORIZON -> AUTOMATA (#31). The value column
+     * shows the current type; HOME re-wears on the effect. */
+    { .label = "Wallpaper",   .icon = "",        .target = PAGE_NONE },
 };
 
 static menu_t g_display_page = {
@@ -248,6 +252,8 @@ static void refresh_values(void)
              (unsigned)hal_display_get_backlight());
     g_disp_items[DISPLAY_BRIGHTNESS].meta = g_brightness_meta;
 
+    g_disp_items[DISPLAY_WALLPAPER].meta = ui_wallpaper_name(model_settings()->wallpaper);
+
     refresh_font_meta();
 }
 
@@ -340,6 +346,13 @@ ui_setting_effect_t ui_settings_display_activate(uint8_t sel)
         model_settings_cycle_brightness();
         (void)hal_display_set_backlight(s->brightness);
         break;
+    case DISPLAY_WALLPAPER:
+        /* Cycles NONE -> HORIZON -> AUTOMATA. The model is the one home for
+         * the choice; ui_wallpaper_set() writes it through there. */
+        ui_wallpaper_set((s->wallpaper + 1u) % MODEL_WALLPAPER_COUNT);
+        refresh_values();
+        effect = UI_SETTING_EFFECT_WALLPAPER;
+        return effect;
     default:
         return UI_SETTING_EFFECT_NONE;
     }

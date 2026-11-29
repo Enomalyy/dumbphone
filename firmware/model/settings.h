@@ -116,7 +116,15 @@ typedef struct {
     bool    softkeys;                /* action bar shown   */
     model_font_pref_t fonts[MODEL_SETTINGS_FONT_ROLES];
     model_shortcut_t shortcut[MODEL_SETTINGS_SHORTCUT_N];
+    uint8_t wallpaper;                   /* model_wallpaper_t (0 = NONE) */
 } model_settings_t;
+
+/* The wallpaper choice (#31): the type id is numerically identical to
+ * ui_wallpaper's UI_WP_* (the UI casts at the boundary, like theme). */
+#define MODEL_WALLPAPER_NONE    0
+#define MODEL_WALLPAPER_HORIZON 1
+#define MODEL_WALLPAPER_AUTOMATA 2
+#define MODEL_WALLPAPER_COUNT   3
 
 /* The live settings — one home for every value the user can change. Seeded
  * with the factory defaults at process start (the state every golden frame
@@ -132,6 +140,8 @@ void model_settings_set_menu_style(uint8_t style);
 void model_settings_set_call_pref(uint8_t pref);
 void model_settings_set_theme(uint8_t theme);
 void model_settings_set_keyboard_lang(uint8_t lang);
+/* The selected wallpaper (0 = NONE ... MODEL_WALLPAPER_COUNT - 1). */
+void model_settings_set_wallpaper(uint8_t type);
 /* The Display row's ladder (100/75/50/25): off-ladder values are refused so
  * a row press can never leave the lamp at an odd duty. */
 void model_settings_set_brightness(uint8_t percent);

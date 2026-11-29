@@ -33,6 +33,7 @@ static const model_settings_t g_factory = {
     .sound      = MODEL_SOUND_LOUD,
     .volume     = 70,
     .softkeys   = true,
+    .wallpaper  = MODEL_WALLPAPER_NONE,
     /* The shipped font roles — Silkscreen 24 / VT323 24 / Pixelify 16,
      * ladder entry 0 in ui_theme.h (face ids follow ui_face_t order). */
     .fonts = {
@@ -105,6 +106,15 @@ void model_settings_set_keyboard_lang(uint8_t lang)
         return;
     }
     g_settings.keyboard_lang = lang;
+    save();
+}
+
+void model_settings_set_wallpaper(uint8_t type)
+{
+    if (type >= MODEL_WALLPAPER_COUNT) {
+        return;
+    }
+    g_settings.wallpaper = type;
     save();
 }
 
@@ -288,6 +298,7 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "sound=%u\n", s->sound);
     app(buf, sizeof buf, &off, "volume=%u\n", s->volume);
     app(buf, sizeof buf, &off, "softkeys=%d\n", s->softkeys ? 1 : 0);
+    app(buf, sizeof buf, &off, "wallpaper=%u\n", s->wallpaper);
     for (int r = 0; r < MODEL_SETTINGS_FONT_ROLES; r++) {
         const char *k = r == 0 ? "font_header" : r == 1 ? "font_text"
                         : "font_subtext";
@@ -366,6 +377,11 @@ int model_settings_load(void)
                 }
             } else if (strcmp(key, "softkeys") == 0) {
                 g_settings.softkeys = (atoi(val) != 0);
+            } else if (strcmp(key, "wallpaper") == 0) {
+                v = atoi(val);
+                if (v >= 0 && v < MODEL_WALLPAPER_COUNT) {
+                    g_settings.wallpaper = (uint8_t)v;
+                }
             } else if (strncmp(key, "font_", 5) == 0) {
                 uint8_t face, px;
                 int r = key[5] == 'h' ? 0 : key[5] == 't' ? 1 : 2;

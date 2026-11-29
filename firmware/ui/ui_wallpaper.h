@@ -1,0 +1,66 @@
+/*
+ * ui_wallpaper.h — procedural, theme-derived HOME backgrounds (#31).
+ *
+ * The five write-up types (Horizon / Automata / Architecture / Oscilloscope /
+ * Pet) are drawn as a coarse virtual grid at 4 device px per virtual cell
+ * (320x480 -> 80x120), never scaled, never interpolated. This file implements
+ * the framework + the first two generators (Horizon, Automata).
+ *
+ * Rules the generator honours:
+ *   - Palette comes from UI_ROLE_* only (just check-colours fails the build
+ *     on any RGB literal). Mapping (write-up §palette):
+ *       bg -> GROUND · muted_line -> BORDER · secondary_fg -> TEXT_DIM
+ *       · accent -> ACCENT. The wallpaper's own 2-4 colour ramp is art data.
+ *   - Deterministic from a seed (date-derived default), so the S3, the desktop
+ *     simulator and the WASM build agree — same seed, same frame.
+ *   - wl_tick(now, rects, &n) reports the virtual rects that changed this
+ *     tick; HOME invalidates only those (never the panel).
+ *   - Static still: with animation off, each type draws the deterministic
+ *     date-seeded still — the goldens use that (full-screen draw once).
+ *
+ * Owns: g_canvas (a lv_canvas child of HOME's root), the frame buffer, the
+ * per-type generator state. Must not touch: HOME's widgets/keymap, the
+ * navigation stack, the status bar.
+ */
+#pragma once
+
+#include "lvgl.h"
+#include <stdint.h>
+
+typedef enum {
+    UI_WP_NONE = 0,
+    UI_WP_HORIZON = 1,
+    UI_WP_AUTOMATA = 2,
+    UI_WP_COUNT   /* = 3 */
+} ui_wp_type_t;
+
+/* Human names for the picker ("NONE" / "HORIZON" / "AUTOMATA"). */
+const char *ui_wallpaper_name(int type);
+
+/* The selected type (0 = NONE). */
+ui_wp_type_t ui_wallpaper_get(void);
+
+/* Select a type (invalid values ignored). No-op until a canvas exists —
+ * the HOME build attaches one. */
+void ui_wallpaper_set(int type);
+
+/* Attach/reuse the wallpaper canvas as the first child of home_root (behind
+ * the widgets). Returns the canvas, or NULL if parent is NULL. Safe to call
+ * on every build; idempotent. */
+lv_obj_t *ui_wallpaper_attach(lv_obj_t *home_root);
+
+/* Redraw the whole canvas (full still — the golden path, idempotent). */
+void ui_wallpaper_redraw(void);
+
+/* Advance animation up to `now_ms` and redraw only the changed rects.
+ * `rects`/`n_out` may be NULL; when given, at most `max` virtual-cell rects
+ * are returned (cell grid is 80x120 at 4x device px, or scaled 1:1 otherwise). */
+void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_out);
+
+/* The seed used for the current draw (deterministic per-day, not from the
+ * wall clock; see ui_wallpaper.c). Exposed for tests/diagnostics. */
+uint32_t ui_wallpaper_seed(void);
+
+/* Pin the seed instead of the date-derived one (the golden scenes use this;
+ * the device and the demo keep the date). 0 restores the date seed. */
+void ui_wallpaper_set_seed(uint32_t seed);

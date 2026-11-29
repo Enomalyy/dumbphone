@@ -41,6 +41,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +69,7 @@
 #include "ui/ui_geometry.h"
 #include "ui/ui_pages.h"
 #include "ui/ui_settings.h"
+#include "ui/ui_wallpaper.h"
 #include "ui/ui_shell.h"
 #include "ui/ui_theme.h"
 
@@ -301,6 +303,8 @@ int main(int argc, char **argv)
     int hold_ms = 0;                /* how long --key presses stay down */
     const char *menu_style = NULL;   /* "carousel" | "grid"         */
     const char *theme_name = NULL;    /* dark|light|amber|slate|mono  */
+    const char *wallpaper_name = NULL;    /* none|horizon|automata (#31) */
+    const char *wallpaper_seed = NULL;    /* golden pin: numeric seed       */
     const char *font_prefs = NULL;    /* "role:face[:px][,role:face[:px]]" */
     const char *data_path = NULL;     /* explicit chat source file   */
     const char *transport_name = "fixture";  /* "fixture" | "waha" | "none" */
@@ -389,6 +393,10 @@ int main(int argc, char **argv)
             menu_style = argv[++i];
         } else if (!strcmp(argv[i], "--theme") && i + 1 < argc) {
             theme_name = argv[++i];
+        } else if (!strcmp(argv[i], "--wallpaper") && i + 1 < argc) {
+            wallpaper_name = argv[++i];
+        } else if (!strcmp(argv[i], "--wallpaper-seed") && i + 1 < argc) {
+            wallpaper_seed = argv[++i];
         } else if (!strcmp(argv[i], "--font") && i + 1 < argc) {
             font_prefs = argv[++i];
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
@@ -421,7 +429,8 @@ int main(int argc, char **argv)
                     "[--key <name> [N] ...] [--activate N] "
                     "[--swipe up|down|left|right [dist] [y0] ...] [--tap x y ...] "
                     "[--hold <ms>] [--settle N] "
-                    "[--menu-style carousel|grid] "
+                    "[--menu-style carousel|grid] [--wallpaper none|horizon|automata] "
+            "[--wallpaper-seed N] "
                     "[--data <chats.json>] [--transport fixture|waha] "
                     "[--send-test <chat_id> <text>] "
                     "[--geom WxH] [--scale N] [--frames N] "
@@ -557,6 +566,29 @@ int main(int argc, char **argv)
             return 2;
         }
         ui_shell_set_startup_theme(t);
+    }
+    if (wallpaper_name) {
+        static const struct { const char *name; int id; } walls[] = {
+            { "none",     0 }, { "horizon",  1 }, { "automata", 2 },
+        };
+        int w = -1;
+        for (size_t i = 0; i < sizeof walls / sizeof walls[0]; i++) {
+            if (!strcmp(wallpaper_name, walls[i].name)) { w = walls[i].id; break; }
+        }
+        if (w < 0) {
+            fprintf(stderr, "[main] bad --wallpaper '%s'\n", wallpaper_name);
+            return 2;
+        }
+        model_settings_set_wallpaper((uint8_t)w);
+        ui_wallpaper_set(w);
+    }
+    if (wallpaper_seed) {
+        uint32_t ws = (uint32_t)strtoul(wallpaper_seed, NULL, 10);
+        if (ws == 0u) {
+            fprintf(stderr, "[main] bad --wallpaper-seed '%s'\n", wallpaper_seed);
+            return 2;
+        }
+        ui_wallpaper_set_seed(ws);
     }
     if (font_prefs) {
         /* "role:face[:px][,role:face[:px]]..." — face and size are set

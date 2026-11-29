@@ -306,3 +306,9 @@ quick-silent    panel --screen menu --key digit-0 --key down 2 --key right 3 --k
 quick-bar-vibrate panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok 2 --key back --data fixtures/chats.sample.json
 quick-bar-silent  panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok --key back --data fixtures/chats.sample.json
 quick-swipe-close panel --screen menu --key digit-0 --swipe up 200 --data fixtures/chats.sample.json
+
+# Wallpaper picker (#31): Horizon + Automata at 320x480 and one at 240x320,
+# all pinned to the same goldens-stable seed so the frames reproduce.
+home-wp-horizon    panel --screen home --data fixtures/chats.sample.json --wallpaper horizon --wallpaper-seed 42
+home-wp-automata   panel --screen home --data fixtures/chats.sample.json --wallpaper automata --wallpaper-seed 42
+home-wp-horizon-240x320 panel --screen home --geom 240x320 --data fixtures/chats.sample.json --wallpaper horizon --wallpaper-seed 42

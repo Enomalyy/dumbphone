@@ -21,6 +21,7 @@
 
 #include "ui_icons.h"
 #include "ui_keymap.h"
+#include "ui_wallpaper.h"
 #include "ui_messaging.h"  /* ui_messaging_unread_total() */
 #include "ui_shell.h"      /* ui_shell_battery_pct()      */
 #include "ui_theme.h"
@@ -109,13 +110,22 @@ lv_obj_t *ui_home_build(lv_obj_t *parent)
     lv_obj_set_size(g_root, UI_PANEL_W, UI_CONTENT_H);
     lv_obj_set_pos(g_root, 0, 0);
     lv_obj_remove_flag(g_root, LV_OBJ_FLAG_SCROLLABLE);
-    /* The wallpaper base is the flat panel bg — no gradient, no image. */
+    /* The wallpaper base is the flat panel bg — no gradient, no image.
+     * When a wallpaper type is selected (#31), the canvas is attached here
+     * (first child, behind the widgets) and the phone-glyph motif is hidden:
+     * the motif IS the wallpaper slot. */
     lv_obj_set_style_bg_color(g_root, C_GROUND, 0);
     lv_obj_set_style_bg_opa(g_root, LV_OPA_COVER, 0);
+    if (ui_wallpaper_get() != UI_WP_NONE) {
+        ui_wallpaper_attach(g_root);
+        ui_wallpaper_redraw();
+    }
 
     /* Wallpaper motif: one dim phone glyph, centred between the widget row
      * and the hint line. A font glyph, not a picture — cheap to draw and
-     * it reads as the pixel-art wallpaper of this concept. */
+     * it reads as the pixel-art wallpaper of this concept. Hidden when a
+     * real wallpaper is selected (#31): that canvas takes the slot. */
+    bool hide_motif = (ui_wallpaper_get() != UI_WP_NONE);
     lv_obj_t *motif = lv_label_create(g_root);
     g_motif = motif;
     lv_label_set_text(motif, I_PHONE);
@@ -123,6 +133,9 @@ lv_obj_t *ui_home_build(lv_obj_t *parent)
     lv_obj_set_style_text_color(motif, C_TEXT_DIM, 0);
     lv_obj_remove_flag(motif, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(motif, LV_ALIGN_TOP_MID, 0, UI_HOME_MOTIF_Y);
+    if (hide_motif) {
+        lv_obj_add_flag(motif, LV_OBJ_FLAG_HIDDEN);
+    }
 
     /* The widget row: three honest widgets. Values come from data the
      * shell already has — nothing invented, and the status bar's clock is
@@ -171,6 +184,16 @@ void ui_home_restyle(void)
     }
     if (g_motif) {
         lv_obj_set_style_text_color(g_motif, C_TEXT_DIM, 0);
+        if (ui_wallpaper_get() != UI_WP_NONE) {
+            lv_obj_add_flag(g_motif, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(g_motif, LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+    /* The wallpaper canvas is re-drawn every appearance pass: the palette
+     * change moves its pixels, not just the chrome. */
+    if (ui_wallpaper_get() != UI_WP_NONE) {
+        ui_wallpaper_redraw();
     }
     if (g_hint) {
         lv_obj_set_style_text_color(g_hint, C_TEXT_DIM, 0);
@@ -188,6 +211,11 @@ void ui_home_relayout(void)
     if (g_hint) {
         lv_obj_align(g_hint, LV_ALIGN_TOP_MID, 0,
                      UI_CONTENT_H - UI_HOME_HINT_BOTTOM);
+    }
+    /* The canvas follows the root's box (softkey bar toggles the height). */
+    if (ui_wallpaper_get() != UI_WP_NONE && g_root) {
+        ui_wallpaper_attach(g_root);
+        ui_wallpaper_redraw();
     }
 }
 

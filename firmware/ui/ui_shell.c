@@ -1013,6 +1013,8 @@ static void page_display_activate(void)
             ui_mainmenu_sync_layout();   /* the menu view changed */
         } else if (fx == UI_SETTING_EFFECT_SOFTKEYS) {
             relayout_all();              /* content area changed  */
+        } else if (fx == UI_SETTING_EFFECT_WALLPAPER) {
+            ui_home_restyle();           /* the wallpaper canvas is re-drawn */
         }
     } else {
         open_page(t);

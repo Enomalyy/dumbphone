@@ -47,6 +47,7 @@ typedef enum {
     DISPLAY_MENU_STYLE,       /* CAROUSEL | GRID                */
     DISPLAY_SOFTKEYS,         /* SHOWN | HIDDEN                 */
     DISPLAY_BRIGHTNESS,       /* backlight 100 | 75 | 50 | 25 %  */
+    DISPLAY_WALLPAPER,        /* NONE | HORIZON | AUTOMATA (#31)  */
     N_DISPLAY_SETTINGS
 } display_setting_id_t;
 
@@ -57,6 +58,7 @@ typedef enum {
     UI_SETTING_EFFECT_FONT,       /* faces changed (already applied)    */
     UI_SETTING_EFFECT_SOFTKEYS,   /* bar visibility changed: re-layout  */
     UI_SETTING_EFFECT_MENU_STYLE, /* main-menu view changed             */
+    UI_SETTING_EFFECT_WALLPAPER,  /* wallpaper changed: re-wear HOME    */
 } ui_setting_effect_t;
 
 /* Two-state values (row `meta` shows the matching display string). */

@@ -39,6 +39,7 @@
 #include "ui/ui_shortcuts.h"
 #include "ui/ui_typing.h"
 #include "ui/ui_text.h"
+#include "ui/ui_wallpaper.h"
 
 static int n_pass = 0;
 static int n_fail = 0;
@@ -56,6 +57,42 @@ static int n_fail = 0;
 /* ui_text_base_dir — RTL when strong Hebrew/Arabic letters outnumber  */
 /* strong LTR ones; neutral (digits, punctuation, emoji) never votes.  */
 /* ------------------------------------------------------------------ */
+
+/* ---------------------------------------------------------------------- */
+/* ui_wallpaper — names, selection, seed pinning, tick safety            */
+/* ---------------------------------------------------------------------- */
+
+static void test_ui_wallpaper(void)
+{
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_NONE), "NONE") == 0,
+          "wallpaper: NONE name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_HORIZON), "HORIZON") == 0,
+          "wallpaper: HORIZON name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_AUTOMATA), "AUTOMATA") == 0,
+          "wallpaper: AUTOMATA name");
+
+    ui_wallpaper_set(UI_WP_HORIZON);
+    CHECK(ui_wallpaper_get() == UI_WP_HORIZON, "wallpaper: select horizon");
+    ui_wallpaper_set(99);   /* out of range: refused */
+    CHECK(ui_wallpaper_get() == UI_WP_HORIZON, "wallpaper: out-of-range refused");
+
+    ui_wallpaper_set_seed(1234);
+    CHECK(ui_wallpaper_seed() == 1234u, "wallpaper: seed pin applied");
+    ui_wallpaper_set_seed(0);   /* restore date-derived */
+
+    /* Set automata without a canvas: must not touch LVGL or crash. */
+    ui_wallpaper_set(UI_WP_AUTOMATA);
+    CHECK(ui_wallpaper_get() == UI_WP_AUTOMATA, "wallpaper: select automata");
+
+    /* Tick with no canvas: a no-op that reports zero rects. */
+    int rects[4][4];
+    int n = -1;
+    ui_wallpaper_tick(1000u, 4, rects, &n);
+    CHECK(n == 0, "wallpaper: tick without canvas -> 0 rects");
+
+    ui_wallpaper_set(UI_WP_NONE);
+    CHECK(ui_wallpaper_get() == UI_WP_NONE, "wallpaper: back to none");
+}
 
 static void test_ui_text(void)
 {
@@ -483,6 +520,21 @@ static void test_model_settings(void)
     model_settings_set_volume(200);
     CHECK(model_settings()->volume == 100, "volume: over-range clamps to full");
     model_settings_set_volume(45);
+    /* Wallpaper (#31): factory NONE; round-trips through storage. */
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_NONE,
+          "settings: factory wallpaper none");
+    model_settings_set_wallpaper(MODEL_WALLPAPER_HORIZON);
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_HORIZON,
+          "settings: wallpaper horizon set");
+    model_settings_set_wallpaper(99);   /* refused */
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_HORIZON,
+          "settings: out-of-range wallpaper refused");
+    model_settings_save();
+    model_settings_reset();
+    model_settings_load();
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_HORIZON,
+          "settings: wallpaper round-trip");
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
     model_settings_save();
     model_settings_reset();
     model_settings_load();
@@ -3206,6 +3258,7 @@ int main(void)
     test_store_capacity_refusal();
     test_ui_font_prefs();
     test_model_settings();
+    test_ui_wallpaper();
     test_shortcuts_ui();
     test_t9_dict();
     test_t9_engine();
