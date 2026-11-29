@@ -2139,6 +2139,42 @@ static void test_capture(void)
     CHECK(!ui_capture_lift(&c, 1750), "capture: and the tap's lift is inert");
 }
 
+/* The duration a locked note carries (#42): the whole recording, counted
+ * from the PRESS, not from the lock and not from the moment the finger left
+ * the tile. The old wiring treated LVGL's PRESS_LOST as a release, so a slide
+ * up delivered a 0-second note the instant the tile lost the press. */
+static void test_capture_lock_duration(void)
+{
+    ui_capture_t c;
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 2000);                     /* finger down: recording   */
+    CHECK(ui_capture_secs(&c, 3600) == 1, "capture: a live note counts from the press");
+    ui_capture_lock(&c);                           /* slide up: lock           */
+    CHECK(ui_capture_locked(&c), "capture: the slide locked it");
+    CHECK(!ui_capture_lift(&c, 3700), "capture: the locking finger's lift is swallowed");
+    CHECK(ui_capture_secs(&c, 7400) == 5, "capture: a locked note keeps counting");
+    CHECK(ui_capture_down(&c, 7500), "capture: the stop press delivers");
+    CHECK(ui_capture_secs(&c, 7500) == 5, "capture: the note carries the whole recording");
+    CHECK(!ui_capture_running(&c), "capture: stopped");
+
+    /* A lock with nothing to lock must not invent a capture. */
+    ui_capture_reset(&c);
+    ui_capture_lock(&c);
+    CHECK(!ui_capture_running(&c), "capture: locking an idle control does nothing");
+    CHECK(ui_capture_secs(&c, 9000) == 0, "capture: and it has no length");
+
+    /* The slide threshold is the UI's, not the state machine's, but the state
+     * machine must never end a capture on a lock: locking twice is inert. */
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    ui_capture_lock(&c);
+    ui_capture_lock(&c);
+    CHECK(ui_capture_locked(&c) && ui_capture_running(&c),
+          "capture: a second lock neither unlocks nor stops");
+    CHECK(ui_capture_secs(&c, 3000) == 2, "capture: and the length is still the press's");
+}
+
+
 /* ------------------------------------------------------------------ */
 /* model/compose — the outbound half of the seam (#25)                 */
 /* ------------------------------------------------------------------ */
@@ -2776,6 +2812,7 @@ int main(void)
     test_field_multitap();
     test_field_punct();
     test_capture();
+    test_capture_lock_duration();
     test_compose();
     test_field_take_insert();
     test_sms_pdu_deliver();

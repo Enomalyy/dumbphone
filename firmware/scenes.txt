@@ -132,6 +132,12 @@ compose-locked          panel --screen chat --data fixtures/chats.compose.json -
 # Touch and keys are equal citizens: a tap on the on-screen Voice note button
 # is the same capture.
 compose-tap-voice       panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --tap 160 462
+# The touch LOCK (#42): press the Voice note button and slide up past the
+# threshold — the tile lifts and settles back (the anim has finished by the
+# time the frame is taken) and stays highlighted until a tap stops it. The
+# swipe starts on the tile and ends above it, so the whole gesture is the
+# one the panel sees.
+compose-voice-touchlocked panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --swipe up 60 465
 # ---- the dial screen (#22) ------------------------------------------------
 # The number line is the SAME field (#34 P1b) in NUM mode: digits stay
 # digits, no ribbon, `*`/`#` reserved. Rows are the ranked matches from
@@ -265,12 +271,20 @@ chat-200x350    panel --screen chat --geom 200x350
 menu-200x350    panel --screen menu --geom 200x350
 
 # Quick-actions sheet (#24): a full-panel overlay over whatever is on screen.
-# Opened by the `0` key (a tap on any screen whose pad does not type, a hold
-# everywhere) and by a downward swipe from the top edge; closed by BACK/END/`0`,
-# a shoulder press or an upward swipe.
+# Opened by `0` on EVERY screen where `0` is not a space (#42, Eli's rule of
+# 29/11 10:09 — HOME included), by the back key where there is nothing to go
+# back to (HOME: its right shoulder), and by a downward pull — the status bar
+# on every screen, the whole surface on HOME, which has nothing that scrolls.
+# Closed by BACK/END/`0`, a shoulder press or an upward swipe.
 quick           panel --screen menu --key digit-0
 quick-open-swipe panel --screen menu --swipe down 200 4
 quick-from-home panel --screen home --key digit-0 --hold 600
+# The three HOME triggers #42 added, one frame each (before they landed the
+# tap opened the dial, the shoulder did nothing, and a pull from mid-screen
+# was not even a gesture).
+quick-home-tap   panel --screen home --key digit-0
+quick-home-back  panel --screen home --key shoulder-r
+quick-home-swipe panel --screen home --swipe down 200 100
 quick-bright    panel --screen menu --key digit-0 --tap 150 63
 quick-volume    panel --screen menu --key digit-0 --key down --tap 200 113
 quick-tap-sound panel --screen menu --key digit-0 --tap 277 198

@@ -45,13 +45,16 @@ static lv_obj_t *g_motif;
 static lv_obj_t *g_hint;
 
 /* HOME's contextual keymap (spec §2/§4): CENTER opens the MAIN MENU,
- * CALL goes straight to Calls. Nothing behind SHOULDER-R — there is no
- * previous page from HOME. T9 digits and the arrows are handled by HOME's
- * raw-key hook (ui_shell.c): a digit tap opens the dial (#22), a digit hold
- * is a shortcut, and an ASSIGNED arrow fires its shortcut (#23). */
+ * CALL goes straight to Calls. SHOULDER-R is the back key, and HOME is the
+ * bottom of the stack, so there it opens the quick-actions sheet (#42, Eli
+ * 10:09: "the back key on a screen that has nothing to go back to") — the
+ * legend stays BACK because that is the key; go_back() supplies the action.
+ * T9 digits and the arrows are handled by HOME's raw-key hook (ui_shell.c):
+ * a digit tap opens the dial (#22, 1-9), `0` opens the sheet (#42), a digit
+ * hold is a shortcut, and an ASSIGNED arrow fires its shortcut (#23). */
 static const keymap_t km_home = {
     .shoulder_l = ACT_OPEN_OPTIONS,
-    .shoulder_r = ACT_NOOP,
+    .shoulder_r = ACT_GO_BACK,
     .center     = ACT_ACTIVATE,   /* opens the MAIN MENU (shell) */
     .call       = ACT_CALL_APP,   /* straight to Call History    */
     .end        = ACT_NOOP,       /* already home; 2nd END locks (shell state machine) */

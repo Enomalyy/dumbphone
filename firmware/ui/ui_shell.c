@@ -293,6 +293,14 @@ static void go_back(void)
         stack_top--;
         ui_shell_show_screen(screen_stack[stack_top]);
         ui_sidebar_close();
+        return;
+    }
+    /* The bottom of the stack: there is nothing to go back to (#42, Eli
+     * 10:09). The back key IS the right shoulder, so on HOME — the one screen
+     * that is the root — back opens the quick-actions sheet instead of doing
+     * nothing. Every other screen keeps Back. */
+    if (screen_stack[stack_top] == UI_SCREEN_HOME) {
+        ui_quick_open();
     }
 }
 
@@ -750,7 +758,10 @@ static bool page_home_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     if (key >= HAL_KEY_UP && key <= HAL_KEY_RIGHT) {
         return fire_shortcut(key);   /* true only when one is assigned */
     }
-    if (key < HAL_KEY_DIGIT_0 || key > HAL_KEY_DIGIT_9) {
+    /* #42 (Eli, 10:09): `0` is the quick-actions key wherever it is not a
+     * space, so on HOME it is the sheet's — 1-9 stay the dial's digits. A held
+     * digit is still the shortcut (#23). */
+    if (key <= HAL_KEY_DIGIT_0 || key > HAL_KEY_DIGIT_9) {
         return false;
     }
     if (held_ms >= UI_LONG_PRESS_MS) {
@@ -1136,7 +1147,16 @@ static void page_swipe(int dir)
  * The opening zone is the status bar's own strip, not "the top 40 px": the
  * content area begins at ui_status_h(), so a drag that starts on a list's
  * FIRST ROW is an ordinary scroll and must never pop a system panel over it
- * (a 50 px pull-down is how one scrolls back to the top of every list). */
+ * (a 50 px pull-down is how one scrolls back to the top of every list).
+ *
+ * HOME is the exception (#42 item 2): it has nothing that scrolls, so a
+ * pull-down anywhere on it is unambiguously the sheet and its whole surface
+ * is the strip. That is also what makes the gesture work where a thumb
+ * actually lands — the status bar is 28 px of a 480 px panel. */
+static bool in_pull_zone(int y0)
+{
+    return y0 < ui_status_h() || screen_stack[stack_top] == UI_SCREEN_HOME;
+}
 static void page_vswipe(int dir, int y0)
 {
     if (is_locked()) {
@@ -1148,7 +1168,7 @@ static void page_vswipe(int dir, int y0)
         }
         return;
     }
-    if (dir > 0 && y0 < ui_status_h() && !ui_sidebar_is_open()) {
+    if (dir > 0 && in_pull_zone(y0) && !ui_sidebar_is_open()) {
         ui_quick_open();
     }
 }
@@ -1360,19 +1380,14 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
     }
     if (held_ms >= UI_LONG_PRESS_MS && fire_shortcut(key)) {
         /* configured long press (#23): the custom action already ran */
-    } else if (key == HAL_KEY_DIGIT_0 && held_ms >= UI_LONG_PRESS_MS) {
-        /* #24: a HELD `0` opens the quick-actions sheet on every screen whose
-         * pad has not already taken it — a configured shortcut still wins (it
-         * went first), and a page that types (the field, the dial) consumed
-         * the key above. */
-        ui_quick_open();
-    } else if (key == HAL_KEY_DIGIT_0 && !ui_sidebar_is_open() &&
-               screen_stack[stack_top] != UI_SCREEN_HOME) {
-        /* ...and a TAP of `0` does too, on every screen whose pad does not
-         * type a character (those pages consumed the key above). HOME is
-         * the one exception: there `0` is the first digit of a number, so
-         * its tap stays the dial — the sheet is a held `0` or a top swipe
-         * there. */
+    } else if (key == HAL_KEY_DIGIT_0 && !ui_sidebar_is_open()) {
+        /* #24 / #42: `0` opens the quick-actions sheet wherever it is not a
+         * space — on EVERY screen (HOME included; Eli settled the rule on
+         * 29/11 10:09), tap or hold. A configured shortcut still wins (it went
+         * first), and a page whose pad types a character (a focused field, the
+         * dial) consumed the key above — there `0` stays a space. A field that
+         * exists but is not focused does not count as typing: ui_messaging
+         * hands the unfocused `0` back for exactly this branch. */
         ui_quick_open();
     } else {
         on_key(key);     /* short press, or unconfigured key         */

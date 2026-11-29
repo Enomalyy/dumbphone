@@ -53,6 +53,9 @@
 #define CMP_MIC_W     176
 #define CMP_MIC_GAP   6
 #define CMP_LOCK_LIFT 24   /* a swipe this far up locks the touch capture */
+#define CMP_LOCK_BOUNCE_PX 6   /* the lock's "lift a little" (#42)       */
+#define CMP_LOCK_LIFT_MS   90  /* ...and how long the lift takes          */
+#define CMP_LOCK_SETTLE_MS 140 /* ...and the settle back                  */
 
 static lv_obj_t *g_root;
 static lv_obj_t *g_stt_btn, *g_stt_lbl;
@@ -297,10 +300,32 @@ static void on_mic_pressed(lv_event_t *e)
     }
 }
 
+/* "Lift a little and settle back" (#42 item 3): locking has to be VISIBLE.
+ * Two legs on the button's own y - up CMP_LOCK_BOUNCE_PX, then back down to
+ * where the layout put it - played by one anim (duration + playback). paint()
+ * owns the settled position, so the anim never fights the layout: it ends
+ * exactly where it started. */
+static void lock_bounce(lv_obj_t *btn)
+{
+    if (!btn) {
+        return;
+    }
+    int y = lv_obj_get_y(btn);
+    lv_anim_delete(btn, (lv_anim_exec_xcb_t)lv_obj_set_y);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, btn);
+    lv_anim_set_values(&a, y, y - CMP_LOCK_BOUNCE_PX);
+    lv_anim_set_duration(&a, CMP_LOCK_LIFT_MS);
+    lv_anim_set_playback_duration(&a, CMP_LOCK_SETTLE_MS);
+    lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)lv_obj_set_y);
+    lv_anim_start(&a);
+}
+
 /* Swipe up while holding: the button locks (Android's gesture, Eli's table).
  * LVGL only delivers PRESSING while the finger moves, which is exactly when
  * this can fire. */
-static void pressing_lock(ui_capture_t *cap)
+static void pressing_lock(ui_capture_t *cap, lv_obj_t *btn)
 {
     if (ui_capture_locked(cap)) {
         return;
@@ -308,13 +333,31 @@ static void pressing_lock(ui_capture_t *cap)
     if (pointer_y() < g_mic_press_y - CMP_LOCK_LIFT) {
         ui_capture_lock(cap);
         paint();
+        lock_bounce(btn);
     }
 }
 
 static void on_mic_pressing(lv_event_t *e)
 {
     (void)e;
-    pressing_lock(&g_mic_cap);
+    pressing_lock(&g_mic_cap, g_mic_btn);
+}
+
+/* The press was taken away while the finger is still down (LVGL re-searched
+ * the object under it). That is NOT a release, and treating it as one is how
+ * a slide produced a 0-second note: the capture ended at the moment the
+ * finger left the tile (#42 item 3). PRESS_LOCK keeps the tile's press for
+ * the whole drag, so this is a safety net; when it does fire the slide is a
+ * lock attempt, never a stop. */
+static void on_mic_press_lost(lv_event_t *e)
+{
+    (void)e;
+    if (!ui_capture_running(&g_mic_cap)) {
+        return;
+    }
+    ui_capture_lock(&g_mic_cap);
+    paint();
+    lock_bounce(g_mic_btn);
 }
 
 static void on_mic_released(lv_event_t *e)
@@ -343,7 +386,18 @@ static void on_stt_pressed(lv_event_t *e)
 static void on_stt_pressing(lv_event_t *e)
 {
     (void)e;
-    pressing_lock(&g_stt_cap);
+    pressing_lock(&g_stt_cap, g_stt_btn);
+}
+
+static void on_stt_press_lost(lv_event_t *e)
+{
+    (void)e;
+    if (!ui_capture_running(&g_stt_cap)) {
+        return;
+    }
+    ui_capture_lock(&g_stt_cap);
+    paint();
+    lock_bounce(g_stt_btn);
 }
 
 static void on_stt_released(lv_event_t *e)
@@ -545,8 +599,14 @@ void ui_compose_build(lv_obj_t *parent, int w)
     g_stt_lbl = mk_icon(g_stt_btn, I_MIC_LINES);
     lv_obj_add_event_cb(g_stt_btn, on_stt_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(g_stt_btn, on_stt_pressing, LV_EVENT_PRESSING, NULL);
+    /* #42: the tile owns the press for the whole drag. Without PRESS_LOCK
+     * LVGL re-searches the object under the finger on every move, so a slide
+     * up hands the press to whatever is behind the tile: the tile stops
+     * seeing PRESSING (the lock can never fire) and its PRESS_LOST ended the
+     * capture there. */
+    lv_obj_add_flag(g_stt_btn, LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(g_stt_btn, on_stt_released, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(g_stt_btn, on_stt_released, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(g_stt_btn, on_stt_press_lost, LV_EVENT_PRESS_LOST, NULL);
 
     /* Send: the bottom row's other tenant (green key's touch twin). */
     g_send_btn = mk_button(g_root, (w - CMP_MIC_W) / 2, CMP_BTN + CMP_MIC_GAP,
@@ -580,8 +640,9 @@ void ui_compose_build(lv_obj_t *parent, int w)
 
     lv_obj_add_event_cb(g_mic_btn, on_mic_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(g_mic_btn, on_mic_pressing, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_flag(g_mic_btn, LV_OBJ_FLAG_PRESS_LOCK);   /* #42 - see above */
     lv_obj_add_event_cb(g_mic_btn, on_mic_released, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(g_mic_btn, on_mic_released, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(g_mic_btn, on_mic_press_lost, LV_EVENT_PRESS_LOST, NULL);
 
     ui_capture_reset(&g_mic_cap);
     ui_capture_reset(&g_stt_cap);

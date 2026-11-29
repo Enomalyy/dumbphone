@@ -492,8 +492,11 @@ bool ui_messaging_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 
     if (!ui_field_focused(&g_search)) {
         /* Typing is the keypad's way in; OK keeps opening the selected chat
-         * and BACK keeps leaving the page. */
-        if (!key_types(key)) {
+         * and BACK keeps leaving the page. `0` is the exception (#42, Eli
+         * 10:09): while the box is NOT focused, `0` is not a space yet, so it
+         * belongs to the shell's quick-actions trigger and is handed back.
+         * Once the box has focus, `0` types a space as usual. */
+        if (!key_types(key) || key == HAL_KEY_DIGIT_0) {
             return false;
         }
         ui_field_set_focus(&g_search, true);

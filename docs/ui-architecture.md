@@ -39,7 +39,7 @@ it matches the current model. Visual reference for the main-menu layout:
 
 | Page | How it opens | Contents / behaviour |
 |---|---|---|
-| **HOME** | boot / unlock / END from anywhere | Flat wallpaper + a widget row (DATE · UNREAD · BATTERY — real data only, no duplicated clock), **shortcuts** (#23): a **tap** on a T9 digit 1–9 opens the dial screen with that digit (#22), a **hold** is that digit's shortcut (a call or a page); an ASSIGNED arrow (← → ↑ ↓) fires its shortcut on a plain press and no longer navigates. `CALL` key goes straight to the Calls page. `CENTER` opens the main menu; `END` ×2 = lock. |
+| **HOME** | boot / unlock / END from anywhere | Flat wallpaper + a widget row (DATE · UNREAD · BATTERY — real data only, no duplicated clock), **shortcuts** (#23): a **tap** on a T9 digit 1–9 opens the dial screen with that digit (#22), a **hold** is that digit's shortcut (a call or a page); an ASSIGNED arrow (← → ↑ ↓) fires its shortcut on a plain press and no longer navigates. `0` and the right shoulder (**back with nothing behind it**) open the quick-actions sheet, as does a pull-down from anywhere on HOME (#42). `CALL` key goes straight to the Calls page. `CENTER` opens the main menu; `END` ×2 = lock. |
 | **MAIN MENU** | CENTER (OK) from HOME | Carousel **or** grid (toggle in settings; grid = classic 3×3 app layout). Top category strip cycled with **d-pad LEFT/RIGHT arrows**: **MESSAGING · CALLS · MAPS · SETTINGS**. **Messaging is the central/default selection.** Cycling a category live-swaps the item list below it (LG-VX reference layout: strip on top, items below). Up/Down + Center open items. |
 | — Messaging | | **Chats** (first option — straight into the unified WhatsApp chat-list interface from the concept art) · New Message · Others |
 | — Calls | | Call History · New Call · Contacts |
@@ -666,6 +666,15 @@ Eli's key-map comments on the issue fix the behaviour.
   same machine with its own lock: hold the on-screen button, swipe up while holding, then a tap
   stops it; a finger lifting without the swipe delivers at once (touch does not need the double-tap
   window, because its lock gesture is the swipe).
+  Two things make that gesture real rather than aspirational, and they are the #42 fix: the tiles
+  carry **`LV_OBJ_FLAG_PRESS_LOCK`**, so the drag stays the tile's for its whole length (without it
+  LVGL re-searches the object under the finger, PRESSING stops arriving before the 24 px threshold,
+  and the slide can never lock); and a **PRESS_LOST is not a release** — it locks the capture
+  instead of delivering it, because a finger that is still down is still recording. Treating it as
+  a release is how a slide produced a 0-second note the instant the finger left the tile. The lock
+  is also *visible*: the tile lifts 6 px and settles back (`CMP_LOCK_BOUNCE_PX`), and the word
+  becomes "Locked" with the accent border. A locked note counts to the STOP press, not to the lock:
+  the length in the bubble is the whole recording.
 - **Sending is a store event, not a fourth writer** (`model/compose.c`): `tr_send()` is called for
   the wire, then the message is fed back through `sync_apply()` as the very event a backend emits
   for our own message — so the bubble, the row snippet and the journal come from the same path as
@@ -681,7 +690,10 @@ Eli's key-map comments on the issue fix the behaviour.
   (the attention mark, `--transport none`), `compose-voice` (OK held 1600 ms → the bubble carries
   the measured 1 s), `compose-voice-stopped` (record, lock, then the press that STOPS it: the note
   is delivered — #41 B4 — and the harness's instant presses measure 0 s), `compose-locked`
-  (the double-press), `compose-tap-voice` (the touch path). They pin `fixtures/chats.compose.json`,
+  (the double-press), `compose-tap-voice` (the touch path), `compose-voice-touchlocked` (the touch
+  slide-up lock: the tile highlighted and "Locked" after the anim settles). The host test
+  `test_capture_lock_duration` pins the length rule — a locked note counts from the PRESS and the
+  delivered note carries the whole recording. They pin `fixtures/chats.compose.json`,
   whose messages are dated *yesterday* so a sent message is always the newest whatever the hour.
 
 **14.17 The dial screen (issue #22).**
@@ -735,17 +747,26 @@ slider on every step through `hal_display_set_backlight()` — the screen dims a
 - **The ringer is a model value, not a sheet state.** `sound=` persists in settings (factory: full
 sound); the status bar polls it each iteration and repaints its own glyph slot (reserved in all
 three modes, so nothing shifts), and SILENT greys out the volume row — there is nothing to turn up.
-- **Opening and closing.** A downward swipe that STARTS on the status bar's strip (`y0 <
-ui_status_h()`) opens it from any screen; a drag from a list's first row is an ordinary scroll and
-never pops a system panel. `0` does too — a tap on every screen whose pad does not type (the field
-pages and the dial consume their own `0`), a hold everywhere except where a configured shortcut
-wins (#23). Closed by BACK, END, `0`, a shoulder press, or an upward swipe; a lock closes it.
+- **Opening and closing (triggers settled by Eli, 29/11 10:09 — #42).** Three ways in, and they are
+context-dependent, not per-screen special cases:
+  - **A downward pull.** On every screen the drag must START on the status bar's strip
+    (`y0 < ui_status_h()`): a drag from a list's first row is an ordinary scroll and never pops a
+    system panel. HOME is the exception that proves the rule — it has nothing that scrolls, so its
+    whole surface is the strip and a pull from anywhere on it is the sheet. That is the difference
+    between a 28 px target and a phone-wide one.
+  - **`0`, wherever `0` is not a space.** A page whose pad types a character keeps the key (a focused
+    field, the dial); a field that merely EXISTS but is not focused (the messaging search box) hands
+    `0` back, and the shell opens the sheet. HOME included: there `0` is the sheet's key, while 1–9
+    stay the dial's digits. A configured shortcut still wins a hold (#23).
+  - **Back where there is nothing to go back to.** The back key is the right shoulder; HOME is the
+    bottom of the stack, so there the shoulder opens the sheet (its legend stays BACK).
+Closed by BACK, END, `0`, a shoulder press, or an upward swipe; a lock closes it.
 - **Golden scenes:** `quick` (the `0` tap), `quick-open-swipe` (the top-edge drag),
-`quick-from-home` (a held `0` on HOME — the dial keeps its tap), `quick-bright` / `quick-volume`
-(touch on a track), `quick-tap-icon` (a press on the speaker selects, does not zero),
-`quick-tap-sound` / `quick-silent` (the ringer tile), `quick-bar-vibrate` / `quick-bar-silent`
-(the status-bar glyph after closing), `quick-swipe-close` (the upward drag). The ringer slot moved
-in every existing frame — that is the only pixel change this item makes.
+`quick-from-home` (a held `0` on HOME), `quick-home-tap` / `quick-home-back` / `quick-home-swipe`
+(the three HOME triggers #42 added), `quick-bright` / `quick-volume` (touch on a track),
+`quick-tap-icon` (a press on the speaker selects, does not zero), `quick-tap-sound` /
+`quick-silent` (the ringer tile), `quick-bar-vibrate` / `quick-bar-silent` (the status-bar glyph
+after closing), `quick-swipe-close` (the upward drag).
 
 **14.19 Shortcuts: one menu for the long-press actions (issue #23).**
 Eli's settled key map leaves exactly the **four arrows and T9 1–9** assignable: `0` is the quick
