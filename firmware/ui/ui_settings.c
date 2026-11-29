@@ -91,6 +91,9 @@ static menu_item_t g_disp_items[N_DISPLAY_SETTINGS] = {
     /* Wallpaper cycles NONE -> HORIZON -> AUTOMATA (#31). The value column
      * shows the current type; HOME re-wears on the effect. */
     { .label = "Wallpaper",   .icon = "",        .target = PAGE_NONE },
+    /* Animation toggles on/off (#31): off = the deterministic date-seeded
+     * still, no tick loop at all. */
+    { .label = "Animation",   .icon = "",        .target = PAGE_NONE },
 };
 
 static menu_t g_display_page = {
@@ -253,6 +256,7 @@ static void refresh_values(void)
     g_disp_items[DISPLAY_BRIGHTNESS].meta = g_brightness_meta;
 
     g_disp_items[DISPLAY_WALLPAPER].meta = ui_wallpaper_name(model_settings()->wallpaper);
+    g_disp_items[DISPLAY_ANIMATION].meta = model_settings()->wallpaper_animate ? "ON" : "OFF";
 
     refresh_font_meta();
 }
@@ -352,6 +356,12 @@ ui_setting_effect_t ui_settings_display_activate(uint8_t sel)
         ui_wallpaper_set((s->wallpaper + 1u) % MODEL_WALLPAPER_COUNT);
         refresh_values();
         effect = UI_SETTING_EFFECT_WALLPAPER;
+        return effect;
+    case DISPLAY_ANIMATION:
+        /* Toggle the tick loop: off = a static still, no loop at all. */
+        model_settings_set_wallpaper_animate(!model_settings()->wallpaper_animate);
+        refresh_values();
+        effect = UI_SETTING_EFFECT_ANIMATION;
         return effect;
     default:
         return UI_SETTING_EFFECT_NONE;

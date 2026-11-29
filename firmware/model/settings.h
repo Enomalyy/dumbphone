@@ -117,6 +117,7 @@ typedef struct {
     model_font_pref_t fonts[MODEL_SETTINGS_FONT_ROLES];
     model_shortcut_t shortcut[MODEL_SETTINGS_SHORTCUT_N];
     uint8_t wallpaper;                   /* model_wallpaper_t (0 = NONE) */
+    bool    wallpaper_animate;           /* #31: the tick loop runs      */
 } model_settings_t;
 
 /* The wallpaper choice (#31): the type id is numerically identical to
@@ -142,6 +143,9 @@ void model_settings_set_theme(uint8_t theme);
 void model_settings_set_keyboard_lang(uint8_t lang);
 /* The selected wallpaper (0 = NONE ... MODEL_WALLPAPER_COUNT - 1). */
 void model_settings_set_wallpaper(uint8_t type);
+/* Animation on/off (#31): off = the deterministic date-seeded still, no
+ * tick loop at all. */
+void model_settings_set_wallpaper_animate(bool on);
 /* The Display row's ladder (100/75/50/25): off-ladder values are refused so
  * a row press can never leave the lamp at an odd duty. */
 void model_settings_set_brightness(uint8_t percent);

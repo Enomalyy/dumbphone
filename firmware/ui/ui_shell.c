@@ -51,6 +51,7 @@
 #include "ui_leaf.h"
 #include "ui_options.h"
 #include "ui_quick.h"
+#include "ui_wallpaper.h"
 #include "ui_sidebar.h"
 #include "ui_settings.h"
 #include "ui_shortcuts.h"
@@ -263,6 +264,41 @@ static void clock_tick_cb(lv_timer_t *timer)
 }
 
 /* ------------------------------------------------------------------ */
+/* Wallpaper animation (#31)                                            */
+/*                                                                     */
+/* The wallpaper canvas redraws on a slow tick, but only while HOME is  */
+/* on top and nobody is covering it — a locked or paged-over screen    */
+/* gets a static still and no timer at all (battery). The animation    */
+/* toggle stops the loop outright; the still is re-drawn on demand.    */
+/* ------------------------------------------------------------------ */
+
+static lv_timer_t *g_wp_timer = NULL;
+
+static void wp_tick_cb(lv_timer_t *timer)
+{
+    (void)timer;
+    if (clock_frozen) {
+        return;   /* harness run: the seeded still stands still */
+    }
+    ui_wallpaper_tick(lv_tick_get(), 0, NULL, NULL);
+}
+
+static void wp_timer_sync(void)
+{
+    bool on = model_settings()->wallpaper_animate
+              && model_settings()->wallpaper != MODEL_WALLPAPER_NONE
+              && screen_stack[stack_top] == UI_SCREEN_HOME
+              && !ui_sidebar_is_open()
+              && !ui_quick_is_open();
+    if (on && !g_wp_timer) {
+        g_wp_timer = lv_timer_create(wp_tick_cb, 1000, NULL);
+    } else if (!on && g_wp_timer) {
+        lv_timer_del(g_wp_timer);
+        g_wp_timer = NULL;
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Contextual keymaps (ui-architecture.md §1, §2, §4)                  */
 /*                                                                     */
 /* Controls map to ACTIONS, per page. Shoulders and d-pad arrows are    */
@@ -288,6 +324,7 @@ static void go_home(void)
     screen_stack[0] = UI_SCREEN_HOME;
     ui_shell_show_screen(UI_SCREEN_HOME);
     ui_sidebar_close();
+    wp_timer_sync();
 }
 
 static void go_back(void)
@@ -297,6 +334,7 @@ static void go_back(void)
         stack_top--;
         ui_shell_show_screen(screen_stack[stack_top]);
         ui_sidebar_close();
+    wp_timer_sync();
         return;
     }
     /* The bottom of the stack: there is nothing to go back to (#42, Eli
@@ -305,6 +343,7 @@ static void go_back(void)
      * nothing. Every other screen keeps Back. */
     if (screen_stack[stack_top] == UI_SCREEN_HOME) {
         ui_quick_open();
+    wp_timer_sync();
     }
 }
 
@@ -338,6 +377,7 @@ static void push_screen(ui_screen_id_t id)
     }
     ui_shell_show_screen(id);
     ui_sidebar_close();
+    wp_timer_sync();
 }
 
 /* Lock the phone (spec §1): replace the whole stack with the LOCKED page.
@@ -346,7 +386,9 @@ static void do_lock(void)
 {
     end_armed = false;
     ui_sidebar_close();
+    wp_timer_sync();
     ui_quick_close();   /* #24: nothing of the sheet survives a lock */
+    wp_timer_sync();
     stack_top = 0;
     screen_stack[0] = UI_SCREEN_LOCK;
     ui_shell_show_screen(UI_SCREEN_LOCK);
@@ -449,6 +491,7 @@ static void do_action(action_t a, hal_key_t key)
     case ACT_OPEN_OPTIONS:
         /* SHOULDER-L: the context-sensitive sidebar for THIS page. */
         ui_sidebar_open_for(screen_stack[stack_top]);
+    wp_timer_sync();
         update_softkeys(ui_sidebar_keymap());   /* legend follows the overlay */
         break;
     case ACT_CYCLE_CAT_PREV:
@@ -1015,6 +1058,12 @@ static void page_display_activate(void)
             relayout_all();              /* content area changed  */
         } else if (fx == UI_SETTING_EFFECT_WALLPAPER) {
             ui_home_restyle();           /* the wallpaper canvas is re-drawn */
+            wp_timer_sync();
+        } else if (fx == UI_SETTING_EFFECT_ANIMATION) {
+            wp_timer_sync();
+            if (!model_settings()->wallpaper_animate) {
+                ui_wallpaper_redraw();   /* off: static still holds the screen */
+            }
         }
     } else {
         open_page(t);
@@ -1332,11 +1381,13 @@ static void page_vswipe(int dir, int y0)
     if (ui_quick_is_open()) {
         if (dir < 0) {
             ui_quick_close();
+    wp_timer_sync();
         }
         return;
     }
     if (dir > 0 && in_pull_zone(y0) && !ui_sidebar_is_open()) {
         ui_quick_open();
+    wp_timer_sync();
     }
 }
 
@@ -1366,12 +1417,14 @@ static void sidebar_execute(int idx)
             push_screen(UI_SCREEN_MENU);   /* closes the sidebar */
         } else {
             ui_sidebar_close();
+    wp_timer_sync();
         }
         ui_mainmenu_select_cat(MAINMENU_CAT_SETTINGS);
         sync_strip();
         return;
     }
     ui_sidebar_close();   /* in-place action (view toggle): close after */
+    wp_timer_sync();
     sync_strip();
 }
 
@@ -1385,6 +1438,7 @@ static void sidebar_on_key(hal_key_t key)
     case ACT_OPEN_OPTIONS:  /* re-press closes */
     case ACT_GO_BACK:       /* back closes (does not pop the page) */
         ui_sidebar_close();
+    wp_timer_sync();
         sync_strip();   /* the strip returns to the page's own */
         break;
     case ACT_GOTO_HOME:     go_home();   /* go_home() closes the sidebar */
@@ -1447,6 +1501,7 @@ void ui_shell_show_screen(ui_screen_id_t id)
     /* The strip follows the page (spec §12.2): caps now; the page may
      * claim the field and replace them in on_show. */
     sync_strip();
+    wp_timer_sync();
 }
 
 void ui_shell_typing_sync(ui_field_t *field)
@@ -1572,6 +1627,7 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
          * count as typing: ui_messaging hands the unfocused `0` back for
          * exactly this branch. */
         ui_quick_open();
+    wp_timer_sync();
     } else {
         on_key(key);     /* short press, or unconfigured key         */
     }

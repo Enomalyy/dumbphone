@@ -535,6 +535,18 @@ static void test_model_settings(void)
     CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_HORIZON,
           "settings: wallpaper round-trip");
     model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    /* Animation toggle (#31): factory ON; round-trips through storage. */
+    CHECK(model_settings()->wallpaper_animate == true,
+          "settings: factory animation on");
+    model_settings_set_wallpaper_animate(false);
+    CHECK(model_settings()->wallpaper_animate == false,
+          "settings: animation off set");
+    model_settings_save();
+    model_settings_reset();
+    model_settings_load();
+    CHECK(model_settings()->wallpaper_animate == false,
+          "settings: animation round-trip");
+    model_settings_set_wallpaper_animate(true);
     model_settings_save();
     model_settings_reset();
     model_settings_load();

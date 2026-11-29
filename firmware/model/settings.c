@@ -34,6 +34,7 @@ static const model_settings_t g_factory = {
     .volume     = 70,
     .softkeys   = true,
     .wallpaper  = MODEL_WALLPAPER_NONE,
+    .wallpaper_animate = true,
     /* The shipped font roles — Silkscreen 24 / VT323 24 / Pixelify 16,
      * ladder entry 0 in ui_theme.h (face ids follow ui_face_t order). */
     .fonts = {
@@ -115,6 +116,12 @@ void model_settings_set_wallpaper(uint8_t type)
         return;
     }
     g_settings.wallpaper = type;
+    save();
+}
+
+void model_settings_set_wallpaper_animate(bool on)
+{
+    g_settings.wallpaper_animate = on;
     save();
 }
 
@@ -299,6 +306,7 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "volume=%u\n", s->volume);
     app(buf, sizeof buf, &off, "softkeys=%d\n", s->softkeys ? 1 : 0);
     app(buf, sizeof buf, &off, "wallpaper=%u\n", s->wallpaper);
+    app(buf, sizeof buf, &off, "wallpaper_animate=%d\n", s->wallpaper_animate ? 1 : 0);
     for (int r = 0; r < MODEL_SETTINGS_FONT_ROLES; r++) {
         const char *k = r == 0 ? "font_header" : r == 1 ? "font_text"
                         : "font_subtext";
@@ -382,6 +390,8 @@ int model_settings_load(void)
                 if (v >= 0 && v < MODEL_WALLPAPER_COUNT) {
                     g_settings.wallpaper = (uint8_t)v;
                 }
+            } else if (strcmp(key, "wallpaper_animate") == 0) {
+                g_settings.wallpaper_animate = (atoi(val) != 0);
             } else if (strncmp(key, "font_", 5) == 0) {
                 uint8_t face, px;
                 int r = key[5] == 'h' ? 0 : key[5] == 't' ? 1 : 2;
