@@ -56,6 +56,7 @@ typedef enum {
     PAGE_FONT_DETAIL,   /* Font > role: Face / Size (issue #16)        */
     PAGE_SPEED_DIALS,   /* SETTINGS category: T9 1..9 names            */
     PAGE_HELD_PRESS,    /* SETTINGS category: long-press remap         */
+    PAGE_DIAL,          /* the dial screen (#22): number line + matches */
 } page_id_t;
 
 /* One row of a list page. `sub`, `meta` and `badge` are optional: the

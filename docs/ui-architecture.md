@@ -39,7 +39,7 @@ it matches the current model. Visual reference for the main-menu layout:
 
 | Page | How it opens | Contents / behaviour |
 |---|---|---|
-| **HOME** | boot / unlock / END from anywhere | Flat wallpaper + a widget row (DATE · UNREAD · BATTERY — real data only, no duplicated clock), **speed dials**: T9 keys 1–9 map to configurable contacts/actions. **Held presses** on L/R/UP/DOWN/T9 = custom actions (configurable in options). `CALL` key goes straight to the Calls page. `CENTER` opens the main menu; `END` ×2 = lock. |
+| **HOME** | boot / unlock / END from anywhere | Flat wallpaper + a widget row (DATE · UNREAD · BATTERY — real data only, no duplicated clock), **speed dials**: a **tap** on a T9 digit 1–9 opens the dial screen with that digit (#22), a **hold** is the configurable speed dial. **Held presses** on L/R/UP/DOWN/T9 = custom actions (configurable in options). `CALL` key goes straight to the Calls page. `CENTER` opens the main menu; `END` ×2 = lock. |
 | **MAIN MENU** | CENTER (OK) from HOME | Carousel **or** grid (toggle in settings; grid = classic 3×3 app layout). Top category strip cycled with **d-pad LEFT/RIGHT arrows**: **MESSAGING · CALLS · MAPS · SETTINGS**. **Messaging is the central/default selection.** Cycling a category live-swaps the item list below it (LG-VX reference layout: strip on top, items below). Up/Down + Center open items. |
 | — Messaging | | **Chats** (first option — straight into the unified WhatsApp chat-list interface from the concept art) · New Message · Others |
 | — Calls | | Call History · New Call · Contacts |
@@ -51,6 +51,7 @@ it matches the current model. Visual reference for the main-menu layout:
    both are just two renderings of the same `menu_t` data. |
 | **SETTINGS** | MAIN MENU category | Category tree; leaves are toggles/values. Includes: menu style (carousel/grid), call preference, speed-dial + held-press config. |
 | — Speed Dials / Held Presses | from SETTINGS, or the options sidebar | One canonical list page each: one row per slot, CENTER cycles the slot through its presets (no text keyboard needed). |
+| **DIAL** | a digit **tap** on HOME (#22) | The number line is the shared editor (NUM mode) over a ranked contact list: name found by its T9 key as well as by number, prefix matches first; OK / the right softkey / CALL place the call (the honest stub until R5b); BACK/END delete one digit, then leave for HOME. Empty number = the contact book. |
 | **LOCKED** | END×2 on HOME | Flat readout (lock glyph, live clock, date, hint) — not a list. Any keypad key unlocks to HOME; every other key is inert. PIN entry is still open. |
 
 ## 3. App consolidation
@@ -679,6 +680,35 @@ Eli's key-map comments on the issue fix the behaviour.
   (the attention mark, `--transport none`), `compose-voice` (OK held 1600 ms), `compose-locked`
   (the double-press), `compose-tap-voice` (the touch path). They pin `fixtures/chats.compose.json`,
   whose messages are dated *yesterday* so a sent message is always the newest whatever the hour.
+
+**14.17 The dial screen (issue #22).**
+A **tap** on a T9 digit on HOME opens the dial with that digit already typed; a **hold** is the
+speed dial (#23 keeps the hold). The page is a list page over the contact book with the shared
+editor as its **number line** — the field's third embedding, in a new `UI_FIELD_MODE_NUM`: digits
+stay digits, `0`/`1` are part of the number, there is no ribbon, no auto-space and no learning;
+`*` and `#` are reserved for #23/#24 and deliberately do nothing inside the number line (they are
+still consumed, so no action fires).
+
+- **The match is a name OR a number, ranked.** `model/dial.c` answers "which contacts do these
+digits point at?" with five ranks in order: the number exactly equals the digits, the number
+starts with them, the **name's T9 key** starts with them (`Mom` = 666), the number contains them,
+the name's key contains them; contact order inside a rank, so the list is stable while typing. A
+name is therefore found by typing the number a phone would encode it to — the point of a T9-ish
+dialer.
+- **OK always has a target.** When nothing matches, the typed number is one row of its own
+("Not saved"), so the call action is never inert; an empty number lists the whole book.
+- **The call is the honest stub.** OK, the green key and the right softkey (`ACT_CALL`) all reach
+the same activate path and open the titled stub the speed dials open. No audio, no modem, no call
+written into the call log — that is R5b.
+- **Keys.** UP/DOWN never enter the number line (the row selection is the list's); BACK and END
+delete one digit and, on an empty number, leave for HOME (BACK pops, END goes home). Shoulder-L is
+still the options sidebar (Contacts / Call History).
+- **Not built, and said so in the issue:** the matched part of a row is not emphasised — the shared
+row renderer has one style for the meta column, and partial emphasis would be a renderer feature,
+not a dial hack. No SIM/carrier dialing and no wake-on-digit: the lock gate already unlocks on the
+first key, and the dial is a tap away after that.
+- Golden scenes: `dial` (empty), `dial-matches` (one digit, prefix names first), `dial-nomatch`,
+`dial-selected` (DOWN moving the list) and `dial-from-home` (the HOME tap that opens it).
 
 ## 16. Structural work — folded from the outside review (26/11)
 

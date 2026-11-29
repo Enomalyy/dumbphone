@@ -73,6 +73,12 @@ static const opt_entry_t opts_contacts[] = {
     { "Call History", I_PHONE, OPT_ACTION_PAGE, PAGE_CALL_HISTORY },
 };
 
+/* Dial (#22): the two lists its number line is a shortcut into. */
+static const opt_entry_t opts_dial[] = {
+    { "Contacts",     I_USERS, OPT_ACTION_PAGE, PAGE_CONTACTS },
+    { "Call History", I_PHONE, OPT_ACTION_PAGE, PAGE_CALL_HISTORY },
+};
+
 /* Stub leaf: back to the main menu. */
 static const opt_entry_t opts_stub[] = {
     { "Main Menu", I_ELLIPSIS, OPT_ACTION_MAIN_MENU, PAGE_NONE },
@@ -90,6 +96,7 @@ const opt_entry_t *ui_opts_speeddial(int *n) { *n = 1; return opts_speeddial; }
 const opt_entry_t *ui_opts_heldpress(int *n) { *n = 1; return opts_heldpress; }
 const opt_entry_t *ui_opts_callhist(int *n)  { *n = 2; return opts_callhist; }
 const opt_entry_t *ui_opts_contacts(int *n)  { *n = 1; return opts_contacts; }
+const opt_entry_t *ui_opts_dial(int *n)      { *n = 2; return opts_dial; }
 const opt_entry_t *ui_opts_stub(int *n)      { *n = 1; return opts_stub; }
 const opt_entry_t *ui_opts_lock(int *n)      { *n = 0; return NULL; }
 const opt_entry_t *ui_opts_conv(int *n)      { *n = 0; return NULL; }

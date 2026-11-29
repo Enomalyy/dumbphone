@@ -63,7 +63,9 @@ stub                    panel --screen stub
 speeddials-cycled       panel --screen speeddials --activate 1
 heldpress-cycled        panel --screen heldpress --activate 1
 heldpress-action        panel --screen home --key shoulder-l --hold 600
-speeddial-mom           panel --screen home --key digit-1
+speeddial-mom           panel --screen home --key digit-1 --hold 800
+# The dial (#22) is a TAP on a digit; the hold above is the speed dial.
+dial-from-home          panel --screen home --key digit-5
 call-key                panel --screen home --key call
 lock-from-chat          panel --screen chat --key end 2
 callhist-from-menu      panel --screen menu --cycle right 1 --activate 1
@@ -119,6 +121,22 @@ compose-locked          panel --screen chat --data fixtures/chats.compose.json -
 # Touch and keys are equal citizens: a tap on the on-screen Voice note button
 # is the same capture.
 compose-tap-voice       panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --tap 160 462
+# ---- the dial screen (#22) ------------------------------------------------
+# The number line is the SAME field (#34 P1b) in NUM mode: digits stay
+# digits, no ribbon, `*`/`#` reserved. Rows are the ranked matches from
+# model/dial.c — a name is found by its T9 key too (Mom = 666), prefix
+# matches first. CAPS read OPTIONS / OPEN / CALL.
+# Empty number: the whole contact book, best match first.
+dial                    panel --screen dial
+# One digit: prefix-ranked names (School 724665, Rina 7462, Shmuel 746835)
+# outrank the numbers that merely contain a 7 (Mom, Dad, Work).
+dial-matches            panel --screen dial --key digit-7
+# Nothing matches: the typed number is the one row, so CALL always has a
+# target ("Not saved" is the honest second line).
+dial-nomatch            panel --screen dial --key digit-9 --key digit-9 --key digit-9
+# DOWN moves the row selection; the number line keeps the digits and keys.
+dial-selected           panel --screen dial --key digit-0 --key digit-5 --key down
+
 swipe-chat              panel --screen chat --swipe left 120
 swipe-menu              panel --screen menu --swipe left 120
 tap-row3                panel --screen chat --tap 160 217

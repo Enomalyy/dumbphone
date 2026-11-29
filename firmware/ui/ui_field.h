@@ -52,10 +52,15 @@ extern "C" {
 #define UI_FIELD_MT_TIMEOUT_MS 1000 /* multi-tap: a pause this long starts a
                                      * new letter on the same key (the only
                                      * way "ll" is typable)                */
+#define UI_FIELD_NUM_MAX   24   /* digits a dial number may hold (#22) —
+                                 * E.164 is 15; pauses/wait marks need slack */
 
 typedef enum {
     UI_FIELD_MODE_T9 = 0,    /* one press per letter, candidates       */
     UI_FIELD_MODE_ABC,       /* multi-tap: the digit key cycles letters */
+    UI_FIELD_MODE_NUM,       /* the dial field (#22): digits stay digits,
+                              * no ribbon, no space, no candidates; */
+                             /* `*`/`#` are reserved and do nothing     */
 } ui_field_mode_t;
 
 struct ui_field;
@@ -116,6 +121,11 @@ void ui_field_init(ui_field_t *f, t9_t *engine, const t9_dict_t *dict);
 
 /* Clear text and composing state (the mode and the bindings stay). */
 void ui_field_clear(ui_field_t *f);
+
+/* Choose the keyboard mode. A word still being composed is committed first
+ * (nothing typed is lost), then the composing state is reset. Call before
+ * build; the dial page (#22) sets UI_FIELD_MODE_NUM here. */
+void ui_field_set_mode(ui_field_t *f, ui_field_mode_t mode);
 
 /* Build the view under `parent` at (x, y), `w` pixels wide. Idempotent for a
  * second call only in the sense that it does nothing if already built. */

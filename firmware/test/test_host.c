@@ -20,6 +20,8 @@
 #include "hal/hal_storage.h"
 #include "model/chat_model.h"
 #include "model/compose.h"
+#include "model/contacts.h"
+#include "model/dial.h"
 #include "model/messages.h"
 #include "model/search.h"
 #include "model/settings.h"
@@ -2130,6 +2132,134 @@ static void test_search(void)
           "search: hebrew miss");
 }
 
+/* ------------------------------------------------------------------ */
+/* The numeric field mode and the dial matcher (#22).                 */
+/* The dial's number line is the shared editor in NUM mode: digits stay */
+/* digits, no ribbon, no learning; the matcher ranks by number and by  */
+/* the name's T9 key.                                                  */
+/* ------------------------------------------------------------------ */
+
+static void test_field_numeric(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, NULL);
+    ui_field_set_mode(&f, UI_FIELD_MODE_NUM);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_NUM, "dial: numeric mode set");
+
+    for (const char *p = "0521"; *p; p++) {
+        CHECK(ui_field_key(&f, (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')),
+                           0, 0),
+              "dial: a digit is consumed");
+    }
+    CHECK(strcmp(ui_field_text(&f), "0521") == 0,
+          "dial: the digits stay digits");
+    CHECK(ui_field_word(&f)[0] == '\0', "dial: no composing word");
+    CHECK(ui_field_pill_count(&f) == 0 && ui_field_ndigits(&f) == 0,
+          "dial: no T9 query and no ribbon");
+    CHECK(!ui_field_spelling(&f), "dial: nothing is being spelled");
+
+    /* 0 and 1 are DIGITS in a number, not space and punctuation. */
+    CHECK(ui_field_key(&f, HAL_KEY_DIGIT_1, 0, 0), "dial: 1 appends");
+    CHECK(ui_field_key(&f, HAL_KEY_DIGIT_0, 0, 0), "dial: 0 appends");
+    CHECK(strcmp(ui_field_text(&f), "052110") == 0,
+          "dial: 1 and 0 are literal digits here");
+
+    /* `*` and `#` are reserved for #23/#24: consumed, no effect. */
+    CHECK(ui_field_key(&f, HAL_KEY_STAR, 0, 0), "dial: * is consumed");
+    CHECK(ui_field_key(&f, HAL_KEY_HASH, 0, 0), "dial: # is consumed");
+    CHECK(strcmp(ui_field_text(&f), "052110") == 0,
+          "dial: * and # change nothing");
+
+    /* OK and the arrows belong to the page, not the number line. */
+    CHECK(!ui_field_key(&f, HAL_KEY_OK, 0, 0), "dial: OK is the page's");
+    CHECK(!ui_field_key(&f, HAL_KEY_UP, 0, 0), "dial: UP is the list's");
+    CHECK(!ui_field_key(&f, HAL_KEY_DOWN, 0, 0), "dial: DOWN is the list's");
+
+    /* BACK deletes one digit; an empty line yields the key to the page. */
+    CHECK(ui_field_key(&f, HAL_KEY_BACK, 0, 0), "dial: back deletes");
+    CHECK(strcmp(ui_field_text(&f), "05211") == 0, "dial: one digit removed");
+    ui_field_clear(&f);
+    CHECK(!ui_field_key(&f, HAL_KEY_BACK, 0, 0),
+          "dial: back on an empty line leaves");
+
+    /* A number is capped, and the mode switch loses nothing. */
+    for (int i = 0; i < UI_FIELD_NUM_MAX + 6; i++) {
+        ui_field_key(&f, HAL_KEY_DIGIT_1, 0, 0);
+    }
+    CHECK((int)strlen(ui_field_text(&f)) == UI_FIELD_NUM_MAX,
+          "dial: the number line is capped");
+    ui_field_set_mode(&f, UI_FIELD_MODE_T9);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9 &&
+          (int)strlen(ui_field_text(&f)) == UI_FIELD_NUM_MAX,
+          "dial: a mode switch keeps the text");
+}
+
+static void test_dial_matches(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    int hits[MODEL_CONTACTS_MAX];
+
+    int n = model_dial_matches(&e, "", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == model_contacts_count(),
+          "dial: an empty query lists the whole book");
+    CHECK(n > 0 && strcmp(model_contact_name(hits[0]), "Mom") == 0,
+          "dial: the book starts in model order");
+
+    /* 666 is Mom's T9 key: a name found by its digits. */
+    n = model_dial_matches(&e, "666", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 1 && strcmp(model_contact_name(hits[0]), "Mom") == 0,
+          "dial: 666 finds Mom by her name key");
+
+    /* The name-prefix rank sits above every number-substring rank: both Mom
+     * (666) and Netanel (6382635) begin with 6, so they lead. */
+    n = model_dial_matches(&e, "6", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == model_contacts_count() &&
+          strcmp(model_contact_name(hits[0]), "Mom") == 0 &&
+          strcmp(model_contact_name(hits[1]), "Netanel") == 0 &&
+          strcmp(model_contact_name(hits[2]), "Dad") == 0,
+          "dial: the 6-prefixed names outrank the number hits");
+
+    /* The 05x numbers, in contact order. */
+    const char *want05[] = { "Mom", "Dad", "Netanel", "Doctor", "Rina",
+                             "Shmuel" };
+    n = model_dial_matches(&e, "05", hits, MODEL_CONTACTS_MAX);
+    bool ok = n == 6;
+    for (int i = 0; ok && i < n; i++) {
+        ok = strcmp(model_contact_name(hits[i]), want05[i]) == 0;
+    }
+    CHECK(ok, "dial: 05 matches the six 05x contacts in order");
+
+    /* An exact number wins the first row. */
+    n = model_dial_matches(&e, "0521234567", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 1 && strcmp(model_contact_name(hits[0]), "Mom") == 0,
+          "dial: a typed known number ranks Mom first");
+
+    /* Substring ranks: Work's number, then the name keys of Doctor and
+     * Rina (362867, 7462), all containing 62. */
+    n = model_dial_matches(&e, "746", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 2 && strcmp(model_contact_name(hits[0]), "Rina") == 0 &&
+          strcmp(model_contact_name(hits[1]), "Shmuel") == 0,
+          "dial: 746 is Rina then Shmuel by name prefix");
+
+    n = model_dial_matches(&e, "62", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 3 && strcmp(model_contact_name(hits[0]), "Work") == 0 &&
+          strcmp(model_contact_name(hits[1]), "Doctor") == 0 &&
+          strcmp(model_contact_name(hits[2]), "Rina") == 0,
+          "dial: 62 is the number hit then the name hits");
+
+    n = model_dial_matches(&e, "999", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 0, "dial: 999 matches nothing");
+
+    /* Without an engine the name side is off; numbers still match. */
+    n = model_dial_matches(NULL, "666", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 0, "dial: no engine, no name match");
+    n = model_dial_matches(NULL, "05", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 6, "dial: no engine still matches numbers");
+}
+
 int main(void)
 {
     test_ui_text();
@@ -2137,6 +2267,8 @@ int main(void)
     test_key_repeat();
     test_model_chats();
     test_search();
+    test_field_numeric();
+    test_dial_matches();
     test_message_ts();
     test_gram();
     test_sync();

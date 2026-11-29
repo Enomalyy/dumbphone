@@ -503,6 +503,41 @@ static bool backspace(ui_field_t *f)
     return true;
 }
 
+/* The dial field (#22): a digit goes into the number as itself — no T9
+ * candidates, no auto-space, no learning. `*` and `#` are reserved for
+ * #23/#24 and deliberately do nothing here (issue #22's own option); they
+ * are still CONSUMED so a page's keymap never sees them as actions. */
+static bool num_digit(ui_field_t *f, hal_key_t key)
+{
+    if (f->len >= UI_FIELD_NUM_MAX) {
+        return true;   /* a number cannot grow past UI_FIELD_NUM_MAX */
+    }
+    f->text[f->len++] = (char)('0' + (key - HAL_KEY_DIGIT_0));
+    f->text[f->len] = '\0';
+    f->punct_idx = -1;
+    return true;
+}
+
+static bool num_key(ui_field_t *f, hal_key_t key)
+{
+    if (key >= HAL_KEY_DIGIT_0 && key <= HAL_KEY_DIGIT_9) {
+        return num_digit(f, key);
+    }
+    switch (key) {
+    case HAL_KEY_STAR:
+    case HAL_KEY_HASH:
+        return true;               /* reserved: consumed, no effect */
+    case HAL_KEY_BACK:
+        if (f->len == 0) {
+            return false;          /* empty number: let the page leave */
+        }
+        f->text[--f->len] = '\0';  /* ASCII digits: one byte, one digit */
+        return true;
+    default:
+        return false;              /* OK / arrows / END: the page's */
+    }
+}
+
 static void toggle_mode(ui_field_t *f)
 {
     if (f->word[0]) {
@@ -510,6 +545,18 @@ static void toggle_mode(ui_field_t *f)
     }
     f->mode = (f->mode == UI_FIELD_MODE_T9) ? UI_FIELD_MODE_ABC
                                             : UI_FIELD_MODE_T9;
+    word_reset(f);
+}
+
+void ui_field_set_mode(ui_field_t *f, ui_field_mode_t mode)
+{
+    if (!f || f->mode == mode) {
+        return;
+    }
+    if (f->word[0]) {
+        commit_word(f, false);   /* nothing typed is lost on the switch */
+    }
+    f->mode = mode;
     word_reset(f);
 }
 
@@ -684,6 +731,10 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
         return false;
     }
     bool consumed = true;
+
+    if (f->mode == UI_FIELD_MODE_NUM) {
+        return num_key(f, key);
+    }
 
     switch (key) {
     case HAL_KEY_DIGIT_2:

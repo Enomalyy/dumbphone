@@ -32,6 +32,7 @@
 #include "model/transport.h"
 #include "ui_calls.h"
 #include "ui_chat_view.h"
+#include "ui_dial.h"
 #include "ui_fieldlab.h"
 #include "ui_heldpress.h"
 #include "font_pixelify.h"
@@ -345,14 +346,15 @@ static list_page_t *page_lists[UI_PAGE_COUNT];
 enum {
     ROW_CHATLIST = 0, ROW_HOME, ROW_MENU, ROW_DISPLAY, ROW_THEME,
     ROW_FONT, ROW_FONTDETAIL, ROW_SPEEDDIALS, ROW_HELDPRESS, ROW_CALLHIST,
-    ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV, ROW_FIELD,
+    ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV, ROW_FIELD, ROW_DIAL,
 };
-_Static_assert(ROW_FIELD + 1 == UI_SCREEN_COUNT, "one registry row per screen");
+_Static_assert(ROW_DIAL + 1 == UI_SCREEN_COUNT, "one registry row per screen");
 
 /* Forward decls: the input entry point (the soft-key bar re-enters it) and
  * the leaf-page openers, all defined further down. */
 static void on_key(hal_key_t key);
 static void update_softkeys(const keymap_t *km);
+static void show_stub_title(const char *title);
 static void open_stub(page_id_t id);
 static void open_dial(int idx);
 static void open_page(page_id_t id);
@@ -441,6 +443,12 @@ static void do_action(action_t a, hal_key_t key)
         if (screen_stack[stack_top] == UI_SCREEN_HOME) {
             push_screen(UI_SCREEN_CALLHIST);
         }
+        break;
+    case ACT_CALL:
+        /* The dial page's call action (#22): the same activate path OK and
+         * a row tap use, so there is one "place the call" behaviour. Only
+         * the dial page binds this action. */
+        activate();
         break;
     case ACT_NOOP:
     default:                                                  break;
@@ -667,6 +675,15 @@ static lv_obj_t *page_field_build(void)
     return ui_fieldlab_build(content_area);
 }
 
+/* The dial screen (#22): a list page over the contact book with the shared
+ * editor as its number line. */
+static lv_obj_t *page_dial_build(void)
+{
+    list_page_t *p = ui_dial_build(content_area);
+    page_lists[ROW_DIAL] = p;
+    return p ? ui_list_root(p) : NULL;
+}
+
 /* Keymap wrappers — the list pages own their keymap inside their menu_t. */
 static const keymap_t *page_display_keymap(void)   { return &ui_settings_display_page()->keys; }
 static const keymap_t *page_theme_keymap(void)     { return &ui_settings_theme_page()->keys; }
@@ -693,6 +710,40 @@ static const keymap_t *page_field_keymap(void)     { return ui_fieldlab_keymap()
 static bool page_field_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 {
     return ui_fieldlab_key(key, held_ms, now_ms);
+}
+static const keymap_t *page_dial_keymap(void)      { return ui_dial_keymap(); }
+static bool page_dial_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    return ui_dial_key(key, held_ms, now_ms);
+}
+
+/* The dial page's OK / right softkey / CALL: the call is the honest stub the
+ * speed dials open — there is no modem until R5b (issue #22). */
+static void page_dial_activate(void)
+{
+    const char *title = ui_dial_call_title();
+    if (title[0]) {
+        show_stub_title(title);
+    }
+}
+
+/* HOME's digit keys (#22): a TAP opens the dial screen with that digit — a
+ * HOLD is the speed dial (#23), so a held digit is left to the shell (a
+ * configured held-press action wins, and an unconfigured hold still reaches
+ * HOME's ACT_DIAL). */
+static bool page_home_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    (void)now_ms;
+    if (key < HAL_KEY_DIGIT_0 || key > HAL_KEY_DIGIT_9) {
+        return false;
+    }
+    if (held_ms >= UI_LONG_PRESS_MS) {
+        return false;   /* the hold belongs to the speed dial / held press */
+    }
+    char d[2] = { (char)('0' + (key - HAL_KEY_DIGIT_0)), '\0' };
+    ui_dial_open(d);
+    push_screen(UI_SCREEN_DIAL);
+    return true;
 }
 
 /* Activate callbacks — what CENTER / a row tap means on each page. Each
@@ -849,7 +900,7 @@ static void page_menu_on_show(void)
 const ui_page_t ui_pages[] = {
     /* name         id               screen            build                keymap                activate                 cycle                  options              on_show              key                  key_down             repeatable           full_height relayout */
     { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     page_chatlist_on_show, page_chatlist_key,    NULL,                NULL,                false,      NULL },
-    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL,                  page_home_key,        NULL,                NULL,                false,      NULL },
     { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show,     NULL,                 NULL,                NULL,                false,      NULL },
     { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
     { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
@@ -866,6 +917,9 @@ const ui_page_t ui_pages[] = {
      * one repeatable key on it. */
     { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL,                  page_conv_key,        page_conv_key_down,  page_conv_repeatable, true,  ui_chatview_relayout },
     { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        NULL,                  page_field_key,       NULL,                NULL,                false,      NULL },
+    /* The dial screen (#22): the shared editor in NUM mode as the number
+     * line, the key hook owning digits / BACK / END, the rest the list's. */
+    { "dial",       PAGE_DIAL,       UI_SCREEN_DIAL,     page_dial_build,     page_dial_keymap,     page_dial_activate,     NULL,                 ui_opts_dial,         NULL,                  page_dial_key,        NULL,                NULL,                false,      ui_dial_relayout },
 };
 const int ui_page_count = ARRAY_LEN(ui_pages);
 _Static_assert(ARRAY_LEN(ui_pages) == UI_PAGE_COUNT,
@@ -1643,6 +1697,7 @@ static void appearance_apply(void)
     ui_leaf_restyle();
     ui_chatview_restyle();
     ui_fieldlab_restyle();
+    ui_dial_restyle();   /* the dial's number line (#22) */
 }
 
 /* Soft-key bar shown/hidden (spec §14.9): the content area takes the bar's
@@ -1657,6 +1712,7 @@ static void relayout_all(void)
     ui_leaf_relayout();
     ui_chatview_relayout();
     ui_fieldlab_relayout();
+    ui_dial_relayout();  /* the dial's band (#22) */
     ui_sidebar_relayout();
 }
 
