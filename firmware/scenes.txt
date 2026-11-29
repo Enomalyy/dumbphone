@@ -54,17 +54,20 @@ chat-moving             panel --screen chat --menu-style moving --cycle right 1 
 # — the old `settings`, `settings-grid` and `settings-light` frames were
 # deleted with it. The Display/Font pages are reached from the menu: one
 # press (ok) on the category's first row opens Display.
-speeddials              panel --screen speeddials
-heldpress               panel --screen heldpress
+# The one shortcut menu (#23): one row per assignable key (left, right, up,
+# down, 1..9), the assignment in the meta column. The picker is reached with
+# CENTER on a row; the (none) row is the clear action.
+shortcuts               panel --screen shortcuts
+shortcut-picker         panel --screen shortcuts --key down 4 --key ok
+# A hold that navigates: assign New Message to LEFT on the config page, go
+# home and press it — the shortcut, not navigation, is what runs.
+shortcut-arrow          panel --screen shortcuts --key ok --key down 1 --key ok --key end --key left --settle 20
 callhist                panel --screen callhist
 contacts                panel --screen contacts
 lock                    panel --screen lock
 stub                    panel --screen stub
-speeddials-cycled       panel --screen speeddials --activate 1
-heldpress-cycled        panel --screen heldpress --activate 1
-heldpress-action        panel --screen home --key shoulder-l --hold 600
 speeddial-mom           panel --screen home --key digit-1 --hold 800
-# The dial (#22) is a TAP on a digit; the hold above is the speed dial.
+# The dial (#22) is a TAP on a digit; the hold above is the speed dial (#23).
 dial-from-home          panel --screen home --key digit-5
 call-key                panel --screen home --key call
 lock-from-chat          panel --screen chat --key end 2

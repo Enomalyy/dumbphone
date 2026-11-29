@@ -35,6 +35,7 @@
 #include "ui/ui_theme.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_input.h"
+#include "ui/ui_shortcuts.h"
 #include "ui/ui_text.h"
 
 static int n_pass = 0;
@@ -322,6 +323,70 @@ static void test_ui_font_prefs(void)
 /* keys keep factory values, bad versions void the file.              */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* ui_shortcuts — the one shortcut menu (#23)                          */
+/* ------------------------------------------------------------------ */
+
+static void test_shortcuts_ui(void)
+{
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_reset();
+
+    /* Factory: T9-1 calls Mom, T9-2 calls Dad, the arrows are empty. */
+    CHECK(ui_shortcut_contact_for(HAL_KEY_DIGIT_1) == 0,
+          "shortcuts: factory T9-1 is a call to contact 0");
+    CHECK(strcmp(ui_shortcut_contact_name(4), "Mom") == 0,
+          "shortcuts: the call slot names the contact");
+    CHECK(ui_shortcut_page_for(HAL_KEY_DIGIT_1) == PAGE_NONE,
+          "shortcuts: a call slot opens no page");
+    CHECK(ui_shortcut_page_for(HAL_KEY_LEFT) == PAGE_NONE &&
+          ui_shortcut_contact_for(HAL_KEY_LEFT) < 0,
+          "shortcuts: factory arrows are unassigned");
+    CHECK(strcmp(ui_shortcut_text(4), "Mom") == 0,
+          "shortcuts: the row meta is the contact name");
+    CHECK(strcmp(ui_shortcut_text(0), "(none)") == 0,
+          "shortcuts: an empty slot says (none)");
+
+    /* Assign a page to LEFT (slot 0) and read it back as the shell would. */
+    model_settings_set_shortcut(0, MODEL_SK_PAGE, MODEL_SCP_MAP_SEARCH);
+    ui_shortcuts_refresh();
+    CHECK(ui_shortcut_page_for(HAL_KEY_LEFT) == PAGE_MAP_SEARCH,
+          "shortcuts: an assigned arrow opens its page");
+    CHECK(strcmp(ui_shortcut_text(0), "MAPS") == 0,
+          "shortcuts: the meta uses the short page label");
+    CHECK(strcmp(ui_shortcut_key_label(0), "LEFT") == 0 &&
+          strcmp(ui_shortcut_key_label(4), "1") == 0,
+          "shortcuts: the key column names the key");
+
+    /* The picker: open it for slot 1 (RIGHT). Row 0 clears, rows 1..5 are
+     * the pages in model order, then the contact book. */
+    ui_shortcuts_begin_pick(1);
+    menu_t *pk = ui_shortcut_picker_page();
+    CHECK(pk->n_items == 6 + model_contacts_count(),
+          "shortcuts: the picker lists (none) + pages + contacts");
+    CHECK(strcmp(pk->items[0].label, "(none)") == 0 &&
+          strcmp(pk->items[1].label, "New Message") == 0 &&
+          strcmp(pk->items[6].label, model_contact_name(0)) == 0,
+          "shortcuts: picker row order");
+    ui_shortcut_pick(3);   /* row 3 = MODEL_SCP_MAPS is 3? no: row==page */
+    CHECK(model_settings()->shortcut[1].kind == MODEL_SK_PAGE &&
+          model_settings()->shortcut[1].value == 3,
+          "shortcuts: a picker row assigns that page");
+    ui_shortcut_pick(6);   /* first contact */
+    CHECK(model_settings()->shortcut[1].kind == MODEL_SK_CONTACT &&
+          model_settings()->shortcut[1].value == 0,
+          "shortcuts: a contact row assigns the call");
+    CHECK(ui_shortcut_contact_for(HAL_KEY_RIGHT) == 0,
+          "shortcuts: RIGHT now calls contact 0");
+    ui_shortcut_pick(0);
+    CHECK(model_settings()->shortcut[1].kind == MODEL_SK_NONE,
+          "shortcuts: the (none) row clears the slot");
+
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_reset();
+}
+
 static void test_model_settings(void)
 {
     /* The test process starts at the factory defaults. */
@@ -329,7 +394,10 @@ static void test_model_settings(void)
     const model_settings_t *s = model_settings();
     CHECK(s->softkeys == true, "settings: factory softkeys on");
     CHECK(s->menu_style == MODEL_MENU_CAROUSEL, "settings: factory menu carousel");
-    CHECK(strcmp(s->speeddial[0], "Mom") == 0, "settings: factory dial 0 Mom");
+    CHECK(s->shortcut[4].kind == MODEL_SK_CONTACT && s->shortcut[4].value == 0,
+          "settings: factory T9-1 dials contact 0 (Mom)");
+    CHECK(s->shortcut[0].kind == MODEL_SK_NONE,
+          "settings: factory arrows are unassigned");
 
     /* Mutate the live state (each mutator also saves). */
     model_settings_set_menu_style(MODEL_MENU_GRID);
@@ -338,8 +406,11 @@ static void test_model_settings(void)
     model_settings_set_font(0, 3, 32);   /* Headers  Jersey 32 */
     model_settings_set_font(1, 3, 20);   /* Text     Jersey 20 */
     model_settings_set_font(2, 0, 20);   /* Subtext  VT323  20 */
-    model_settings_set_speeddial(2, "Work");
-    model_settings_cycle_heldpress(1);   /* slot 1: none -> new message */
+    /* Shortcuts (#23): a page on RIGHT, a contact on T9-8, then clear LEFT. */
+    model_settings_set_shortcut(1, MODEL_SK_PAGE, MODEL_SCP_NEW_MESSAGE);
+    model_settings_set_shortcut(11, MODEL_SK_CONTACT, 3);
+    model_settings_set_shortcut(0, MODEL_SK_PAGE, MODEL_SCP_CONTACTS);
+    model_settings_set_shortcut(0, MODEL_SK_NONE, 0);
 
     CHECK(model_settings_save() == 0, "settings: save ok");
 
@@ -358,8 +429,14 @@ static void test_model_settings(void)
           "settings: text font round-trip");
     CHECK(s->fonts[2].face == 0 && s->fonts[2].px == 20,
           "settings: subtext font round-trip");
-    CHECK(strcmp(s->speeddial[2], "Work") == 0, "settings: speeddial round-trip");
-    CHECK(s->heldpress[1] == MODEL_HP_NEW_MESSAGE, "settings: heldpress round-trip");
+    CHECK(s->shortcut[1].kind == MODEL_SK_PAGE &&
+          s->shortcut[1].value == MODEL_SCP_NEW_MESSAGE,
+          "settings: shortcut page round-trip");
+    CHECK(s->shortcut[11].kind == MODEL_SK_CONTACT &&
+          s->shortcut[11].value == 3,
+          "settings: shortcut contact round-trip");
+    CHECK(s->shortcut[0].kind == MODEL_SK_NONE,
+          "settings: cleared shortcut round-trip");
     /* Brightness (#21) is on a four-step ladder: only its members are
      * accepted, so a corrupt file cannot leave the lamp at an odd duty. The
      * quick-actions slider (#24) is the continuous path — any duty 0..100. */
@@ -438,7 +515,24 @@ static void test_model_settings(void)
     CHECK(s->fonts[1].face == 4 && s->fonts[1].px == 16,
           "settings: lenient font parsed");
     CHECK(s->brightness == 42, "settings: a continuous duty loads");
-    CHECK(strcmp(s->speeddial[0], "Mom") == 0, "settings: missing keys keep factory");
+    CHECK(s->shortcut[4].kind == MODEL_SK_CONTACT &&
+          s->shortcut[4].value == 0,
+          "settings: missing keys keep factory");
+    model_settings_set_shortcut(0, MODEL_SK_PAGE, MODEL_SCP_COUNT);
+    CHECK(model_settings()->shortcut[0].kind == MODEL_SK_NONE,
+          "settings: out-of-range page refused");
+    model_settings_set_shortcut(0, MODEL_SK_CONTACT, MODEL_CONTACTS_MAX);
+    CHECK(model_settings()->shortcut[0].kind == MODEL_SK_NONE,
+          "settings: out-of-range contact refused");
+    CHECK(model_settings_shortcut_slot(HAL_KEY_LEFT) == 0 &&
+          model_settings_shortcut_slot(HAL_KEY_DIGIT_1) == 4 &&
+          model_settings_shortcut_slot(HAL_KEY_DIGIT_9) == 12,
+          "settings: the shortcut slot table is arrows then 1..9");
+    CHECK(model_settings_shortcut_slot(HAL_KEY_DIGIT_0) < 0 &&
+          model_settings_shortcut_slot(HAL_KEY_STAR) < 0 &&
+          model_settings_shortcut_slot(HAL_KEY_HASH) < 0 &&
+          model_settings_shortcut_slot(HAL_KEY_SHOULDER_L) < 0,
+          "settings: 0, *, # and the shoulders are not assignable");
 
     /* A bad version voids the whole file. */
     const char *badver = "2\nmenu_style=1\n";
@@ -2312,6 +2406,7 @@ int main(void)
     test_store_torn_tail();
     test_ui_font_prefs();
     test_model_settings();
+    test_shortcuts_ui();
     test_t9_dict();
     test_t9_engine();
     test_t9_overlay();

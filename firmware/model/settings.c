@@ -13,8 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "hal/hal_input.h"     /* hal_key_t: the held-press key table */
+#include "hal/hal_input.h"     /* hal_key_t: the shortcut key table */
 #include "hal/hal_storage.h"
+#include "model/contacts.h"     /* MODEL_CONTACTS_MAX: the contact bound */
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -39,12 +40,12 @@ static const model_settings_t g_factory = {
         [1] = { 0, 24 },   /* TEXT    VT323 24      */
         [2] = { 2, 16 },   /* SUBTEXT Pixelify 16   */
     },
-    .speeddial = {
-        [0] = "Mom",
-        [1] = "Dad",
-    },
-    .heldpress = {
-        [0] = MODEL_HP_NEW_MESSAGE,   /* SHOULDER-L: quick compose */
+    .shortcut = {
+        /* Issue #23: the factory keeps the old speed-dial feel — digit 1 is
+         * Mom, digit 2 is Dad. The arrows start empty: an unassigned arrow
+         * keeps navigating (the issue's proposed default). */
+        [4] = { MODEL_SK_CONTACT, 0 },                       /* T9 key 1   */
+        [5] = { MODEL_SK_CONTACT, 1 },                       /* T9 key 2   */
     },
 };
 
@@ -202,86 +203,37 @@ void model_settings_set_font(int role, uint8_t face, uint8_t px)
     save();
 }
 
-void model_settings_set_speeddial(uint8_t i, const char *name)
+void model_settings_set_shortcut(int slot, uint8_t kind, uint8_t value)
 {
-    if (i >= MODEL_SETTINGS_SPEEDDIAL_N || !name) {
+    if (slot < 0 || slot >= MODEL_SETTINGS_SHORTCUT_N || kind >= MODEL_SK_COUNT) {
         return;
     }
-    snprintf(g_settings.speeddial[i], sizeof g_settings.speeddial[i],
-             "%.*s", MODEL_SETTINGS_NAME_LEN - 1, name);
+    if (kind == MODEL_SK_PAGE && value >= MODEL_SCP_COUNT) {
+        return;
+    }
+    if (kind == MODEL_SK_CONTACT && value >= MODEL_CONTACTS_MAX) {
+        return;
+    }
+    g_settings.shortcut[slot].kind  = kind;
+    g_settings.shortcut[slot].value = kind == MODEL_SK_NONE ? 0 : value;
     save();
 }
 
-/* The preset names a dial can cycle through (domain data: what a speed
- * dial is allowed to be). */
-static const char *const g_sd_presets[] = {
-    "", "Mom", "Dad", "Work", "Doctor", "School", "Friend", "Family",
-    "Emergency",
-};
-#define N_SD_PRESETS ((int)(sizeof g_sd_presets / sizeof g_sd_presets[0]))
-
-void model_settings_cycle_speeddial(uint8_t i)
-{
-    if (i >= MODEL_SETTINGS_SPEEDDIAL_N) {
-        return;
-    }
-    int cur = 0;   /* unknown value: treat as the first preset */
-    for (int p = 0; p < N_SD_PRESETS; p++) {
-        if (strcmp(g_settings.speeddial[i], g_sd_presets[p]) == 0) {
-            cur = p;
-            break;
-        }
-    }
-    snprintf(g_settings.speeddial[i], sizeof g_settings.speeddial[i], "%s",
-             g_sd_presets[(cur + 1) % N_SD_PRESETS]);
-    save();
-}
-
-void model_settings_set_heldpress(uint8_t i, uint8_t action)
-{
-    if (i >= MODEL_SETTINGS_HELDPRESS_N || action >= MODEL_HP_COUNT) {
-        return;
-    }
-    g_settings.heldpress[i] = action;
-    save();
-}
-
-/* The preset actions a slot can cycle through, in cycle order. */
-static const uint8_t g_hp_presets[] = {
-    MODEL_HP_NONE, MODEL_HP_NEW_MESSAGE, MODEL_HP_NEW_CALL,
-    MODEL_HP_MAP_SEARCH, MODEL_HP_CALL_HISTORY, MODEL_HP_CONTACTS,
-};
-#define N_HP_PRESETS ((int)(sizeof g_hp_presets / sizeof g_hp_presets[0]))
-
-void model_settings_cycle_heldpress(uint8_t i)
-{
-    if (i >= MODEL_SETTINGS_HELDPRESS_N) {
-        return;
-    }
-    int cur = 0;   /* unknown value: treat as none */
-    for (int p = 0; p < N_HP_PRESETS; p++) {
-        if (g_settings.heldpress[i] == g_hp_presets[p]) {
-            cur = p;
-            break;
-        }
-    }
-    g_settings.heldpress[i] = g_hp_presets[(cur + 1) % N_HP_PRESETS];
-    save();
-}
-
-/* The configurable keys, in slot order (the sub-page's row order). */
-static const int g_hp_keys[MODEL_SETTINGS_HELDPRESS_N] = {
-    HAL_KEY_SHOULDER_L, HAL_KEY_SHOULDER_R,
-    HAL_KEY_UP,         HAL_KEY_DOWN,
-    HAL_KEY_DIGIT_0, HAL_KEY_DIGIT_1, HAL_KEY_DIGIT_2, HAL_KEY_DIGIT_3,
-    HAL_KEY_DIGIT_4, HAL_KEY_DIGIT_5, HAL_KEY_DIGIT_6, HAL_KEY_DIGIT_7,
-    HAL_KEY_DIGIT_8, HAL_KEY_DIGIT_9, HAL_KEY_STAR,   HAL_KEY_HASH,
+/* The assignable keys, in slot order (the config page's row order): the
+ * four d-pad arrows, then T9 1..9. 0, * and # have other jobs (quick
+ * actions, T9 modifiers) and the shoulders keep options/back — the issue's
+ * own key map leaves exactly the arrows and 1..9. */
+static const int g_sc_keys[MODEL_SETTINGS_SHORTCUT_N] = {
+    HAL_KEY_LEFT, HAL_KEY_RIGHT, HAL_KEY_UP, HAL_KEY_DOWN,
+    HAL_KEY_DIGIT_1, HAL_KEY_DIGIT_2, HAL_KEY_DIGIT_3,
+    HAL_KEY_DIGIT_4, HAL_KEY_DIGIT_5, HAL_KEY_DIGIT_6,
+    HAL_KEY_DIGIT_7, HAL_KEY_DIGIT_8, HAL_KEY_DIGIT_9,
 };
 
-int model_settings_heldpress_slot(int hal_key)
+int model_settings_shortcut_slot(int hal_key)
 {
-    for (int i = 0; i < MODEL_SETTINGS_HELDPRESS_N; i++) {
-        if (g_hp_keys[i] == hal_key) {
+    for (int i = 0; i < MODEL_SETTINGS_SHORTCUT_N; i++) {
+        if (g_sc_keys[i] == hal_key) {
             return i;
         }
     }
@@ -342,11 +294,9 @@ int model_settings_save(void)
         app(buf, sizeof buf, &off, "%s=%u:%u\n", k, s->fonts[r].face,
             s->fonts[r].px);
     }
-    for (int i = 0; i < MODEL_SETTINGS_SPEEDDIAL_N; i++) {
-        app(buf, sizeof buf, &off, "speeddial_%d=%s\n", i, s->speeddial[i]);
-    }
-    for (int i = 0; i < MODEL_SETTINGS_HELDPRESS_N; i++) {
-        app(buf, sizeof buf, &off, "heldpress_%d=%u\n", i, s->heldpress[i]);
+    for (int i = 0; i < MODEL_SETTINGS_SHORTCUT_N; i++) {
+        app(buf, sizeof buf, &off, "shortcut_%d=%u:%u\n", i,
+            s->shortcut[i].kind, s->shortcut[i].value);
     }
     return hal_storage_write_file(HAL_STORAGE_USER, SETTINGS_FILE, buf,
                                   (size_t)off);
@@ -424,19 +374,23 @@ int model_settings_load(void)
                     g_settings.fonts[r].face = face;
                     g_settings.fonts[r].px = px;
                 }
-            } else if (strncmp(key, "speeddial_", 10) == 0) {
-                int i = atoi(key + 10);
-                if (i >= 0 && i < MODEL_SETTINGS_SPEEDDIAL_N) {
-                    snprintf(g_settings.speeddial[i],
-                             sizeof g_settings.speeddial[i], "%.*s",
-                             MODEL_SETTINGS_NAME_LEN - 1, val);
-                }
-            } else if (strncmp(key, "heldpress_", 10) == 0) {
-                int i = atoi(key + 10);
-                v = atoi(val);
-                if (i >= 0 && i < MODEL_SETTINGS_HELDPRESS_N &&
-                    v >= 0 && v < MODEL_HP_COUNT) {
-                    g_settings.heldpress[i] = (uint8_t)v;
+            } else if (strncmp(key, "shortcut_", 9) == 0) {
+                int i = atoi(key + 9);
+                unsigned kind, value;
+                if (i >= 0 && i < MODEL_SETTINGS_SHORTCUT_N &&
+                    sscanf(val, "%u:%u", &kind, &value) == 2 &&
+                    kind < MODEL_SK_COUNT && value < 255) {
+                    /* Validate through the setter's rules, without saving:
+                     * a corrupt file cannot install an out-of-range page or
+                     * contact. */
+                    if ((kind == MODEL_SK_PAGE && value >= MODEL_SCP_COUNT) ||
+                        (kind == MODEL_SK_CONTACT && value >= MODEL_CONTACTS_MAX)) {
+                        /* ignored */
+                    } else {
+                        g_settings.shortcut[i].kind = (uint8_t)kind;
+                        g_settings.shortcut[i].value =
+                            kind == MODEL_SK_NONE ? 0 : (uint8_t)value;
+                    }
                 }
             }
             /* unknown keys: ignored */

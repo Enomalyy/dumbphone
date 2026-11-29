@@ -45,16 +45,18 @@ static lv_obj_t *g_motif;
 static lv_obj_t *g_hint;
 
 /* HOME's contextual keymap (spec §2/§4): CENTER opens the MAIN MENU,
- * T9 1-9 are speed dials, CALL goes straight to Calls. Nothing behind
- * SHOULDER-R — there is no previous page from HOME. */
+ * CALL goes straight to Calls. Nothing behind SHOULDER-R — there is no
+ * previous page from HOME. T9 digits and the arrows are handled by HOME's
+ * raw-key hook (ui_shell.c): a digit tap opens the dial (#22), a digit hold
+ * is a shortcut, and an ASSIGNED arrow fires its shortcut (#23). */
 static const keymap_t km_home = {
     .shoulder_l = ACT_OPEN_OPTIONS,
     .shoulder_r = ACT_NOOP,
     .center     = ACT_ACTIVATE,   /* opens the MAIN MENU (shell) */
     .call       = ACT_CALL_APP,   /* straight to Call History    */
     .end        = ACT_NOOP,       /* already home; 2nd END locks (shell state machine) */
-    .t9         = { ACT_DIAL, ACT_DIAL, ACT_DIAL, ACT_DIAL, ACT_DIAL,
-                    ACT_DIAL, ACT_DIAL, ACT_DIAL, ACT_DIAL,
+    .t9         = { ACT_NOOP, ACT_NOOP, ACT_NOOP, ACT_NOOP, ACT_NOOP,
+                    ACT_NOOP, ACT_NOOP, ACT_NOOP, ACT_NOOP,
                     ACT_NOOP, ACT_NOOP, ACT_NOOP },
 };
 

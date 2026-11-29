@@ -26,6 +26,7 @@
 
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
+#include "model/contacts.h"   /* a shortcut that calls reads the book (#23)    */
 #include "model/messages.h"   /* ui_msg_set_clock: a frozen run stamps the seed */
 #include "model/settings.h"   /* the ringer glyph (#24) */
 #include "model/store.h"
@@ -35,7 +36,6 @@
 #include "ui_chat_view.h"
 #include "ui_dial.h"
 #include "ui_fieldlab.h"
-#include "ui_heldpress.h"
 #include "font_pixelify.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
@@ -50,7 +50,7 @@
 #include "ui_quick.h"
 #include "ui_sidebar.h"
 #include "ui_settings.h"
-#include "ui_speeddial.h"
+#include "ui_shortcuts.h"
 #include "ui_shell.h"
 #include "ui_theme.h"
 #include "ui_icons.h"
@@ -363,7 +363,7 @@ static list_page_t *page_lists[UI_PAGE_COUNT];
 /* Row positions in ui_pages[] (one row per screen — see pages_selfcheck). */
 enum {
     ROW_CHATLIST = 0, ROW_HOME, ROW_MENU, ROW_DISPLAY, ROW_THEME,
-    ROW_FONT, ROW_FONTDETAIL, ROW_SPEEDDIALS, ROW_HELDPRESS, ROW_CALLHIST,
+    ROW_FONT, ROW_FONTDETAIL, ROW_SHORTCUTS, ROW_SHORTCUT_PICK, ROW_CALLHIST,
     ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV, ROW_FIELD, ROW_DIAL,
 };
 _Static_assert(ROW_DIAL + 1 == UI_SCREEN_COUNT, "one registry row per screen");
@@ -374,7 +374,9 @@ static void on_key(hal_key_t key);
 static void update_softkeys(const keymap_t *km);
 static void show_stub_title(const char *title);
 static void open_stub(page_id_t id);
-static void open_dial(int idx);
+static void open_call_stub(int contact);
+static bool fire_shortcut(hal_key_t key);
+static bool fire_shortcut_check(hal_key_t key);
 static void open_page(page_id_t id);
 static void relayout_all(void);
 static void fit_frame_to(const ui_page_t *pg);
@@ -421,8 +423,9 @@ static void move_selection(int step)
     }
 }
 
-/* `key` is the physical key that produced the action: ACT_DIAL needs it to
- * find its speed-dial slot; every other action ignores it. */
+/* `key` is the physical key that produced the action (kept for callers that
+ * care); the shortcut dispatch that used to live here moved to
+ * fire_shortcut(), because a digit HOLD is a shortcut (#23). */
 static void do_action(action_t a, hal_key_t key)
 {
     switch (a) {
@@ -435,16 +438,6 @@ static void do_action(action_t a, hal_key_t key)
         /* SHOULDER-L: the context-sensitive sidebar for THIS page. */
         ui_sidebar_open_for(screen_stack[stack_top]);
         update_softkeys(ui_sidebar_keymap());   /* legend follows the overlay */
-        break;
-    case ACT_DIAL:
-        /* T9 keys 1..9 are contiguous in hal_key_t; the slot index is the
-         * key minus DIGIT_1. Empty slots are inert. */
-        if (key >= HAL_KEY_DIGIT_1 && key <= HAL_KEY_DIGIT_9) {
-            int idx = (int)(key - HAL_KEY_DIGIT_1);
-            if (ui_speeddial_set((uint8_t)idx)) {
-                open_dial(idx);
-            }
-        }
         break;
     case ACT_CYCLE_CAT_PREV:
     case ACT_CYCLE_CAT_NEXT: {
@@ -634,19 +627,20 @@ static lv_obj_t *page_fontdetail_build(void)
     return p ? ui_list_root(p) : NULL;
 }
 
-/* Speed-dial sub-page — a canonical list page over ui_speeddial's menu_t. */
-static lv_obj_t *page_speeddial_build(void)
+/* The one shortcut menu (#23) — a canonical list page over ui_shortcuts'
+ * menu_t: one row per assignable key, its live assignment in the meta. */
+static lv_obj_t *page_shortcuts_build(void)
 {
-    list_page_t *p = ui_list_build(content_area, ui_speeddial_page());
-    page_lists[ROW_SPEEDDIALS] = p;
+    list_page_t *p = ui_list_build(content_area, ui_shortcuts_page());
+    page_lists[ROW_SHORTCUTS] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
-/* Held-press sub-page — a canonical list page over ui_heldpress' menu_t. */
-static lv_obj_t *page_heldpress_build(void)
+/* Shortcuts > a key: the assignment picker (#23). */
+static lv_obj_t *page_shortcutpick_build(void)
 {
-    list_page_t *p = ui_list_build(content_area, ui_heldpress_page());
-    page_lists[ROW_HELDPRESS] = p;
+    list_page_t *p = ui_list_build(content_area, ui_shortcut_picker_page());
+    page_lists[ROW_SHORTCUT_PICK] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -707,8 +701,8 @@ static const keymap_t *page_display_keymap(void)   { return &ui_settings_display
 static const keymap_t *page_theme_keymap(void)     { return &ui_settings_theme_page()->keys; }
 static const keymap_t *page_font_keymap(void)      { return &ui_settings_font_page()->keys; }
 static const keymap_t *page_fontdetail_keymap(void) { return &ui_settings_font_role_page()->keys; }
-static const keymap_t *page_speeddial_keymap(void) { return &ui_speeddial_page()->keys; }
-static const keymap_t *page_heldpress_keymap(void) { return &ui_heldpress_page()->keys; }
+static const keymap_t *page_shortcuts_keymap(void) { return &ui_shortcuts_page()->keys; }
+static const keymap_t *page_shortcutpick_keymap(void) { return &ui_shortcut_picker_page()->keys; }
 static const keymap_t *page_callhist_keymap(void)  { return &ui_calls_history_page()->keys; }
 static const keymap_t *page_contacts_keymap(void)  { return &ui_calls_contacts_page()->keys; }
 static const keymap_t *page_conv_keymap(void)      { return ui_chatview_keymap(); }
@@ -745,18 +739,22 @@ static void page_dial_activate(void)
     }
 }
 
-/* HOME's digit keys (#22): a TAP opens the dial screen with that digit — a
- * HOLD is the speed dial (#23), so a held digit is left to the shell (a
- * configured held-press action wins, and an unconfigured hold still reaches
- * HOME's ACT_DIAL). */
+/* HOME's key hook. Digits (#22): a TAP opens the dial screen with that
+ * digit; a HOLD is the shortcut (#23), so a held digit is left to the shell
+ * (which fires the assignment, if any). Arrows (#23): an ASSIGNED arrow
+ * fires its shortcut on a plain press and no longer navigates — the issue's
+ * settled rule; an unassigned arrow is untouched. */
 static bool page_home_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 {
     (void)now_ms;
+    if (key >= HAL_KEY_UP && key <= HAL_KEY_RIGHT) {
+        return fire_shortcut(key);   /* true only when one is assigned */
+    }
     if (key < HAL_KEY_DIGIT_0 || key > HAL_KEY_DIGIT_9) {
         return false;
     }
     if (held_ms >= UI_LONG_PRESS_MS) {
-        return false;   /* the hold belongs to the speed dial / held press */
+        return false;   /* the hold belongs to the shortcut (#23) */
     }
     char d[2] = { (char)('0' + (key - HAL_KEY_DIGIT_0)), '\0' };
     ui_dial_open(d);
@@ -885,18 +883,37 @@ static void page_fontdetail_activate(void)
     ui_list_refresh(p);
 }
 
-static void page_speeddial_activate(void)
+/* Shortcuts (#23): CENTER on a key row arms the picker for it and opens it;
+ * CENTER in the picker assigns and comes back. Both refresh the rows —
+ * the config rows read the model live. */
+static void page_shortcuts_activate(void)
 {
-    list_page_t *p = page_lists[ROW_SPEEDDIALS];
-    ui_speeddial_cycle(ui_list_sel(p));
-    ui_list_refresh(p);
+    list_page_t *p = page_lists[ROW_SHORTCUTS];
+    ui_shortcuts_begin_pick(ui_list_sel(p));
+    open_page(PAGE_SHORTCUT_PICK);
 }
 
-static void page_heldpress_activate(void)
+static void page_shortcuts_on_show(void)
 {
-    list_page_t *p = page_lists[ROW_HELDPRESS];
-    ui_heldpress_cycle(ui_list_sel(p));
-    ui_list_refresh(p);
+    ui_shortcuts_refresh();
+    if (page_lists[ROW_SHORTCUTS]) {
+        ui_list_refresh(page_lists[ROW_SHORTCUTS]);
+    }
+}
+
+static void page_shortcutpick_on_show(void)
+{
+    ui_shortcut_picker_refresh();
+    if (page_lists[ROW_SHORTCUT_PICK]) {
+        ui_list_refresh(page_lists[ROW_SHORTCUT_PICK]);
+    }
+}
+
+static void page_shortcutpick_activate(void)
+{
+    list_page_t *p = page_lists[ROW_SHORTCUT_PICK];
+    ui_shortcut_pick(ui_list_sel(p));
+    go_back();   /* back to the key list; its on_show re-reads the model */
 }
 
 /* Category-strip cycling (the d-pad L/R and the horizontal swipe both land
@@ -924,8 +941,8 @@ const ui_page_t ui_pages[] = {
     { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
     { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show,     NULL,                 NULL,                NULL,                false,      NULL },
     { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL,               NULL,                NULL,                false,      NULL },
-    { "speeddials", PAGE_SPEED_DIALS,UI_SCREEN_SPEEDDIALS,page_speeddial_build,page_speeddial_keymap,page_speeddial_activate,NULL,                ui_opts_speeddial,    NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
-    { "heldpress",  PAGE_HELD_PRESS, UI_SCREEN_HELDPRESS,page_heldpress_build,page_heldpress_keymap,page_heldpress_activate,NULL,               ui_opts_heldpress,    NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    { "shortcuts",  PAGE_SHORTCUTS,  UI_SCREEN_SHORTCUTS,page_shortcuts_build,page_shortcuts_keymap,page_shortcuts_activate,NULL,                ui_opts_shortcuts,    page_shortcuts_on_show,NULL,                 NULL,                NULL,                false,      NULL },
+    { "shortcutpick",PAGE_SHORTCUT_PICK,UI_SCREEN_SHORTCUT_PICK,page_shortcutpick_build,page_shortcutpick_keymap,page_shortcutpick_activate,NULL,ui_opts_shortcuts,    page_shortcutpick_on_show,NULL,               NULL,                NULL,                false,      NULL },
     { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  NULL,                   NULL,                 ui_opts_callhist,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
     { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  NULL,                   NULL,                 ui_opts_contacts,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
     { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
@@ -1032,12 +1049,37 @@ static void open_stub(page_id_t id)
     show_stub_title(ui_leaf_stub_title_for(id));
 }
 
-/* A speed dial's call screen: the stub titled with the contact name. The
- * real call/compose flow arrives later — the charter's bar is that the
+/* A shortcut's call screen: the stub titled with the contact name (#23).
+ * The real call flow arrives with the modem — the charter's bar is that the
  * wiring works. */
-static void open_dial(int idx)
+static void open_call_stub(int contact)
 {
-    show_stub_title(ui_speeddial_name((uint8_t)idx));
+    show_stub_title(model_contact_name(contact));
+}
+
+/* Does `key` carry a shortcut assignment (#23)? Read-only — used by the
+ * repeat gate, which must not run the assignment. */
+static bool fire_shortcut_check(hal_key_t key)
+{
+    return ui_shortcut_page_for(key) != PAGE_NONE ||
+           ui_shortcut_contact_for(key) >= 0;
+}
+
+/* Fire whatever `key` is assigned (#23). Returns true when the assignment
+ * ran. A page assignment opens that page; a contact assignment dials it. */
+static bool fire_shortcut(hal_key_t key)
+{
+    page_id_t pg = ui_shortcut_page_for(key);
+    if (pg != PAGE_NONE) {
+        open_page(pg);
+        return true;
+    }
+    int contact = ui_shortcut_contact_for(key);
+    if (contact >= 0) {
+        open_call_stub(contact);
+        return true;
+    }
+    return false;
 }
 
 void ui_shell_show_stub(page_id_t id)
@@ -1216,17 +1258,18 @@ void ui_shell_show_screen(ui_screen_id_t id)
 }
 
 /* What a completed key press means (ui_input.c measures it and hands the
- * duration here — spec §2: held presses = custom actions). A configurable
- * key held >= UI_LONG_PRESS_MS opens its configured page (ui_heldpress) and
- * suppresses the short-press action; every other key (unconfigured long
- * press, all short presses) behaves exactly as before. */
-/* KEY_UP intent, in order: the lock gate first (spec §1: while LOCKED only
+ * duration here — spec §2: held presses = custom actions). A digit with a
+ * shortcut assignment fires it on a HOLD (#23); an unassigned hold behaves
+ * exactly as before.
+ *
+ * KEY_UP intent, in order: the lock gate first (spec §1: while LOCKED only
  * the keypad unlocks — every other key and every long press is inert), then
- * a configured long press, then the ordinary short press. */
-/* §14.8: may this key start repeating right now? UP/DOWN only, never while
- * locked (the lock gate owns that state), and never for a key with a
- * configured held-press target — an explicit user binding wins over implicit
- * repeat (decisions §16.2). */
+ * the shortcut hold, then the ordinary short press.
+ *
+ * §14.8: may this key start repeating right now? UP/DOWN only, never while
+ * locked (the lock gate owns that state), and never for an arrow ASSIGNED a
+ * shortcut on HOME — there the assignment takes over that arrow (#23:
+ * navigation is what an arrow does, so a binding replaces it). */
 static bool can_repeat_key(hal_key_t key)
 {
     if (is_locked()) {
@@ -1247,7 +1290,12 @@ static bool can_repeat_key(hal_key_t key)
     if (key != HAL_KEY_UP && key != HAL_KEY_DOWN) {
         return false;
     }
-    return ui_heldpress_target(key) == PAGE_NONE;
+    /* On HOME an assigned arrow fires instead of navigating (#23); on every
+     * other page the arrows keep their meaning, so they still repeat there. */
+    if (screen_stack[stack_top] == UI_SCREEN_HOME && fire_shortcut_check(key)) {
+        return false;
+    }
+    return true;
 }
 
 /* §14.8: the repeat step — exactly what a short press of the key would do:
@@ -1310,14 +1358,13 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
             return;
         }
     }
-    page_id_t hp = ui_heldpress_target(key);
-    if (held_ms >= UI_LONG_PRESS_MS && hp != PAGE_NONE) {
-        open_page(hp);   /* configured long press: the custom action */
+    if (held_ms >= UI_LONG_PRESS_MS && fire_shortcut(key)) {
+        /* configured long press (#23): the custom action already ran */
     } else if (key == HAL_KEY_DIGIT_0 && held_ms >= UI_LONG_PRESS_MS) {
         /* #24: a HELD `0` opens the quick-actions sheet on every screen whose
-         * pad has not already taken it — a configured held-press binding
-         * still wins (it went first), and a page that types (the field, the
-         * dial) consumed the key above. */
+         * pad has not already taken it — a configured shortcut still wins (it
+         * went first), and a page that types (the field, the dial) consumed
+         * the key above. */
         ui_quick_open();
     } else if (key == HAL_KEY_DIGIT_0 && !ui_sidebar_is_open() &&
                screen_stack[stack_top] != UI_SCREEN_HOME) {

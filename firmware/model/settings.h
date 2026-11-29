@@ -2,10 +2,11 @@
  * settings.h — user-configurable phone state (spec §16.4).
  *
  * The ONE place settings live: menu style, call preference, theme, the
- * three font roles, the softkey bar, the nine speed dials and the sixteen
- * held-press bindings. The UI reads it and writes it; no page module owns a
- * copy. Persistence through hal_storage (USER partition) is declared here
- * and implemented in settings.c.
+ * three font roles, the softkey bar and the thirteen shortcuts (issue #23:
+ * one assignment per assignable key — the four arrows and T9 1..9). The UI
+ * reads it and writes it; no page module owns a copy. Persistence through
+ * hal_storage (USER partition) is declared here and implemented in
+ * settings.c.
  *
  * Model values are plain C — no LVGL, no ui/ headers. Where a value maps to
  * a UI enum (theme id, menu style, font face), the numeric values are
@@ -16,10 +17,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define MODEL_SETTINGS_SPEEDDIAL_N  9
-#define MODEL_SETTINGS_HELDPRESS_N  16
+#define MODEL_SETTINGS_SHORTCUT_N  13   /* L, R, UP, DOWN + T9 1..9 (#23) */
 #define MODEL_SETTINGS_FONT_ROLES   3
-#define MODEL_SETTINGS_NAME_LEN     16
 
 typedef enum {
     MODEL_THEME_DARK = 0,
@@ -61,17 +60,35 @@ typedef enum {
     MODEL_SOUND_COUNT
 } model_sound_mode_t;
 
-/* What a long press does. The UI maps each action to the page that
- * implements it (ui_heldpress.c). */
+/* A shortcut's assignment kind (issue #23). NONE = the key keeps its normal
+ * behaviour; PAGE = open a page; CONTACT = call that contact (speed dial).
+ * The UI maps each to what actually happens (ui_shortcuts.c). */
 typedef enum {
-    MODEL_HP_NONE = 0,
-    MODEL_HP_NEW_MESSAGE,
-    MODEL_HP_NEW_CALL,
-    MODEL_HP_MAP_SEARCH,
-    MODEL_HP_CALL_HISTORY,
-    MODEL_HP_CONTACTS,
-    MODEL_HP_COUNT
-} model_heldpress_t;
+    MODEL_SK_NONE = 0,
+    MODEL_SK_PAGE,
+    MODEL_SK_CONTACT,
+    MODEL_SK_COUNT
+} model_shortcut_kind_t;
+
+/* The pages a shortcut may open (the page registry subset reachable from
+ * the model layer; the UI maps each to its page_id_t). */
+typedef enum {
+    MODEL_SCP_NONE = 0,
+    MODEL_SCP_NEW_MESSAGE,
+    MODEL_SCP_NEW_CALL,
+    MODEL_SCP_MAP_SEARCH,
+    MODEL_SCP_CALL_HISTORY,
+    MODEL_SCP_CONTACTS,
+    MODEL_SCP_COUNT
+} model_shortcut_page_t;
+
+/* One assignable key's assignment. `value` is a model_shortcut_page_t when
+ * kind is PAGE and a model contact index when kind is CONTACT; ignored
+ * otherwise. */
+typedef struct {
+    uint8_t kind;
+    uint8_t value;
+} model_shortcut_t;
 
 /* A font role's choice: face id + pixel size. Face ids follow the ui_face_t
  * order (ui/ui_theme.h); the UI casts at the boundary. */
@@ -98,8 +115,7 @@ typedef struct {
     uint8_t volume;                  /* media/ringer volume percent, 0..100 */
     bool    softkeys;                /* action bar shown   */
     model_font_pref_t fonts[MODEL_SETTINGS_FONT_ROLES];
-    char     speeddial[MODEL_SETTINGS_SPEEDDIAL_N][MODEL_SETTINGS_NAME_LEN];
-    uint8_t  heldpress[MODEL_SETTINGS_HELDPRESS_N];      /* model_heldpress_t */
+    model_shortcut_t shortcut[MODEL_SETTINGS_SHORTCUT_N];
 } model_settings_t;
 
 /* The live settings — one home for every value the user can change. Seeded
@@ -132,14 +148,15 @@ void model_settings_cycle_sound(void);
 void model_settings_set_volume(uint8_t percent);
 void model_settings_set_softkeys(bool shown);
 void model_settings_set_font(int role, uint8_t face, uint8_t px);
-void model_settings_set_speeddial(uint8_t i, const char *name);
-void model_settings_cycle_speeddial(uint8_t i);
-void model_settings_set_heldpress(uint8_t i, uint8_t action);
-void model_settings_cycle_heldpress(uint8_t i);
 
-/* Which held-press slot a physical key owns: 0..15, or -1 for keys with no
- * binding (the HAL key table lives here — it is domain data, not UI). */
-int model_settings_heldpress_slot(int hal_key);
+/** Assign a shortcut slot (issue #23). Out-of-range slots, kinds, page
+ * codes and contact indices are ignored; MODEL_SK_NONE clears the slot. */
+void model_settings_set_shortcut(int slot, uint8_t kind, uint8_t value);
+
+/* Which shortcut slot a physical key owns: 0..12 (L, R, UP, DOWN, 1..9), or
+ * -1 for a key with no assignment (the HAL key table lives here — it is
+ * domain data, not UI). 0, *, # have other jobs and are not assignable. */
+int model_settings_shortcut_slot(int hal_key);
 
 /* Persistence (hal_storage, USER partition, file "settings"): load replaces
  * the live state with what is stored (factory defaults when the file is

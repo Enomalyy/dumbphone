@@ -75,8 +75,7 @@ static const menu_item_t cat_maps[] = {
 static menu_item_t cat_settings[] = {
     { .label = "Display",         .icon = I_PALETTE, .target = PAGE_DISPLAY },
     { .label = "Call Preference", .icon = I_PHONE,   .target = PAGE_NONE },
-    { .label = "Speed Dials",     .icon = I_USER,    .target = PAGE_SPEED_DIALS },
-    { .label = "Held Presses",    .icon = I_BOLT,    .target = PAGE_HELD_PRESS },
+    { .label = "Shortcuts",       .icon = I_BOLT,    .target = PAGE_SHORTCUTS },
 };
 
 /* The settings row (a setting_id_t) each SETTINGS-category item stands for,
@@ -85,8 +84,7 @@ static menu_item_t cat_settings[] = {
 static const setting_id_t cat_settings_rows[] = {
     SETTING_DISPLAY,
     SETTING_CALL_PREF,
-    SETTING_SPEED_DIALS,
-    SETTING_HELD_PRESS,
+    SETTING_SHORTCUTS,
 };
 
 #define ARRAY_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))

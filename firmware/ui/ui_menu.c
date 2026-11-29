@@ -966,6 +966,12 @@ void ui_list_refresh(list_page_t *p)
     if (!p) {
         return;
     }
+    /* A page whose title is data re-reads it here (the picker names the key
+     * it is assigning, #23; the Font role page names its role). A category
+     * page's banner belongs to the category switch. */
+    if (p->title_lbl && p->m->n_cats == 0 && p->m->title) {
+        lv_label_set_text(p->title_lbl, p->m->title);
+    }
     rebuild_rows(p);
     ensure_visible(p);
 }

@@ -36,8 +36,7 @@ extern "C" {
 typedef enum {
     SETTING_DISPLAY = 0,      /* sub-page: appearance           */
     SETTING_CALL_PREF,        /* prefer WhatsApp | standard     */
-    SETTING_SPEED_DIALS,      /* sub-page: T9 1..9 names        */
-    SETTING_HELD_PRESS,       /* sub-page: long-press remap     */
+    SETTING_SHORTCUTS,        /* sub-page: arrows + T9 1..9 (#23) */
     N_SETTINGS
 } setting_id_t;
 

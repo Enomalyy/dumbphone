@@ -84,7 +84,7 @@ build-web:
 # Panel geometry comes from the geom variable (see top of file):
 # just geom=480x800 shot-desktop chat. Shot mode freezes the clock at 20:36,
 # so frames are reproducible at any time.
-# screens: chat|menu|settings|speeddials|heldpress|callhist|contacts|stub|lock.
+# screens: chat|menu|settings|shortcuts|shortcutpick|callhist|contacts|stub|lock.
 # cycledir/cyclen inject d-pad presses before the shot, to land a carousel
 # category (e.g. just shot-desktop chat right 1 -> FAMILY). cyclen=0 = none.
 # activate=N injects N full CENTER presses (e.g. toggle a settings row).

@@ -22,9 +22,9 @@ extern "C" {
  * through the main menu's MESSAGING category. MENU is the main-menu
  * category carousel, opened from HOME by CENTER. DISPLAY is the appearance
  * page of the menu's SETTINGS category (theme/font/menu/bar); SPEEDDIALS is
- * the speed-dial config sub-page (T9 1..9 names). HELDPRESS is the
- * held-press key config sub-page
- * (long-press remap, spec §2). CALLHIST / CONTACTS are the Calls
+ * the shortcut config page (issue #23: the four arrows + T9 1..9, each
+ * opening a page or calling a contact) and its picker. CALLHIST / CONTACTS
+ * are the Calls
  * category's real pages (spec §2): the recent-calls list and the contacts
  * list. STUB is a generic leaf page for menu items whose real content
  * arrives in a later leg.
@@ -37,8 +37,8 @@ typedef enum {
     UI_SCREEN_THEME,         /* Settings > Display > Theme: the named palettes */
     UI_SCREEN_FONT,          /* Settings > Display > Font: headers/text/subtext */
     UI_SCREEN_FONT_DETAIL,   /* Font > a role: Face and Size, independent (§14.12) */
-    UI_SCREEN_SPEEDDIALS,    /* speed-dial config sub-page (T9 1..9 names)       */
-    UI_SCREEN_HELDPRESS,     /* held-press key config sub-page (spec §2)         */
+    UI_SCREEN_SHORTCUTS,     /* the one shortcut menu (#23)                      */
+    UI_SCREEN_SHORTCUT_PICK, /* Shortcuts > a key: the assignment picker (#23)   */
     UI_SCREEN_CALLHIST,      /* Calls: recent calls list (spec §2)               */
     UI_SCREEN_CONTACTS,      /* Calls: contacts list (spec §2)                   */
     UI_SCREEN_STUB,          /* generic leaf page (title + "coming soon")       */

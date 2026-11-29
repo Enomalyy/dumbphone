@@ -34,7 +34,6 @@ typedef enum {
     ACT_CALL_APP,
     ACT_LOCK,            /* second END on HOME (shell state)      */
     ACT_UNLOCK,          /* keypad press on the LOCKED page       */
-    ACT_DIAL,
     ACT_COMPOSE_T9,
     ACT_CALL,            /* place the call on the dial screen (#22) */
 } action_t;
