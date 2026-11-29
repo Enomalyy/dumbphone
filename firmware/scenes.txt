@@ -18,18 +18,26 @@
 # change). A line here is a promise: the frame exists and is made exactly
 # this way.
 #
+# Data is part of the recipe. Every scene whose screen renders chat data names
+# its own `--data` fixture: a scene must never read the machine's real, untracked
+# host/data/chats.json, or its committed frame could not be reproduced from a
+# clone (the gate's 38-frame hole, closed 29/11).
+# golden.sh pins fixtures/chats.sample.json for any scene that names none, so a
+# new recipe cannot quietly depend on the machine either. The RTL frame
+# (chat-hebrew) pins fixtures/chats.hebrew.json — invented Hebrew chats.
+#
 # EXCLUDED: browser-viewport.png — a live capture of just run-desktop's web
 # viewport (frame_server JPEG stream at 18 fps); it shows a running app, not
 # a frozen state, so it has no recipe and is not checked.
 
 # ---- panel frames (320x480 default geometry) ------------------------------
-home                    panel --screen home
-chat                    panel --screen chat
-family                  panel --screen chat --cycle right 1
-unread                  panel --screen chat --cycle right 2
-chat-tap-cat            panel --screen chat --tap 160 41
-favorites               panel --screen chat --cycle right 3
-archived                panel --screen chat --cycle right 4
+home                    panel --screen home --data fixtures/chats.sample.json
+chat                    panel --screen chat --data fixtures/chats.sample.json
+family                  panel --screen chat --data fixtures/chats.sample.json --cycle right 1
+unread                  panel --screen chat --data fixtures/chats.sample.json --cycle right 2
+chat-tap-cat            panel --screen chat --data fixtures/chats.sample.json --tap 160 41
+favorites               panel --screen chat --data fixtures/chats.sample.json --cycle right 3
+archived                panel --screen chat --data fixtures/chats.sample.json --cycle right 4
 menu                    panel --screen menu
 menu-calls              panel --screen menu --cycle right 1
 menu-settings           panel --screen menu --cycle right 3
@@ -48,7 +56,7 @@ menu-grid-maps          panel --screen menu --menu-style grid --cycle right 2
 menu-moving             panel --screen menu --menu-style moving
 menu-moving-calls       panel --screen menu --menu-style moving --cycle right 1 --settle 30
 menu-moving-mid         panel --screen menu --menu-style moving --key right --settle 8
-chat-moving             panel --screen chat --menu-style moving --cycle right 1 --settle 30
+chat-moving             panel --screen chat --data fixtures/chats.sample.json --menu-style moving --cycle right 1 --settle 30
 # The settings-tree screen is gone (spec §14.13, issue #15): the main menu's
 # SETTINGS category IS the settings list, so there is no `--screen settings`
 # — the old `settings`, `settings-grid` and `settings-light` frames were
@@ -66,14 +74,14 @@ callhist                panel --screen callhist
 contacts                panel --screen contacts
 lock                    panel --screen lock
 stub                    panel --screen stub
-speeddial-mom           panel --screen home --key digit-1 --hold 800
+speeddial-mom           panel --screen home --data fixtures/chats.sample.json --key digit-1 --hold 800
 # The dial (#22) is a TAP on a digit; the hold above is the speed dial (#23).
-dial-from-home          panel --screen home --key digit-5
-call-key                panel --screen home --key call
-lock-from-chat          panel --screen chat --key end 2
+dial-from-home          panel --screen home --data fixtures/chats.sample.json --key digit-5
+call-key                panel --screen home --data fixtures/chats.sample.json --key call
+lock-from-chat          panel --screen chat --data fixtures/chats.sample.json --key end 2
 callhist-from-menu      panel --screen menu --cycle right 1 --activate 1
-chat-hebrew             panel --screen chat --key down 8
-swipe-scroll            panel --screen chat --swipe up 120
+chat-hebrew             panel --screen chat --data fixtures/chats.hebrew.json --key down 1
+swipe-scroll            panel --screen chat --data fixtures/chats.sample.json --swipe up 120
 # §14.4: uniform drag scroll — the other long lists, each scrolled past its
 # first screen with the same recipe (same dead zone, same 1:1 feel).
 callhist-scroll         panel --screen callhist --swipe up 120
@@ -81,7 +89,7 @@ contacts-scroll         panel --screen contacts --swipe up 120
 # §14.8: held-down acceleration — DOWN held 1200 ms on the chat list; repeats
 # start after the dwell and accelerate to the floor, landing clamped on the
 # last row (jitter-safe: extra repeats only stay clamped).
-key-repeat              panel --screen chat --key down --hold 1200
+key-repeat              panel --screen chat --data fixtures/chats.sample.json --key down --hold 1200
 # §14.7: the conversation page — opened from a chat row (--key down N
 # --key ok). --data pins the committed sample fixture so every thread is
 # deterministic on any machine (host/data/chats.json is real data, git-ignored).
@@ -154,12 +162,12 @@ dial-nomatch            panel --screen dial --key digit-9 --key digit-9 --key di
 # DOWN moves the row selection; the number line keeps the digits and keys.
 dial-selected           panel --screen dial --key digit-0 --key digit-5 --key down
 
-swipe-chat              panel --screen chat --swipe left 120
+swipe-chat              panel --screen chat --data fixtures/chats.sample.json --swipe left 120
 swipe-menu              panel --screen menu --swipe left 120
-tap-row3                panel --screen chat --tap 160 217
+tap-row3                panel --screen chat --data fixtures/chats.sample.json --tap 160 217
 tap-menu-settings       panel --screen menu --cycle right 3 --tap 160 107
-key-down                panel --screen chat --key down
-options-home            panel --screen home --key shoulder-l
+key-down                panel --screen chat --data fixtures/chats.sample.json --key down
+options-home            panel --screen home --data fixtures/chats.sample.json --key shoulder-l
 options-menu            panel --screen menu --key shoulder-l
 options-menu-moved      panel --screen menu --key shoulder-l --key down
 options-callhist        panel --screen callhist --key shoulder-l
@@ -179,7 +187,7 @@ settings-font-header32  panel --screen menu --cycle right 3 --key ok --key down 
 # independent rows.
 settings-font-sizes     panel --screen menu --cycle right 3 --key ok --key down --key ok --font header:silk:32,text:silk:20
 settings-font-role      panel --screen menu --cycle right 3 --key ok --key down --key ok --key ok --font header:silk:32
-chat-light              panel --screen chat --theme light
+chat-light              panel --screen chat --data fixtures/chats.sample.json --theme light
 menu-light              panel --screen menu --theme light
 # A new palette in situ on a rows page (issue #11): banded SURFACE, TEXT_DIM
 # and the selection fill all read off one table row — the light conversation
@@ -189,7 +197,7 @@ menu-amber              panel --screen menu --theme amber
 # menu-light/menu-amber — neither had a golden scene before.
 menu-mono               panel --screen menu --theme mono
 menu-slate              panel --screen menu --theme slate
-options-exec            panel --screen chat --key shoulder-l --key ok
+options-exec            panel --screen chat --data fixtures/chats.sample.json --key shoulder-l --key ok
 # §14.3: the one cycling Menu Style row, shown at its third value
 # (Display page: select Menu Style, activate twice from the CAROUSEL
 # default -> GRID -> MOVING).
@@ -241,33 +249,33 @@ search-pad              panel --screen chat --data fixtures/chats.sample.json --
 
 # ---- composed window frames (bezel + panel; the only check on the compose
 #      path — host/src/hal_sdl_display.c and host/src/bezel.c) --------------
-window-chat                     window --screen chat --press none --scale 1
+window-chat                     window --screen chat --data fixtures/chats.sample.json --press none --scale 1
 window-menu                     window --screen menu --press none --scale 1
-window-chat-digit-5             window --screen chat --press digit-5 --scale 1
-window-home-480x800             window --screen home --press none --scale 1 --geom 480x800
-window-chat-digit-5-240x320     window --screen chat --press digit-5 --scale 1 --geom 240x320
+window-chat-digit-5             window --screen chat --data fixtures/chats.sample.json --press digit-5 --scale 1
+window-home-480x800             window --screen home --data fixtures/chats.sample.json --press none --scale 1 --geom 480x800
+window-chat-digit-5-240x320     window --screen chat --data fixtures/chats.sample.json --press digit-5 --scale 1 --geom 240x320
 
 # ---- non-default geometry frames (<name>-WxH.png, decisions §15) ----------
-home-240x320    panel --screen home --geom 240x320
-chat-240x320    panel --screen chat --geom 240x320
+home-240x320    panel --screen home --data fixtures/chats.sample.json --geom 240x320
+chat-240x320    panel --screen chat --data fixtures/chats.sample.json --geom 240x320
 menu-240x320    panel --screen menu --geom 240x320
-home-240x400    panel --screen home --geom 240x400
-chat-240x400    panel --screen chat --geom 240x400
+home-240x400    panel --screen home --data fixtures/chats.sample.json --geom 240x400
+chat-240x400    panel --screen chat --data fixtures/chats.sample.json --geom 240x400
 menu-240x400    panel --screen menu --geom 240x400
-home-320x240    panel --screen home --geom 320x240
-chat-320x240    panel --screen chat --geom 320x240
+home-320x240    panel --screen home --data fixtures/chats.sample.json --geom 320x240
+chat-320x240    panel --screen chat --data fixtures/chats.sample.json --geom 320x240
 menu-320x240    panel --screen menu --geom 320x240
-home-480x800    panel --screen home --geom 480x800
-chat-480x800    panel --screen chat --geom 480x800
+home-480x800    panel --screen home --data fixtures/chats.sample.json --geom 480x800
+chat-480x800    panel --screen chat --data fixtures/chats.sample.json --geom 480x800
 menu-480x800    panel --screen menu --geom 480x800
-home-480x640    panel --screen home --geom 480x640
-chat-480x640    panel --screen chat --geom 480x640
+home-480x640    panel --screen home --data fixtures/chats.sample.json --geom 480x640
+chat-480x640    panel --screen chat --data fixtures/chats.sample.json --geom 480x640
 menu-480x640    panel --screen menu --geom 480x640
-home-1280x720   panel --screen home --geom 1280x720
-chat-1280x720   panel --screen chat --geom 1280x720
+home-1280x720   panel --screen home --data fixtures/chats.sample.json --geom 1280x720
+chat-1280x720   panel --screen chat --data fixtures/chats.sample.json --geom 1280x720
 menu-1280x720   panel --screen menu --geom 1280x720
-home-200x350    panel --screen home --geom 200x350
-chat-200x350    panel --screen chat --geom 200x350
+home-200x350    panel --screen home --data fixtures/chats.sample.json --geom 200x350
+chat-200x350    panel --screen chat --data fixtures/chats.sample.json --geom 200x350
 menu-200x350    panel --screen menu --geom 200x350
 
 # Quick-actions sheet (#24): a full-panel overlay over whatever is on screen.
@@ -278,13 +286,13 @@ menu-200x350    panel --screen menu --geom 200x350
 # Closed by BACK/END/`0`, a shoulder press or an upward swipe.
 quick           panel --screen menu --key digit-0
 quick-open-swipe panel --screen menu --swipe down 200 4
-quick-from-home panel --screen home --key digit-0 --hold 600
+quick-from-home panel --screen home --data fixtures/chats.sample.json --key digit-0 --hold 600
 # The three HOME triggers #42 added, one frame each (before they landed the
 # tap opened the dial, the shoulder did nothing, and a pull from mid-screen
 # was not even a gesture).
-quick-home-tap   panel --screen home --key digit-0
-quick-home-back  panel --screen home --key shoulder-r
-quick-home-swipe panel --screen home --swipe down 200 100
+quick-home-tap   panel --screen home --data fixtures/chats.sample.json --key digit-0
+quick-home-back  panel --screen home --data fixtures/chats.sample.json --key shoulder-r
+quick-home-swipe panel --screen home --data fixtures/chats.sample.json --swipe down 200 100
 quick-bright    panel --screen menu --key digit-0 --tap 150 63
 quick-volume    panel --screen menu --key digit-0 --key down --tap 200 113
 quick-tap-sound panel --screen menu --key digit-0 --tap 277 198

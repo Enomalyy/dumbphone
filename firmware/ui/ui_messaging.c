@@ -36,6 +36,7 @@
 #include "ui_keymap.h"
 #include "ui_menu.h"
 #include "ui_messaging.h"
+#include "ui_shell.h"       /* ui_shell_typing_sync — the strip shows the mode */
 #include "ui_typing.h"      /* the phone's one T9 engine + base dictionary    */
 
 #define CHAT_N_CATS     5
@@ -392,6 +393,11 @@ static void chat_cat_tap(list_page_t *p, int idx)
  * being composed — so the filter runs as the user types, not only when a
  * T9 candidate is accepted. Trimming matters: every committed word carries
  * its auto-space. */
+static void sync_strip(void)
+{
+    ui_shell_typing_sync(&g_search);
+}
+
 static void search_query_sync(void)
 {
     snprintf(g_query, sizeof g_query, "%s%s",
@@ -447,6 +453,7 @@ static void on_search_tap(ui_field_t *f, void *user)
     ui_field_set_focus(f, true);
     ui_field_refresh(f);
     search_layout();
+    sync_strip();
 }
 
 static void build_search(void)
@@ -502,6 +509,7 @@ bool ui_messaging_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
         ui_field_set_focus(&g_search, true);
         ui_field_refresh(&g_search);
         search_layout();
+        sync_strip();
     } else if ((key == HAL_KEY_LEFT || key == HAL_KEY_RIGHT) &&
                ui_field_ndigits(&g_search) == 0) {
         return false;   /* nothing composing: L/R still cycle categories */
@@ -513,6 +521,7 @@ bool ui_messaging_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
         ui_field_set_focus(&g_search, false);
         ui_field_refresh(&g_search);
         search_layout();
+        sync_strip();
         return true;
     }
 
@@ -523,6 +532,7 @@ bool ui_messaging_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     search_layout();               /* the ribbon trades rows for itself */
     search_query_sync();
     apply_search();
+    sync_strip();
     return true;
 }
 
@@ -537,6 +547,7 @@ void ui_messaging_clear_search(void)
     search_layout();
     search_query_sync();
     apply_search();
+    sync_strip();
 }
 
 bool ui_messaging_search_active(void)

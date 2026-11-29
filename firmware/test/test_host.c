@@ -1976,6 +1976,105 @@ static void test_field_prefix_and_add(void)
           "field: hold # on an unknown word starts spelling from empty");
 }
 
+static int g_lang_toggles;
+
+static void lang_cb_stub(void *user)
+{
+    (void)user;
+    g_lang_toggles++;
+}
+
+static void test_field_mode_cycle(void)
+{
+    /* #43: tap # cycles ABC -> T9 -> 123 -> ABC, in that order, and the
+     * composing word is kept across the cycle. The bar's left label is the
+     * same state. */
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9, "field: starts in T9");
+    CHECK(strcmp(ui_field_mode_label(&f), "T9") == 0,
+          "field: the left label reads T9");
+
+    ui_field_key(&f, HAL_KEY_HASH, 0, 0);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_123,
+          "field: tap # from T9 lands on 123");
+    CHECK(strcmp(ui_field_mode_label(&f), "123") == 0,
+          "field: the label follows the mode");
+
+    ui_field_key(&f, HAL_KEY_HASH, 0, 0);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC,
+          "field: tap # from 123 lands on ABC");
+    CHECK(strcmp(ui_field_mode_label(&f), "ABC") == 0,
+          "field: the label follows the mode again");
+
+    ui_field_key(&f, HAL_KEY_HASH, 0, 0);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9,
+          "field: tap # from ABC lands back on T9");
+    CHECK(strcmp(ui_field_mode_label(&f), "T9") == 0,
+          "field: the label reads T9 again");
+}
+
+static void test_field_mode_123(void)
+{
+    /* The 123 face: digits are literal, 0 is a digit (not a space), # is
+     * live, and the label reads 123. */
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    ui_field_set_mode(&f, UI_FIELD_MODE_123);
+
+    field_key(&f, HAL_KEY_DIGIT_1, 100);
+    field_key(&f, HAL_KEY_DIGIT_2, 200);
+    field_key(&f, HAL_KEY_DIGIT_0, 300);   /* 0 is a digit here, not a space */
+    CHECK(strcmp(ui_field_text(&f), "120") == 0,
+          "field: 123-mode digits type literally");
+    CHECK(strcmp(ui_field_mode_label(&f), "123") == 0,
+          "field: the label reads 123");
+
+    CHECK(ui_field_key(&f, HAL_KEY_HASH, 0, 400),
+          "field: # is consumed in 123 mode");
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC,
+          "field: # in 123 mode cycles to ABC");
+    CHECK(strcmp(ui_field_text(&f), "120") == 0,
+          "field: the 123-mode digits are kept across the cycle");
+}
+
+static void test_field_lang_toggle(void)
+{
+    /* #43: hold # toggles the language through the field's callback — and
+     * ONLY when the word is resolved. An unresolved word keeps hold # = spell. */
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+    g_lang_toggles = 0;
+    ui_field_set_lang_cb(&f, lang_cb_stub, NULL);
+
+    /* A resolved word: hold # fires the callback, spells nothing. */
+    field_type(&f, "4663", 1000);
+    CHECK(ui_field_word(&f)[0] != '\0', "field: 4663 has a word");
+    ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 2000);
+    CHECK(g_lang_toggles == 1, "field: hold # toggles the language");
+    CHECK(!ui_field_spelling(&f),
+          "field: hold # on a resolved word does not spell");
+    CHECK(strcmp(ui_field_word(&f), "good") == 0,
+          "field: the word is left as it was");
+
+    /* An unresolved word: hold # spells it (§5.2), the callback stays quiet. */
+    ui_field_clear(&f);
+    field_type(&f, "9999", 1500);
+    ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 2500);
+    CHECK(ui_field_spelling(&f), "field: hold # spells an unresolved word");
+    CHECK(g_lang_toggles == 1,
+          "field: an unresolved word fires the callback not, spelling");
+}
+
 static void test_field_multitap(void)
 {
     size_t len = 0;
@@ -1989,10 +2088,12 @@ static void test_field_multitap(void)
     ui_field_t f;
     ui_field_init(&f, &e, &d);
 
-    /* ABC123: 7 four times is s — cycling in place, not four letters. */
-    field_key(&f, HAL_KEY_HASH, 1000);   /* tap: T9 -> ABC */
-    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC, "field: # switches to ABC");
-    uint32_t t = 1100;
+    /* ABC123: two taps take the cycle T9 -> 123 -> ABC, then 7 four times
+     * is s — cycling in place, not four letters. */
+    field_key(&f, HAL_KEY_HASH, 1000);
+    field_key(&f, HAL_KEY_HASH, 1100);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC, "field: two taps reach ABC");
+    uint32_t t = 1200;
     for (int i = 0; i < 4; i++) {
         field_key(&f, HAL_KEY_DIGIT_7, t);
         t += 100;
@@ -2005,16 +2106,17 @@ static void test_field_multitap(void)
     field_key(&f, HAL_KEY_DIGIT_0, 9000);
     CHECK(strcmp(ui_field_text(&f), "sp ") == 0, "field: ABC space commits");
 
-    /* Back to T9, then hold # on a word: spell it, commit, learn. */
+    /* Back to T9 (one tap), then hold # on an UNRESOLVED word spells it —
+     * a resolved word is the language toggle now (test_field_lang_toggle). */
     field_key(&f, HAL_KEY_HASH, 9500);
-    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9, "field: # switches back to T9");
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9, "field: one tap returns to T9");
     ui_field_clear(&f);
-    field_type(&f, "4663", 10000);
+    field_type(&f, "9999", 10000);
     /* HOLD (not tap): the long press is what arms spelling. */
     ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 10500);
-    CHECK(ui_field_spelling(&f), "field: hold # arms spelling for this word");
-    CHECK(strcmp(ui_field_word(&f), "good") == 0,
-          "field: the candidate's letters are kept to edit");
+    CHECK(ui_field_spelling(&f), "field: hold # arms spelling for an unknown word");
+    CHECK(ui_field_word(&f)[0] == '\0',
+          "field: the spelling starts empty, not with the raw digits");
     CHECK(ui_field_ncand(&f) == 0, "field: the ribbon steps aside while spelling");
     for (int i = 0; i < 4; i++) {
         field_key(&f, HAL_KEY_BACK, 11000 + (uint32_t)i * 100);
@@ -2809,6 +2911,9 @@ int main(void)
     test_t9_digit_letters();
     test_field_t9();
     test_field_prefix_and_add();
+    test_field_mode_cycle();
+    test_field_mode_123();
+    test_field_lang_toggle();
     test_field_multitap();
     test_field_punct();
     test_capture();

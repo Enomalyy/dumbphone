@@ -12,6 +12,12 @@
 # build-host/dumbphone-desktop. Shot mode freezes the clock at 20:36, so a
 # scene is reproducible at any time.
 #
+# The chat data is pinned too: a scene that names no `--data` is rendered with
+# the committed fixtures/chats.sample.json. Without that a scene would read the
+# machine's own host/data/chats.json (untracked, Eli's real chats) and its frame
+# would be irreproducible from a clone — which is how 33 frames came to differ
+# on a clean checkout. A recipe that needs other data names its own file.
+#
 # Comparison is done on raw pixels: each render is compared against the
 # committed PNG converted to PPM (ImageMagick embeds tIME/date chunks in
 # PNGs it writes, so byte-comparing PNGs is not a meaningful check).
@@ -65,6 +71,15 @@ while IFS= read -r line || [ -n "$line" ]; do
 
     shot_flag=--shot
     [ "$kind" = window ] && shot_flag=--shot-win
+
+    # Deterministic chat source (see the header): the machine's real list is
+    # never part of a frame. Scenes.txt names the source on its own lines; this
+    # is the safety net that keeps a future recipe from silently depending on
+    # whatever chats.json happens to be on this disk.
+    case " $flags_str " in
+    *" --data "*) ;;
+    *) flags_str="$flags_str --data $FW_DIR/fixtures/chats.sample.json" ;;
+    esac
 
     # shellcheck disable=SC2086  # flags are verbatim CLI words from scenes.txt
     if ! "$BIN" $shot_flag "$tmp/frame.ppm" $flags_str --no-server >/dev/null 2>&1; then

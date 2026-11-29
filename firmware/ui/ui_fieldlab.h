@@ -32,6 +32,10 @@ bool             ui_fieldlab_key(hal_key_t key, uint32_t held_ms,
 void             ui_fieldlab_restyle(void);
 void             ui_fieldlab_relayout(void);
 
+/* The field claims the typing strip for this screen (the shell clears the
+ * strip on every screen switch, so the page re-claims it in on_show). */
+void             ui_fieldlab_on_show(void);
+
 #ifdef __cplusplus
 }
 #endif

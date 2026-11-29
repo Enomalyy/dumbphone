@@ -20,9 +20,13 @@
  *   - `1` cycles smart punctuation (. , ? ! ' -) in place, pulling a trailing
  *     auto-space back before the mark and re-adding it after.
  *   - `*` / D-pad L/R move the highlight; OK commits the highlighted pill.
- *   - `#` toggles T9 ⇄ ABC123. HOLD `#` moves just the CURRENT word into
- *     multi-tap spelling; the space commits it, learns it into the overlay
- *     and returns to T9.
+ *   - `#` cycles the input mode T9 → ABC → 123 → T9 (tap). HOLD `#` toggles
+ *     the keyboard language En ⇄ עברית (the field is display-free: the switch
+ *     goes through `lang_cb`, wired by the caller) — with ONE exception:
+ *     an unresolved word of raw digits (§5.2's unknown word) is spelled by
+ *     the hold instead, because that is the one word with no other way in.
+ *     The spell-then-commit path (§5.2) is unchanged: space commits it,
+ *     learns it into the overlay and returns to T9.
  *   - Backspace re-opens the last word: after "good " it deletes the space
  *     and re-hydrates the T9 state (4663) with the ribbon back on screen.
  *
@@ -59,8 +63,12 @@ typedef enum {
     UI_FIELD_MODE_T9 = 0,    /* one press per letter, candidates       */
     UI_FIELD_MODE_ABC,       /* multi-tap: the digit key cycles letters */
     UI_FIELD_MODE_NUM,       /* the dial field (#22): digits stay digits,
-                              * no ribbon, no space, no candidates; */
+                              * no ribbon, no space, no candidates;  */
                              /* `*`/`#` are reserved and do nothing     */
+    UI_FIELD_MODE_123,       /* the "123" text mode (#43): digits typed
+                              * literally (0 is a digit), no ribbon, no
+                              * auto space, # is live (tap cycles the
+                              * mode, hold toggles the language)       */
 } ui_field_mode_t;
 
 struct ui_field;
@@ -69,6 +77,11 @@ struct ui_field;
  * field here; a page that is nothing but a field ignores it. The callback
  * may rebuild nothing — it only sets state; the caller refreshes. */
 typedef void (*ui_field_tap_cb)(struct ui_field *f, void *user);
+
+/* Keyboard-language toggle (#43). A field never touches settings itself
+ * (it is display-free and the caller owns the UI): the caller wires this
+ * once and applies the switch. No arguments beyond the user pointer. */
+typedef void (*ui_field_lang_cb)(void *user);
 
 typedef struct ui_field {
     /* Committed text: what the user already accepted. */
@@ -105,6 +118,9 @@ typedef struct ui_field {
     const char     *placeholder; /* dim hint while empty (#29 "Search",
                                   * #25 "Type a message"); NULL = none */
 
+    ui_field_lang_cb lang_cb;    /* language toggle (#43, hold #)        */
+    void           *lang_user;
+
     /* The view (all NULL until ui_field_build()). */
     lv_obj_t *root;
     lv_obj_t *box;
@@ -126,6 +142,23 @@ void ui_field_clear(ui_field_t *f);
  * (nothing typed is lost), then the composing state is reset. Call before
  * build; the dial page (#22) sets UI_FIELD_MODE_NUM here. */
 void ui_field_set_mode(ui_field_t *f, ui_field_mode_t mode);
+
+/* Tap # (or a tap on the typing bar's left label, #43): T9 → ABC → 123 →
+ * T9. Starting from the default, one tap is still the historical T9 ⇄ ABC
+ * step; 123 is the third state (#43 asks for three). NUM (the dial) is left
+ * as reserved — # does nothing there. A word still being composed is
+ * committed first, then the mode flips. */
+void ui_field_cycle_mode(ui_field_t *f);
+
+/* What the typing bar's left label shows for the field's current mode
+ * ("ABC" / "T9" / "123"; NUM returns "123" — it is a numeric line). A pure
+ * string for lv_label_set_text_static; never NULL. */
+const char *ui_field_mode_label(const ui_field_t *f);
+
+/* The language toggle (#43): the field is display-free and never touches
+ * settings itself, so the caller wires this once and applies the switch.
+ * The hold-# path fires it after any unresolved-word spelling check. */
+void ui_field_set_lang_cb(ui_field_t *f, ui_field_lang_cb cb, void *user);
 
 /* Build the view under `parent` at (x, y), `w` pixels wide. Idempotent for a
  * second call only in the sense that it does nothing if already built. */

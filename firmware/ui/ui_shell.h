@@ -10,6 +10,7 @@
 #include <stdbool.h>
 
 #include "hal/hal_input.h"
+#include "ui_field.h"
 #include "ui_menu.h"
 
 #ifdef __cplusplus
@@ -90,6 +91,12 @@ void ui_shell_request_stub(page_id_t id);
 /* Show the generic leaf (stub) page titled for a given target page id.
  * UI thread. Used by the harness to capture a representative leaf page. */
 void ui_shell_show_stub(page_id_t id);
+
+/* The typing bar (#43): the strip's other face. A focused text field claims
+ * it (left = input mode ABC/T9/123, right = language En/עברית); anything
+ * else hands the caps back. Call after the page changes its focus state.
+ * UI thread. */
+void ui_shell_typing_sync(ui_field_t *field);
 
 /* The battery percentage shown in the status bar AND on HOME's widget row
  * — one value, two readers (the simulator has no battery HAL). */

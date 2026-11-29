@@ -1,0 +1,59 @@
+{
+  "_comment": "Invented HEBREW chats — the data behind the RTL frame (scenes.txt: chat-hebrew). Same schema as chats.sample.json (loader: host/src/chat_source_json.c); per-chat \"messages\" feed the conversation page (spec §14.7). Every name, snippet and message here is made up. Day-0 times are all before 20:36, the clock shot mode freezes, so no time is in the future when the frame is shot.",
+  "archived_count": 2,
+  "chats": [
+    {
+      "name": "משפחה",
+      "last": "ארוחת ערב בשבע, תביאו חלה",
+      "time": "20:31",
+      "unread": 3,
+      "group": true,
+      "family": true,
+      "favorite": true,
+      "messages": [
+        { "mine": false, "day": 0, "time": "18:30", "from": "אמא", "text": "ארוחת ערב אצלנו בשבע" },
+        { "mine": true, "day": 0, "time": "19:12", "ack": 3, "text": "מגיע, מביא חלה" },
+        { "mine": false, "day": 0, "time": "20:31", "from": "אבא", "text": "ארוחת ערב בשבע, תביאו חלה" }
+      ]
+    },
+    {
+      "name": "שיעור תלמוד",
+      "last": "הדף הבא: בבא מציעא",
+      "time": "19:12",
+      "unread": 1,
+      "group": true,
+      "messages": [
+        { "mine": false, "day": 0, "time": "17:05", "from": "יוסי", "text": "מתחילים בשמונה וחצי" },
+        { "mine": false, "day": 0, "time": "19:12", "from": "יוסי", "text": "הדף הבא: בבא מציעא" }
+      ]
+    },
+    {
+      "name": "אבא",
+      "last": "הגעת?",
+      "time": "18:05",
+      "sms": true,
+      "messages": [
+        { "mine": false, "day": 0, "time": "18:00", "text": "הגעת?" }
+      ]
+    },
+    {
+      "name": "רחל",
+      "last": "תודה על העזרה!",
+      "time": "16:22",
+      "messages": [
+        { "mine": true, "day": 0, "time": "15:40", "ack": 3, "text": "העברתי את הקבצים" },
+        { "mine": false, "day": 0, "time": "16:22", "text": "תודה על העזרה!" }
+      ]
+    },
+    {
+      "name": "קבוצת הרכיבה",
+      "last": "יוצאים בשישי בבוקר",
+      "time": "09:14",
+      "unread": 12,
+      "group": true,
+      "messages": [
+        { "mine": false, "day": 0, "time": "09:14", "from": "דני", "text": "יוצאים בשישי בבוקר" }
+      ]
+    }
+  ]
+}

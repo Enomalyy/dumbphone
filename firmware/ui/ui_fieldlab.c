@@ -22,24 +22,21 @@
 #include "hal/hal_mem.h"   /* DP_BIG_BSS */
 #include "ui_field.h"
 #include "ui_geometry.h"
+#include "ui_shell.h"   /* ui_shell_typing_sync — the strip shows the mode */
 #include "ui_theme.h"
 #include "ui_typing.h"
 
 /* Colours are ROLES (ui_theme.h); the theme table owns the values. */
 #define C_TEXT_DIM    ui_color(UI_ROLE_TEXT_DIM)
-#define C_ACCENT      ui_color(UI_ROLE_ACCENT)
 
 #define LAB_INSET_X   8
 #define LAB_FIELD_Y   10
-#define LAB_MODE_Y    118
-#define LAB_MODE_W    66
-#define LAB_HINT_X    78
+#define LAB_HINT_Y    120
 
 static DP_BIG_BSS ui_field_t g_field;
 static bool        g_inited;
 
 static lv_obj_t *g_root;
-static lv_obj_t *g_mode;
 static lv_obj_t *g_hint;
 
 static void ensure_init(void)
@@ -58,21 +55,11 @@ void ui_fieldlab_set_dict(const t9_dict_t *dict)
     ui_typing_set_dict(dict);
 }
 
-/* The mode readout: T9 / ABC123 / SPELL, and the key legend beside it. */
-static void refresh_labels(void)
+/* The typing strip's mode/language labels are the field's state, owned by
+ * the shell; this page keeps no second readout. */
+static void sync_strip(void)
 {
-    if (!g_root) {
-        return;
-    }
-    const char *mode = "T9";
-    if (g_field.spell) {
-        mode = "SPELL";
-    } else if (g_field.mode == UI_FIELD_MODE_ABC) {
-        mode = "ABC";
-    } else {
-        mode = "T9";
-    }
-    lv_label_set_text_static(g_mode, mode);
+    ui_shell_typing_sync(&g_field);
 }
 
 /* The page is a lab bench: two shoulders leave, END goes home, everything
@@ -105,25 +92,17 @@ lv_obj_t *ui_fieldlab_build(lv_obj_t *parent)
     ui_field_build(&g_field, g_root, LAB_INSET_X, LAB_FIELD_Y,
                    UI_PANEL_W - 2 * LAB_INSET_X);
 
-    g_mode = lv_label_create(g_root);
-    lv_obj_set_pos(g_mode, LAB_INSET_X, LAB_MODE_Y);
-    lv_obj_set_width(g_mode, LAB_MODE_W);
-    lv_obj_set_style_text_font(g_mode, ui_font_chrome_s(), 0);
-    lv_obj_set_style_text_color(g_mode, C_ACCENT, 0);
-    lv_obj_remove_flag(g_mode, LV_OBJ_FLAG_CLICKABLE);
-    lv_label_set_text_static(g_mode, "T9");
-
     g_hint = lv_label_create(g_root);
-    lv_obj_set_pos(g_hint, LAB_HINT_X, LAB_MODE_Y);
-    lv_obj_set_width(g_hint, UI_PANEL_W - LAB_HINT_X - LAB_INSET_X);
+    lv_obj_set_pos(g_hint, LAB_INSET_X, LAB_HINT_Y);
+    lv_obj_set_width(g_hint, UI_PANEL_W - 2 * LAB_INSET_X);
     lv_obj_set_style_text_font(g_hint, ui_font_chrome_s(), 0);
     lv_obj_set_style_text_color(g_hint, C_TEXT_DIM, 0);
     lv_obj_remove_flag(g_hint, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text_static(g_hint,
                              "2-9 type  0 space  1 punct\n"
-                             "* next   # T9/ABC   hold # spell");
+                             "* next  # mode  hold # language\n"
+                             "hold # on an unknown word spells it");
 
-    refresh_labels();
     return g_root;
 }
 
@@ -135,9 +114,17 @@ bool ui_fieldlab_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     bool consumed = ui_field_key(&g_field, key, held_ms, now_ms);
     if (consumed) {
         ui_field_refresh(&g_field);
-        refresh_labels();
+        sync_strip();
     }
     return consumed;
+}
+
+void ui_fieldlab_on_show(void)
+{
+    if (!g_inited) {
+        return;
+    }
+    sync_strip();
 }
 
 void ui_fieldlab_restyle(void)
@@ -146,11 +133,8 @@ void ui_fieldlab_restyle(void)
         return;
     }
     ui_field_restyle(&g_field);
-    lv_obj_set_style_text_font(g_mode, ui_font_chrome_s(), 0);
-    lv_obj_set_style_text_color(g_mode, C_ACCENT, 0);
     lv_obj_set_style_text_font(g_hint, ui_font_chrome_s(), 0);
     lv_obj_set_style_text_color(g_hint, C_TEXT_DIM, 0);
-    refresh_labels();
 }
 
 void ui_fieldlab_relayout(void)

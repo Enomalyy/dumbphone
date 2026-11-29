@@ -151,6 +151,14 @@ static void utf8_next_in(const char *set, const char *ch, char *out,
 /* Composing state                                                     */
 /* ------------------------------------------------------------------ */
 
+/* §5.2's raw-digits word: the only case where a letter cannot be typed
+ * yet and the hold-# path must spell it. */
+static bool word_unresolved(const ui_field_t *f)
+{
+    return f->ndigits > 0 && f->word[0] != '\0' &&
+           strcmp(f->word, f->digits) == 0;
+}
+
 static void word_reset(ui_field_t *f)
 {
     f->digits[0] = '\0';
@@ -518,15 +526,29 @@ static bool num_digit(ui_field_t *f, hal_key_t key)
     return true;
 }
 
-static bool num_key(ui_field_t *f, hal_key_t key)
+static bool num_key(ui_field_t *f, hal_key_t key, uint32_t held_ms)
 {
     if (key >= HAL_KEY_DIGIT_0 && key <= HAL_KEY_DIGIT_9) {
         return num_digit(f, key);
     }
     switch (key) {
     case HAL_KEY_STAR:
-    case HAL_KEY_HASH:
         return true;               /* reserved: consumed, no effect */
+    case HAL_KEY_HASH:
+        if (f->mode == UI_FIELD_MODE_123) {
+            /* The "123" text mode (#43): # is live. Tap cycles the mode,
+             * hold toggles the language. No unresolved-word spelling here —
+             * the words typed in this mode are committed one digit at a
+             * time, which is what 123 means. */
+            if (held_ms >= UI_LONG_PRESS_MS) {
+                if (f->lang_cb) {
+                    f->lang_cb(f->lang_user);
+                }
+            } else {
+                ui_field_cycle_mode(f);
+            }
+        }
+        return true;               /* consumed either way */
     case HAL_KEY_BACK:
         if (f->len == 0) {
             return false;          /* empty number: let the page leave */
@@ -538,14 +560,46 @@ static bool num_key(ui_field_t *f, hal_key_t key)
     }
 }
 
-static void toggle_mode(ui_field_t *f)
+void ui_field_cycle_mode(ui_field_t *f)
 {
+    if (!f) {
+        return;
+    }
+    if (f->mode == UI_FIELD_MODE_NUM) {
+        return;   /* the dial: # is reserved there */
+    }
     if (f->word[0]) {
         commit_word(f, false);   /* keep what was typed, switch for next */
     }
-    f->mode = (f->mode == UI_FIELD_MODE_T9) ? UI_FIELD_MODE_ABC
-                                            : UI_FIELD_MODE_T9;
+    if (f->mode == UI_FIELD_MODE_T9) {
+        f->mode = UI_FIELD_MODE_ABC;
+    } else if (f->mode == UI_FIELD_MODE_ABC) {
+        f->mode = UI_FIELD_MODE_123;
+    } else {
+        f->mode = UI_FIELD_MODE_T9;    /* 123 -> T9 */
+    }
     word_reset(f);
+}
+
+const char *ui_field_mode_label(const ui_field_t *f)
+{
+    if (!f) {
+        return "T9";
+    }
+    switch (f->mode) {
+    case UI_FIELD_MODE_ABC: return "ABC";
+    case UI_FIELD_MODE_123:
+    case UI_FIELD_MODE_NUM: return "123";
+    default:                return "T9";
+    }
+}
+
+void ui_field_set_lang_cb(ui_field_t *f, ui_field_lang_cb cb, void *user)
+{
+    if (f) {
+        f->lang_cb = cb;
+        f->lang_user = user;
+    }
 }
 
 void ui_field_set_mode(ui_field_t *f, ui_field_mode_t mode)
@@ -732,8 +786,8 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
     }
     bool consumed = true;
 
-    if (f->mode == UI_FIELD_MODE_NUM) {
-        return num_key(f, key);
+    if (f->mode == UI_FIELD_MODE_NUM || f->mode == UI_FIELD_MODE_123) {
+        return num_key(f, key, held_ms);
     }
 
     switch (key) {
@@ -766,9 +820,16 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
 
     case HAL_KEY_HASH:
         if (held_ms >= UI_LONG_PRESS_MS) {
-            ui_field_spell_current(f);
+            /* #43: hold # toggles the language — unless the word being
+             * composed is raw digits with no candidate (§5.2), where the
+             * hold spells just that word instead. */
+            if (word_unresolved(f)) {
+                ui_field_spell_current(f);
+            } else if (f->lang_cb) {
+                f->lang_cb(f->lang_user);
+            }
         } else {
-            toggle_mode(f);
+            ui_field_cycle_mode(f);
         }
         break;
 

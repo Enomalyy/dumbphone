@@ -35,6 +35,7 @@
 #include "ui_calls.h"
 #include "ui_chat_view.h"
 #include "ui_dial.h"
+#include "ui_field.h"
 #include "ui_fieldlab.h"
 #include "font_pixelify.h"
 #include "ui_keymap.h"
@@ -44,6 +45,7 @@
 #include "ui_home.h"
 #include "ui_messaging.h"
 #include "ui_input.h"
+#include "ui_typing.h"
 #include "ui_mainmenu.h"
 #include "ui_leaf.h"
 #include "ui_options.h"
@@ -52,6 +54,7 @@
 #include "ui_settings.h"
 #include "ui_shortcuts.h"
 #include "ui_shell.h"
+#include "ui_text.h"
 #include "ui_theme.h"
 #include "ui_icons.h"
 
@@ -498,8 +501,28 @@ static lv_obj_t *sk_cap[3];
 static lv_obj_t *sk_lbl[3];
 static lv_obj_t *sk_bar;
 
+/* The typing half-boxes (#43), defined next to the caps: the strip's other
+ * face. Hidden until a focused field claims it. */
+static lv_obj_t *sk_t_box[2];
+static lv_obj_t *sk_t_lbl[2];
+
+/* The focused text field the strip shows (NULL = caps). */
+static ui_field_t *g_typing_field;
+
+/* The typing bar (#43) — the strip's other face. */
+static void toggle_keyboard_lang(void);
+static void on_typing_mode_tap(lv_event_t *e);
+static void on_typing_lang_tap(lv_event_t *e);
+static void shell_lang_cb(void *user);
+static void show_typing_bar(void);
+static void sync_strip(void);
+
 static void update_softkeys(const keymap_t *km)
 {
+    /* The typing strip's two halves hide with the caps — the caps own the bar. */
+    for (int i = 0; i < 2; i++) {
+        lv_obj_add_flag(sk_t_box[i], LV_OBJ_FLAG_HIDDEN);
+    }
     const action_t slots[3] = { km->shoulder_l, km->center, km->shoulder_r };
     for (int i = 0; i < 3; i++) {
         const char *txt = ui_keymap_label(slots[i]);
@@ -515,6 +538,87 @@ static void update_softkeys(const keymap_t *km)
 
 /* HEADERS face at the cap's own size (defined with the font accessors). */
 static lv_font_t *softkey_face(void);
+
+/* ── The typing bar (#43) — the strip's other face ──────────────────
+ *
+ * While a text field is FOCUSED the strip shows two half-boxes instead of
+ * the three caps: left = the input mode (ABC / T9 / 123), right = the
+ * language (En / עברית). The caps come back the moment the field is no
+ * longer focused (or the field itself is gone). The labels are the FIELD's
+ * state, read live on every sync — taps on the boxes re-enter the same
+ * key paths as the physical keys, exactly like the caps do.
+ */
+static void toggle_keyboard_lang(void)
+{
+    uint8_t next = (model_settings()->keyboard_lang == MODEL_KB_HEBREW)
+                       ? MODEL_KB_LATIN
+                       : MODEL_KB_HEBREW;
+    model_settings_set_keyboard_lang(next);
+    ui_typing_apply_language();
+}
+
+static void on_typing_mode_tap(lv_event_t *e)
+{
+    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+        return;   /* it was a drag, not a tap */
+    }
+    if (!g_typing_field) {
+        return;
+    }
+    ui_field_cycle_mode(g_typing_field);
+    ui_field_refresh(g_typing_field);
+    sync_strip();
+}
+
+static void on_typing_lang_tap(lv_event_t *e)
+{
+    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+        return;
+    }
+    toggle_keyboard_lang();
+    sync_strip();
+}
+
+static void shell_lang_cb(void *user)
+{
+    (void)user;
+    toggle_keyboard_lang();
+    sync_strip();
+}
+
+/* The typing bar's labels: same family, same size as the caps (sized from
+ * the panel width); the right label is pushed through ui_text_set so a
+ * Hebrew language pick is RTL inside the otherwise-Latin strip. */
+static void show_typing_bar(void)
+{
+    ui_field_t *f = g_typing_field;
+    if (!f) {
+        return;
+    }
+
+    /* Caps stay hidden — the field replaces the legend. */
+    for (int i = 0; i < 3; i++) {
+        lv_obj_add_flag(sk_cap[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    for (int i = 0; i < 2; i++) {
+        lv_obj_remove_flag(sk_t_box[i], LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* Left: the input mode. Right: the language. */
+    const char *mode_txt = ui_field_mode_label(f);
+    const char *lang_txt = (model_settings()->keyboard_lang == MODEL_KB_HEBREW)
+                              ? "עברית"
+                              : "En";
+    lv_font_t *face = softkey_face();
+    lv_label_set_text_static(sk_t_lbl[0], mode_txt ? mode_txt : "T9");
+    ui_text_set(sk_t_lbl[1], lang_txt);
+    lv_obj_set_style_text_font(sk_t_lbl[0], face, 0);
+    lv_obj_set_style_text_font(sk_t_lbl[1], face, 0);
+    lv_obj_set_style_text_color(sk_t_lbl[0], C_ACCENT, 0);
+    lv_obj_set_style_text_color(sk_t_lbl[1], C_TEXT, 0);
+    lv_obj_center(sk_t_lbl[0]);
+    lv_obj_center(sk_t_lbl[1]);
+}
 
 static void build_softkey_bar(lv_obj_t *parent)
 {
@@ -557,6 +661,42 @@ static void build_softkey_bar(lv_obj_t *parent)
         lv_obj_set_style_text_font(sk_lbl[i], softkey_face(), 0);
         lv_obj_set_style_text_color(sk_lbl[i], C_TEXT, 0);
         lv_obj_center(sk_lbl[i]);
+    }
+
+    /* The typing half-boxes (#43): left = mode, right = language, hidden
+     * until a focused field claims the strip. Same family and size as the
+     * caps, same height, same strip — the strip just reads as two halves. */
+    for (int i = 0; i < 2; i++) {
+        int x = i == 0 ? UI_SK_CAP_INSET : PANEL_W / 2 + 2;
+        int w = PANEL_W / 2 - UI_SK_CAP_INSET - 2;
+        lv_obj_t *box = lv_obj_create(bar);
+        lv_obj_set_size(box, w, SOFTKEYS_H - 2 * UI_SK_CAP_TOP);
+        lv_obj_set_pos(box, x, UI_SK_CAP_TOP);
+        lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_bg_color(box, C_GROUND, 0);
+        lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(box, C_BORDER, 0);
+        lv_obj_set_style_border_width(box, 2, 0);
+        lv_obj_set_style_radius(box, 0, 0);
+        lv_obj_add_event_cb(box, i == 0 ? on_typing_mode_tap : on_typing_lang_tap,
+                            LV_EVENT_RELEASED, NULL);
+        sk_t_box[i] = box;
+        sk_t_lbl[i] = lv_label_create(box);
+        lv_obj_set_style_text_font(sk_t_lbl[i], softkey_face(), 0);
+        lv_obj_center(sk_t_lbl[i]);
+        lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+/* The strip's whole content, as one call: the typing bar if a field is
+ * focused, else the caps. All callers go through here so the two faces can
+ * never disagree. */
+static void sync_strip(void)
+{
+    if (g_typing_field) {
+        show_typing_bar();
+    } else {
+        update_softkeys(page_keymap());
     }
 }
 
@@ -726,6 +866,11 @@ static bool page_conv_repeatable(hal_key_t key)
 {
     return ui_chatview_repeatable(key);
 }
+static void page_field_on_show(void)
+{
+    ui_fieldlab_on_show();
+}
+
 static const keymap_t *page_field_keymap(void)     { return ui_fieldlab_keymap(); }
 static bool page_field_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 {
@@ -962,7 +1107,7 @@ const ui_page_t ui_pages[] = {
      * row: full height, its own key hooks, and the backspace shoulder is the
      * one repeatable key on it. */
     { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL,                  page_conv_key,        page_conv_key_down,  page_conv_repeatable, true,  ui_chatview_relayout },
-    { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        NULL,                  page_field_key,       NULL,                NULL,                false,      NULL },
+    { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        page_field_on_show,  page_field_key,       NULL,                NULL,                false,      NULL },
     /* The dial screen (#22): the shared editor in NUM mode as the number
      * line, the key hook owning digits / BACK / END, the rest the list's. */
     { "dial",       PAGE_DIAL,       UI_SCREEN_DIAL,     page_dial_build,     page_dial_keymap,     page_dial_activate,     NULL,                 ui_opts_dial,         NULL,                  page_dial_key,        NULL,                NULL,                false,      ui_dial_relayout },
@@ -1201,11 +1346,11 @@ static void sidebar_execute(int idx)
             ui_sidebar_close();
         }
         ui_mainmenu_select_cat(MAINMENU_CAT_SETTINGS);
-        update_softkeys(page_keymap());
+        sync_strip();
         return;
     }
     ui_sidebar_close();   /* in-place action (view toggle): close after */
-    update_softkeys(page_keymap());
+    sync_strip();
 }
 
 /* The sidebar's own key routing while it is open (km_sidebar). */
@@ -1218,7 +1363,7 @@ static void sidebar_on_key(hal_key_t key)
     case ACT_OPEN_OPTIONS:  /* re-press closes */
     case ACT_GO_BACK:       /* back closes (does not pop the page) */
         ui_sidebar_close();
-        update_softkeys(page_keymap());   /* legend returns to the page */
+        sync_strip();   /* the strip returns to the page's own */
         break;
     case ACT_GOTO_HOME:     go_home();   /* go_home() closes the sidebar */
         break;
@@ -1253,6 +1398,10 @@ static void fit_frame_to(const ui_page_t *pg)
 
 void ui_shell_show_screen(ui_screen_id_t id)
 {
+    /* Screens are not fields: the typing strip belongs to a page's own
+     * on_show, so the pointer is cleared here. */
+    g_typing_field = NULL;
+
     /* Hide every page root, show the one for `id` — a loop over the page
      * registry (spec §16.3), not a switch. A screen with no row shows
      * nothing (only possible for ids outside the harness). */
@@ -1273,8 +1422,19 @@ void ui_shell_show_screen(ui_screen_id_t id)
         pg->on_show();
     }
 
-    /* The softkey legend follows the page (spec §12.2). */
-    update_softkeys(pg ? pg->keymap() : ui_home_keymap());
+    /* The strip follows the page (spec §12.2): caps now; the page may
+     * claim the field and replace them in on_show. */
+    sync_strip();
+}
+
+void ui_shell_typing_sync(ui_field_t *field)
+{
+    /* A focused field claims the strip; anything else hands it back. */
+    g_typing_field = (field && ui_field_focused(field)) ? field : NULL;
+    if (g_typing_field) {
+        ui_field_set_lang_cb(g_typing_field, shell_lang_cb, NULL);
+    }
+    sync_strip();
 }
 
 /* What a completed key press means (ui_input.c measures it and hands the
@@ -1815,6 +1975,17 @@ static void restyle_frame(void)
             lv_obj_set_style_border_color(sk_cap[i], C_BORDER, 0);
             lv_obj_set_style_text_color(sk_lbl[i], C_TEXT, 0);
             lv_obj_set_style_text_font(sk_lbl[i], softkey_face(), 0);
+        }
+        /* The typing bar's two halves wear the same family + palette. */
+        for (int i = 0; i < 2; i++) {
+            if (!sk_t_box[i]) {
+                continue;
+            }
+            lv_obj_set_style_bg_color(sk_t_box[i], C_GROUND, 0);
+            lv_obj_set_style_border_color(sk_t_box[i], C_BORDER, 0);
+            lv_obj_set_style_text_color(sk_t_lbl[i],
+                                        i == 0 ? C_ACCENT : C_TEXT, 0);
+            lv_obj_set_style_text_font(sk_t_lbl[i], softkey_face(), 0);
         }
     }
 }
