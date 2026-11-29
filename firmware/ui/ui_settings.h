@@ -7,6 +7,7 @@
  * same generic renderer as every other list page:
  *
  *   DISPLAY   Theme (submenu) · Font (sub-page) · Menu Style · Softkey bar
+ *             · Brightness (the backlight ladder, issue #21)
  *   THEME     one row per named palette; the active one shows ACTIVE
  *   FONT      Headers · Text · Subtext   (spec §14.12's three levels)
  *   FONT/role Face · Size — two independent controls (issue #16)
@@ -46,6 +47,7 @@ typedef enum {
     DISPLAY_FONT,             /* sub-page: the three font roles */
     DISPLAY_MENU_STYLE,       /* CAROUSEL | GRID                */
     DISPLAY_SOFTKEYS,         /* SHOWN | HIDDEN                 */
+    DISPLAY_BRIGHTNESS,       /* backlight 100 | 75 | 50 | 25 %  */
     N_DISPLAY_SETTINGS
 } display_setting_id_t;
 

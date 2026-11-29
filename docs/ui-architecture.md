@@ -587,6 +587,17 @@ bug. Settings live in the main menu's SETTINGS category: its items carry their r
 (Display / Speed Dials / Held Presses) and Call Preference toggles in place with its value on the
 row; there is no settings-tree page (issue #15, 27/11).
 
+**14.14 Brightness in Settings → Display (issue #21).**
+The panel is a transmissive LCD: brightness is the **lamp**, not the pixels. Display therefore
+ends in a *Brightness* row that cycles a four-step ladder — 100 / 75 / 50 / 25 % — and calls
+`hal_display_set_backlight()` live; the value column reads the duty back from
+`hal_display_get_backlight()`, so the row cannot drift from the pin. The choice persists in the
+settings model (`brightness=`) and the device image applies it right after `hal_display_init()`,
+because the backend's own default is only a fallback for a boot without settings. Off-ladder
+values are refused by the model rather than clamped, so a corrupt file cannot leave the lamp at an
+odd duty. The pixels are never pre-multiplied — that was #19's bug (it bit-truncated RGB565 and
+dirtied the golden buffer) — which also keeps every frame identical at the factory duty of 100 %.
+
 ## 16. Structural work — folded from the outside review (26/11)
 
 `reorg-plan.md` was an outside proposal that sat *beside* the roadmap and did not count as plan.

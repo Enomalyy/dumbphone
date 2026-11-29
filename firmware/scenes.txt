@@ -105,6 +105,9 @@ options-callhist        panel --screen callhist --key shoulder-l
 # The Display page, one press from the menu (issue #15's acceptance path):
 # cycle to the SETTINGS category, activate its first row.
 settings-display        panel --screen menu --cycle right 3 --key ok
+# Issue #21's acceptance: Brightness is the fifth row and its value column is
+# the duty the HAL reports — one press steps the lamp 100 -> 75 %.
+settings-brightness     panel --screen menu --cycle right 3 --key ok --key down --key down --key down --key down --key ok
 # The Theme submenu (issue #11): Display's Theme row is a menu entry now —
 # one more press opens the palette list, its rows named, ACTIVE marked.
 settings-theme          panel --screen menu --cycle right 3 --key ok --key ok

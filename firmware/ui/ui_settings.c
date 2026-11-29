@@ -11,6 +11,7 @@
  *              Font               -> HEADERS / TEXT / SUBTEXT
  *              Menu Style         CAROUSEL | GRID | MOVING
  *              Softkey bar        SHOWN | HIDDEN
+ *              Brightness         100 | 75 | 50 | 25 % (issue #21)
  *
  *   THEME      one row per palette, its name; the active one shows ACTIVE
  *              in its value column — CENTER applies it (spec §14.11)
@@ -41,6 +42,7 @@
 
 #include <stdio.h>
 
+#include "hal/hal_display.h"      /* the lamp: backlight set/read */
 #include "model/settings.h"
 #include "ui/ui_settings.h"
 #include "ui/ui_icons.h"
@@ -81,6 +83,10 @@ static menu_item_t g_disp_items[N_DISPLAY_SETTINGS] = {
     { .label = "Font",        .icon = I_FONT,    .target = PAGE_FONT },
     { .label = "Menu Style",  .icon = I_TH,      .target = PAGE_NONE },
     { .label = "Softkey bar", .icon = "",        .target = PAGE_NONE },
+    /* Brightness drives the lamp, not the pixels (issue #21), so its value
+     * column is the duty the HAL reports. No glyph yet: the icon set has none
+     * that reads as a lamp and #40 re-cuts the font anyway. */
+    { .label = "Brightness",  .icon = "",        .target = PAGE_NONE },
 };
 
 static menu_t g_display_page = {
@@ -95,6 +101,10 @@ static menu_t g_display_page = {
 };
 
 static const char *const g_softkey_vals[] = { "SHOWN", "HIDDEN" };
+
+/* "100 %", the Brightness row's value text. One buffer: the renderer keeps
+ * the pointer, so the string must outlive the call. */
+static char g_brightness_meta[8];
 
 /* ------------------------------------------------------------------ */
 /* Theme page — one row per named palette (spec §14.11)                */
@@ -232,6 +242,12 @@ static void refresh_values(void)
     g_disp_items[DISPLAY_SOFTKEYS].meta =
         g_softkey_vals[ui_geom_softkeys() ? 0 : 1];
 
+    /* The lamp is the HAL's state, not a copy: what the pin was given is what
+     * the row shows, so a boot-time apply and a row press agree. */
+    snprintf(g_brightness_meta, sizeof g_brightness_meta, "%u%%",
+             (unsigned)hal_display_get_backlight());
+    g_disp_items[DISPLAY_BRIGHTNESS].meta = g_brightness_meta;
+
     refresh_font_meta();
 }
 
@@ -316,6 +332,13 @@ ui_setting_effect_t ui_settings_display_activate(uint8_t sel)
     case DISPLAY_SOFTKEYS:
         ui_geometry_set_softkeys(!s->softkeys);
         effect = UI_SETTING_EFFECT_SOFTKEYS;
+        break;
+    case DISPLAY_BRIGHTNESS:
+        /* Steps the lamp down the ladder and stops at the dimmest and back to
+         * full; the meta re-reads the HAL, so the row cannot drift from the
+         * pin. The pixels are untouched — no framebuffer pre-multiply (#19). */
+        model_settings_cycle_brightness();
+        (void)hal_display_set_backlight(s->brightness);
         break;
     default:
         return UI_SETTING_EFFECT_NONE;

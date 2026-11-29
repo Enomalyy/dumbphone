@@ -78,6 +78,7 @@ static uint8_t *shadow;                     /* backend-owned, DMA source */
 static size_t   shadow_len;
 static int      shadow_w, shadow_h;
 static bool     ready;
+static uint8_t  bl_percent = 100;           /* last duty handed to LEDC */
 static SemaphoreHandle_t tx_done;           /* one transfer at a time */
 
 /* Compact staging for a rectangle that is not full-width: the DMA can only
@@ -307,8 +308,17 @@ int hal_display_set_backlight(uint8_t percent)
     if (!ready) return -1;
     if (percent > 100) percent = 100;
     uint32_t duty = ((1u << 10) - 1) * percent / 100;
-    return ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (int)duty) == ESP_OK &&
-           ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0) == ESP_OK ? 0 : -1;
+    if (ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (int)duty) != ESP_OK ||
+        ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0) != ESP_OK) {
+        return -1;
+    }
+    bl_percent = percent;
+    return 0;
+}
+
+uint8_t hal_display_get_backlight(void)
+{
+    return bl_percent;
 }
 
 const void *hal_display_framebuffer(void)

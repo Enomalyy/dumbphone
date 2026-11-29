@@ -70,11 +70,20 @@ typedef struct {
     uint8_t px;
 } model_font_pref_t;
 
+/** The backlight ladder (issue #21): percent values the Display → Brightness
+ * row cycles through, brightest first. The S3 drives LEDC on DP_PIN_BL; the
+ * host stores the number so a readback sees it. Kept here, in the model, so
+ * the setter can reject anything off the ladder and the UI and the tests
+ * share one definition. */
+#define MODEL_SETTINGS_BRIGHTNESS_N 4
+extern const uint8_t MODEL_SETTINGS_BRIGHTNESS[MODEL_SETTINGS_BRIGHTNESS_N];
+
 typedef struct {
     uint8_t menu_style;              /* model_menu_style_t */
     uint8_t call_pref;               /* model_call_pref_t  */
     uint8_t theme;                   /* model_theme_t      */
     uint8_t keyboard_lang;           /* model_keyboard_lang_t */
+    uint8_t brightness;              /* backlight percent, on the ladder */
     bool    softkeys;                /* action bar shown   */
     model_font_pref_t fonts[MODEL_SETTINGS_FONT_ROLES];
     char     speeddial[MODEL_SETTINGS_SPEEDDIAL_N][MODEL_SETTINGS_NAME_LEN];
@@ -95,6 +104,8 @@ void model_settings_set_menu_style(uint8_t style);
 void model_settings_set_call_pref(uint8_t pref);
 void model_settings_set_theme(uint8_t theme);
 void model_settings_set_keyboard_lang(uint8_t lang);
+void model_settings_set_brightness(uint8_t percent);
+void model_settings_cycle_brightness(void);
 void model_settings_set_softkeys(bool shown);
 void model_settings_set_font(int role, uint8_t face, uint8_t px);
 void model_settings_set_speeddial(uint8_t i, const char *name);

@@ -3,6 +3,7 @@ menu_style=0
 call_pref=0
 theme=0
 keyboard_lang=0
+brightness=100
 softkeys=1
 font_header=1:24
 font_text=0:24

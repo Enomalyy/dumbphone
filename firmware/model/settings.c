@@ -28,6 +28,7 @@ static const model_settings_t g_factory = {
     .call_pref  = MODEL_CALL_PREF_WHATSAPP,
     .theme      = MODEL_THEME_DARK,
     .keyboard_lang = MODEL_KB_LATIN,
+    .brightness = 100,   /* top of the ladder: full duty, the boot state */
     .softkeys   = true,
     /* The shipped font roles — Silkscreen 24 / VT323 24 / Pixelify 16,
      * ladder entry 0 in ui_theme.h (face ids follow ui_face_t order). */
@@ -101,6 +102,43 @@ void model_settings_set_keyboard_lang(uint8_t lang)
         return;
     }
     g_settings.keyboard_lang = lang;
+    save();
+}
+
+/* The backlight ladder, brightest first (issue #21). */
+const uint8_t MODEL_SETTINGS_BRIGHTNESS[MODEL_SETTINGS_BRIGHTNESS_N] = {
+    100, 75, 50, 25,
+};
+
+static int brightness_step(uint8_t percent)
+{
+    for (int i = 0; i < MODEL_SETTINGS_BRIGHTNESS_N; i++) {
+        if (MODEL_SETTINGS_BRIGHTNESS[i] == percent) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void model_settings_set_brightness(uint8_t percent)
+{
+    /* Off-ladder values are refused: the ladder is the whole vocabulary of
+     * the row, and a loaded file cannot leave the lamp at an odd duty. */
+    if (brightness_step(percent) < 0) {
+        return;
+    }
+    g_settings.brightness = percent;
+    save();
+}
+
+void model_settings_cycle_brightness(void)
+{
+    int cur = brightness_step(g_settings.brightness);
+    if (cur < 0) {
+        cur = 0;   /* unknown value: treat as full */
+    }
+    g_settings.brightness =
+        MODEL_SETTINGS_BRIGHTNESS[(cur + 1) % MODEL_SETTINGS_BRIGHTNESS_N];
     save();
 }
 
@@ -253,6 +291,7 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "call_pref=%u\n", s->call_pref);
     app(buf, sizeof buf, &off, "theme=%u\n", s->theme);
     app(buf, sizeof buf, &off, "keyboard_lang=%u\n", s->keyboard_lang);
+    app(buf, sizeof buf, &off, "brightness=%u\n", s->brightness);
     app(buf, sizeof buf, &off, "softkeys=%d\n", s->softkeys ? 1 : 0);
     for (int r = 0; r < MODEL_SETTINGS_FONT_ROLES; r++) {
         const char *k = r == 0 ? "font_header" : r == 1 ? "font_text"
@@ -314,6 +353,12 @@ int model_settings_load(void)
             } else if (strcmp(key, "keyboard_lang") == 0) {
                 v = atoi(val);
                 if (v >= 0 && v < MODEL_KB_COUNT) g_settings.keyboard_lang = (uint8_t)v;
+            } else if (strcmp(key, "brightness") == 0) {
+                v = atoi(val);
+                if (v >= 0 && v <= 100 &&
+                    brightness_step((uint8_t)v) >= 0) {
+                    g_settings.brightness = (uint8_t)v;
+                }
             } else if (strcmp(key, "softkeys") == 0) {
                 g_settings.softkeys = (atoi(val) != 0);
             } else if (strncmp(key, "font_", 5) == 0) {

@@ -56,6 +56,12 @@ void app_main(void)
         ESP_LOGE(TAG, "display backend failed — no UI without a panel");
         return;
     }
+    /* The lamp comes up at the saved duty, not the init default (#21): the
+     * settings are already loaded, so this is the user's choice from the last
+     * session — dimmed, maybe, but never dark. */
+    if (hal_display_set_backlight(model_settings()->brightness) != 0) {
+        ESP_LOGW(TAG, "backlight stayed at the init default");
+    }
     if (hal_input_init() != 0) ESP_LOGW(TAG, "input backend failed");
 
     /* 8 KB, pinned to core 1 (issue #35 item 5). The figure is now measured

@@ -29,6 +29,7 @@ static SDL_Surface *fb_surface;       /* wraps `frame`, zero-copy */
 static SDL_Surface *compose;          /* window-sized ARGB8888 composition */
 static SDL_Surface *bezel_bg;         /* cached bezel + unpressed keys */
 static float requested_scale;         /* <=0: auto-fit */
+static uint8_t s_backlight = 100;     /* the duty the pin would be given */
 static bool quit_requested = false;
 
 /* Which physical keys are currently held (drawn pressed). Must cover the
@@ -206,8 +207,16 @@ int hal_display_blit(const void *pixels, size_t len_bytes)
 
 int hal_display_set_backlight(uint8_t percent)
 {
-    (void)percent;   /* desktop has no backlight */
+    /* No lamp on the desktop: the number is kept so a readback (and the
+     * demo's dim overlay) reports what the panel would be showing. */
+    if (percent > 100) percent = 100;
+    s_backlight = percent;
     return 0;
+}
+
+uint8_t hal_display_get_backlight(void)
+{
+    return s_backlight;
 }
 
 const void *hal_display_framebuffer(void)

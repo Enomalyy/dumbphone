@@ -352,6 +352,27 @@ static void test_model_settings(void)
           "settings: subtext font round-trip");
     CHECK(strcmp(s->speeddial[2], "Work") == 0, "settings: speeddial round-trip");
     CHECK(s->heldpress[1] == MODEL_HP_NEW_MESSAGE, "settings: heldpress round-trip");
+    /* Brightness (#21) is on a four-step ladder: only its members are
+     * accepted, so a corrupt file cannot leave the lamp at an odd duty. */
+    CHECK(model_settings()->brightness == 100,
+          "brightness: factory is full duty");
+    model_settings_set_brightness(63);
+    CHECK(model_settings()->brightness == 100,
+          "brightness: off-ladder value refused");
+    model_settings_set_brightness(50);
+    CHECK(model_settings()->brightness == 50, "brightness: on-ladder accepted");
+    model_settings_set_brightness(50);
+    model_settings_cycle_brightness();
+    CHECK(model_settings()->brightness == 25, "brightness: cycles down");
+    model_settings_cycle_brightness();
+    CHECK(model_settings()->brightness == 100,
+          "brightness: wraps to full duty");
+    model_settings_set_brightness(75);
+    model_settings_save();
+    model_settings_reset();
+    model_settings_load();
+    CHECK(model_settings()->brightness == 75, "brightness: round-trip");
+    model_settings_set_brightness(100);
 
     /* Lenient parsing: unknown keys ignored, out-of-range values rejected,
      * missing keys keep their factory value. */
@@ -360,6 +381,7 @@ static void test_model_settings(void)
         "menu_style=2\n"
         "bogus_key=whatever\n"
         "theme=99\n"          /* out of range: ignored              */
+        "brightness=42\n"     /* off the ladder: ignored            */
         "font_text=4:16\n";
     CHECK(hal_storage_write_file(HAL_STORAGE_USER, "settings", lenient,
                                  strlen(lenient)) == 0,
@@ -371,6 +393,7 @@ static void test_model_settings(void)
     CHECK(s->theme == MODEL_THEME_DARK, "settings: out-of-range theme ignored");
     CHECK(s->fonts[1].face == 4 && s->fonts[1].px == 16,
           "settings: lenient font parsed");
+    CHECK(s->brightness == 100, "settings: off-ladder brightness ignored");
     CHECK(strcmp(s->speeddial[0], "Mom") == 0, "settings: missing keys keep factory");
 
     /* A bad version voids the whole file. */

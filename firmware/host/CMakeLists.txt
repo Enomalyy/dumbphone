@@ -131,7 +131,8 @@ target_link_libraries(dumbphone-desktop PRIVATE
 # PASS/FAIL summary; exit 0 iff everything passes. `just test-host` runs it,
 # `just check` includes it in the local gate. Same boundaries, no file list of
 # its own: the linker pulls only the objects the tests reference.
-add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c)
+add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c
+    src/hal_display_stub.c)
 target_link_libraries(test-host PRIVATE dp_ui dp_model dp_hal dp_port)
 
 # The T9 tests read the sample dictionary the `t9-sample` recipe builds from

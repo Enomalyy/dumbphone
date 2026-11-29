@@ -442,8 +442,12 @@ int main(int argc, char **argv)
     /* Restore user settings from storage (spec §16.4): factory defaults
      * stand when there is no saved state. Must run before the deterministic
      * shot overrides below, so --theme/--font/--menu-style win for shots. */
-    extern int model_settings_load(void);
     model_settings_load();
+
+    /* The saved lamp duty, applied after the panel is up — the same call the
+     * device image makes (issue #21). On the desktop the backend only stores
+     * the number; the demo's dim overlay reads it back. */
+    hal_display_set_backlight(model_settings()->brightness);
 
     /* Deterministic menu view for shots: set before the UI thread starts so
      * build_main_menu() reads it. (pthread_create is the happens-before.) */

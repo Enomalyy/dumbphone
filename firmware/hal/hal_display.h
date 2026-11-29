@@ -39,8 +39,15 @@ int  hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
  * the whole panel. Kept for callers that have no area to report. */
 int  hal_display_blit(const void *pixels, size_t len_bytes);
 
-/* Backlight / panel power. */
+/* Backlight / panel power. The percentage is stored by the backend (the
+ * S3 drives LEDC on DP_PIN_BL, the host keeps the number) so the readback
+ * and the demo's dim overlay see the same duty the pin was given. Values
+ * above 100 are clamped; the call fails only when the backend is not up. */
 int  hal_display_set_backlight(uint8_t percent);
+
+/* The duty last asked for, 0..100. 100 before anything is set, because
+ * hal_display_init() brings the lamp up at full (issue #35 item 2). */
+uint8_t hal_display_get_backlight(void);
 
 /* Pointer to the current full-frame buffer (width*height*2 bytes, packed
  * RGB565). Valid until the next blit; lets a frame-grab/screenshot backend
