@@ -15,6 +15,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "../host/src/storage_device.h"
 
 #include "hal/hal_gram.h"
 #include "hal/hal_storage.h"
@@ -1110,6 +1114,70 @@ static void test_store_oversize(void)
  * ~60 KB per value, and a replace needs two copies). The store asks the backend
  * how large a file it can hold and replace, and refuses when the answer cannot
  * hold the journal — instead of failing appends halfway through the day. */
+/* #38 on the capped device: the flash fills to 100% — the store refuses
+ * cleanly (never a silent half-append), and the records written before the
+ * full disk survive the reboot. The junk file is removed in teardown. */
+static void test_store_full_flash_capped(void)
+{
+    storage_device_set_config(/*flash=*/100 * 1024, 0, 1, 0,
+                              "data-device-test-store");
+    storage_device_reset_stats();
+    mkdir("data-device-test-store", 0755);
+    mkdir("data-device-test-store/user", 0755);
+    mkdir("data-device-test-store/system", 0755);
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+    CHECK(store_init() == 0 && store_ready(), "store: ready on a 100 KB device");
+
+    tr_event_t e = ev_chat("c1", "Sam");
+    sync_apply(&e);
+    e = ev_msg("m1", "c1", "first", ui_msg_ts_from_local(0, 8, 0), false, true);
+    sync_apply(&e);
+    size_t size = 0;
+    store_log_size(&size);
+    CHECK(size > 0 && size < 100 * 1024, "store: journal holds the first records");
+
+    /* Fill the flash under the cap, leaving exactly 64 bytes free: the
+     * next append (a message, ~200 bytes) must refuse. */
+    static uint8_t junk[100 * 1024];
+    memset(junk, 0xA5, sizeof junk);
+    size_t fill = 100 * 1024 - size - 64;
+    CHECK(fill > 0 && fill <= sizeof junk, "store: there is room to fill to the cap");
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, "junk", junk, fill) == 0,
+          "store: the fill fits under the 100 KB cap");
+    CHECK(storage_device_free(0) == 64, "store: the device is full to 64 bytes");
+
+    /* Journaling a new message now refuses — honestly, counted, atomic. */
+    size_t errors_before = store_errors();
+    e = ev_msg("m2", "c1", "after the full disk", ui_msg_ts_from_local(0, 8, 1), false, true);
+    static char big[100];
+    memset(big, 'x', sizeof big);
+    big[sizeof(big) - 1] = '\0';
+    tr_event_t big_e = ev_msg("m2", "c1", big, ui_msg_ts_from_local(0, 8, 1), false, true);
+    int res = store_journal(&big_e);
+    CHECK(res != 0, "store: journaling refuses on a full flash");
+    CHECK(store_errors() > errors_before, "store: the refusal is counted");
+    CHECK(storage_device_over_cap_events() > 0, "store: the device counts the refusal");
+    (void)size;
+
+    /* Replay: the records that landed before the fill are intact. */
+    store_test_reboot();
+    CHECK(model_chats_live_count() == 1, "store: chat survives a full-flash reboot");
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "store: the first message replays after a full-flash reboot");
+
+    hal_storage_remove(HAL_STORAGE_USER, "junk");
+    store_test_reset();
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    rmdir("data-device-test-store/user");
+    rmdir("data-device-test-store/system");
+    rmdir("data-device-test-store/sd");   /* created by ensure_dirs; may be absent */
+    rmdir("data-device-test-store");
+    store_set_path(NULL);
+}
+
 static void test_store_capacity_refusal(void)
 {
     store_set_path(TEST_STORE_PATH);
@@ -3330,6 +3398,7 @@ int main(void)
     test_store_repair_atomic();
     test_store_oversize();
     test_store_capacity_refusal();
+    test_store_full_flash_capped();
     test_ui_font_prefs();
     test_model_settings();
     test_ui_wallpaper();
@@ -3404,11 +3473,13 @@ static void test_storage_device_cap(void)
     CHECK(free_now > 0 && free_now < 1024 && free_now == 1024 - 700,
           "free space is reported under the cap");
 
-    /* Restore the default config so later tests see the stock device. */
-    storage_device_set_config(0, 0, 1, 0, NULL);
-    storage_device_reset_stats();
+    /* Remove the user's files while the config still points at the test
+     * directory, then restore the default config so later tests see the
+     * stock device. */
     hal_storage_remove(HAL_STORAGE_USER, "big");
     hal_storage_remove(HAL_STORAGE_USER, "big2");
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
     rmdir("data-device-test/user");
     rmdir("data-device-test/system");
     rmdir("data-device-test");
@@ -3437,9 +3508,9 @@ static void test_storage_device_full(void)
     CHECK(storage_device_free(0) == 96,
           "free space does not wobble after a refusal");
 
+    hal_storage_remove(HAL_STORAGE_USER, "big");
     storage_device_set_config(0, 0, 1, 0, NULL);
     storage_device_reset_stats();
-    hal_storage_remove(HAL_STORAGE_USER, "big");
     rmdir("data-device-test-full/user");
     rmdir("data-device-test-full/system");
     rmdir("data-device-test-full");

@@ -41,12 +41,19 @@ void storage_device_set_config(uint64_t flash_bytes, uint64_t sd_bytes,
                                int sd_present, uint32_t write_latency_ms,
                                const char *dir)
 {
+    /* 0 means "default": the desktop leaves the defaults in place. */
     if (flash_bytes > 0) s_flash_cap = flash_bytes;
+    else s_flash_cap = 16ULL * 1024 * 1024;
     if (sd_bytes > 0) s_sd_cap = sd_bytes;
+    else s_sd_cap = 32ULL * 1024 * 1024 * 1024ULL;
     s_sd_present = sd_present ? 1 : 0;
     s_write_latency_ms = write_latency_ms;
+    /* A NULL/empty dir restores the default root (tests use it to undo their
+     * own directory so later tests see the stock device). */
     if (dir && *dir) {
         snprintf(s_dir, sizeof s_dir, "%s", dir);
+    } else {
+        snprintf(s_dir, sizeof s_dir, "data");
     }
     s_inited = true;
 }

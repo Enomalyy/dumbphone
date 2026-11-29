@@ -182,9 +182,20 @@ int hal_storage_read_head(hal_storage_part_t part, const char *path,
 
 int hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes)
 {
+#ifndef __EMSCRIPTEN__
     (void)part;
+    uint64_t device_cap = storage_device_total(false);   /* flash; the SD device is not reachable via hal_storage */
+#endif
+    /* The test seam wins when set; otherwise the device model's cap — so a
+     * capped volume reports what it can hold, and the store refuses cleanly
+     * instead of discovering the ENOSPC at write time. */
     if (max_file_bytes) {
-        *max_file_bytes = s_capacity;   /* 0: a directory fs has no cheap bound */
+        *max_file_bytes = s_capacity ? s_capacity
+#ifndef __EMSCRIPTEN__
+                         : device_cap;
+#else
+                         : 0;
+#endif
     }
     return 0;
 }
