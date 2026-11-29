@@ -37,6 +37,7 @@ Stage 0 = decisions §15 · R1, R3, R5 = §16.1, §16.3, §16.5 · R4 = §16.4 (
 | 8 | **Stage D** — conversations ✅ *built 28/11* (open for sign-off) | A real message model and a conversation page: bubbles, grouping, timestamps, scrollback, delivery marks, RTL and emoji. The biggest stage. | §14.7 | [#5](https://github.com/Enomalyy/dumbphone/issues/5) |
 | 9 | **R5** — UI in the S3 build ✅ *built 28–29/11* | `hal`/`ui`/`model` as ESP-IDF components that also build as plain CMake libraries; LVGL pinned once; draw buffer and the model's tables in PSRAM; the `ui_port.h` seam implemented for the chip. `just build-s3` links the full UI (issue #17). | §16.5, §16.2 | [#9](https://github.com/Enomalyy/dumbphone/issues/9) |
 | 10 | **Stage E, packet P1 — the T9 keyboard** ◐ *P1a built 29/11* | `docs/t9-keyboard-design.md` is the authority. **P1a** (built): the dictionary generator, the mmap'd base blob, `model/t9_dict.c`, the engine `model/t9.c` (candidates, exact-vs-completion split, user overlay, boosts), host tests and the `t9_dict`/`t9_dict_he` partitions. **P1b** next: `ui/ui_field.c` — ribbon, unknown-word flows, backspace re-hydration, touch parity. | §7 of the T9 note | [#34](https://github.com/Enomalyy/dumbphone/issues/34) |
+| 11 | **Cellular design note** ✅ *written 29/11, design only* | `docs/cellular-design.md`: VoLTE-only Israel, the required band set (B1/B3/B7), EG915U-EU as the module with the SIM7600E-H on the bench, the 3.8 V / 3 A power path, the IMS-profile and SMS-over-IP risks with a bench plan to retire them, and the AT/state-machine contract `hal_modem.h` must become. No code. | §6 of the note | [#39](https://github.com/Enomalyy/dumbphone/issues/39) |
 
 **Why this order.** R1 first because every later item moves pixels and the only current check is a
 person. R3 before A because A adds pages, and the registry is what makes adding one cheap. R4 is the
@@ -54,7 +55,8 @@ drag-scrolling, which has to be as smooth as the panel allows because a stutter 
 - R5 — **the UI already compiles and links for the chip** (28–29/11); what is left is bring-up:
   the panel pins/timing on the real board, the backlight curve, touch calibration, and the first
   frame on glass.
-- Integrate cellular, battery, and the physical keypad.
+- Integrate cellular, battery, and the physical keypad — `docs/cellular-design.md` has the
+  module, the power path and the bench plan that must come before a PCB (issue #39).
 - ~~Move the messaging backbone onto WAHA (spec §9)~~ **DONE (28/11, #20)** — the
   `tr_*` seam + WAHA transport are built and proven live; the UI runs on WAHA via
   `--transport waha` (fixture remains the deterministic default).

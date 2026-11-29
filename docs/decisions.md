@@ -397,3 +397,52 @@ whose host crash has a backtrace (or `ulimit -c` permitted) — that names the b
 same partition table (isolates app code vs. table/layout); (3) only then decide whether the
 image needs to change or QEMU does. The guest-side evidence that **does** hold: the new
 partition table is valid enough for the IDF bootloader to select OTA 0.
+
+## 27. The modem is a VoLTE-only Cat.1, and the risk to retire first is the IMS profile (29/11, #39)
+
+The research note is `docs/cellular-design.md`; this entry is only the consequential choices in it.
+
+**Israel has no CS path left.** The MoC's revised outline (14/12/2025) freed 800/900 MHz on
+1/2/2026, kept only an emergency-only 2G net to end-2028, and Partner ended 2G service 30/4/2026.
+So a new device's voice is VoLTE or nothing, its SMS arrives over LTE (NAS or IMS), and the
+LTE-M/NB-IoT parts the carriers recommend for M2M are excluded on principle: they cannot call.
+The band question is then trivial — every Israeli network's 4G is B1/B3/B7.
+
+**Module: Quectel EG915U-EU.** Cat.1 (10/5 Mbps is more than we need), B1/3/5/7/8/20/28, VoLTE a
+listed series feature, analog audio pins (a handset with no codec chip) plus PCM/I²C if the S3
+ever takes the audio, LGA at 23.6×19.9 mm, 1.2–1.5 mA in LTE sleep. Rejected: M65 (2G, dead),
+SIM7080G (no voice), A7670E (half the price but voice/VoLTE unconfirmed across near-identical
+variant names — needs written confirmation before a board), SIM7600E-H (**bought for the bench**:
+Cat.4 we don't need, but it is `esp_modem`'s best-supported model and proves audio + VoLTE in an
+afternoon). EC200U-EU is the second source if Quectel's IMS baseline matters.
+
+**The real risk is the operator IMS profile, not the silicon.** Quectel certifies VoLTE per
+operator, and Israel is not a typical Quectel IoT market; the plausible failure is attach + SMS
+working while `ATD` returns `NO CARRIER`. That is retired with a HAT, three prepaid SIMs (one per
+network) and one evening, **before any PCB** — §4 of the note is the checklist. If a network fails,
+the order is: carrier IMS image → EC200U-EU → a decision with Eli, never a guess.
+
+**VoLTE and SGs-SMS cannot coexist on this module when the operator lacks SMS-over-IP.** A Quectel
+forum report shows `AT+CMGS` stalling the AT port for 1–3 minutes while the module tries SMS-over-IMS
+and falls back; `AT+QIMS="DISABLE"` fixes SMS and kills VoLTE, and Quectel's answer is that this is
+by design. Consequence: SMS send is asynchronous on the modem task with a 180 s timeout and one AT
+command in flight, never on the UI task. §5.
+
+**Power: 3.8 V, 3 A, droop ≤ 400 mV.** Quectel's own number ("supply sufficient current of 3.0 A at
+least"), with a 100 µF low-ESR + MLCC array at the pins, star routing, and no reliance on a USB
+port: 500 mA against a 2 A burst is a mid-PDU reset. The device therefore runs from the battery and
+USB only charges it (power-path charger), the cell must be ≥ 2500 mAh at ≥ 0.8 C, and the bulk cap
+covers ~200 µs at 2 A (Q = C·ΔV, 1000 µF × 0.4 V) — the cell and regulator must answer inside that.
+The module's real burst profile is **not published** (the HD table is TBD), so the first bench task
+is a scope and a shunt.
+
+**No LTE data in v0.** Wi-Fi already carries the relay; PPP costs ~30–40 mA plus the 2400 MHz-Wi-Fi
+vs B7-uplink-2500–2570 MHz coexistence problem, for a feature nobody sees until the phone leaves the
+house. The radios alternate instead: Wi-Fi with the screen, modem for SMS/voice, Wi-Fi off in a call.
+
+**`hal_modem.h` must stop being a poll API.** `hal_modem_sms_read()` contradicts the event contract
+(`firmware-architecture.md`, `tr_poll`); §6 of the note gives the replacement shape — a state enum
+with `IMS` in it, an event queue, `hal_modem_sms_send()`, `hal_modem_call_dial()`, and a status
+snapshot — plus `model/sms_pdu.c` as pure, host-testable code (the `model/t9.c` pattern) and
+`transport_sms.c` emitting the same `TR_EV_MESSAGE` events as WAHA so the store never learns where a
+message came from. That is #38's work, not this leg's.
