@@ -10,9 +10,9 @@
  * clock is not duplicated here), and a key affordance line.
  *
  * Owns: the home root object + widgets, its keymap. Exposes:
- * ui_home_build / ui_home_root / ui_home_keymap / ui_home_set_date
- * (ui_home.h). Must not touch: the navigation stack, the status/softkey
- * bars, any other screen.
+ * ui_home_build / ui_home_root / ui_home_keymap / ui_home_set_date /
+ * ui_home_set_unread (ui_home.h). Must not touch: the navigation stack, the
+ * status/softkey bars, any other screen.
  */
 
 #include <stdio.h>
@@ -201,4 +201,14 @@ void ui_home_set_date(const char *date)
     if (g_date_val) {
         lv_label_set_text(g_date_val, date);
     }
+}
+
+void ui_home_set_unread(int n)
+{
+    if (!g_unread_val) {
+        return;
+    }
+    char buf[16];
+    snprintf(buf, sizeof buf, "%d", n < 0 ? 0 : n);
+    lv_label_set_text(g_unread_val, buf);
 }

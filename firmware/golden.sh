@@ -13,8 +13,11 @@
 # scene is reproducible at any time.
 #
 # Comparison is done on raw pixels: each render is compared against the
-# committed PNG converted to PPM (ImageMagick embeds a tIME chunk in PNGs it
-# writes, so byte-comparing PNGs is not a meaningful check).
+# committed PNG converted to PPM (ImageMagick embeds tIME/date chunks in
+# PNGs it writes, so byte-comparing PNGs is not a meaningful check).
+# `update` writes its frames with those chunks excluded, so a re-run rewrites
+# a frame only when its pixels actually moved — a leg that fixes one screen
+# does not churn all 90 files.
 #
 # `check` never touches ../screenshots/ — renders go to a temp dir. It also
 # fails if a committed frame has no recipe here (except the documented
@@ -83,7 +86,8 @@ while IFS= read -r line || [ -n "$line" ]; do
         continue; }
 
     if [ "$mode" = update ]; then
-        magick "$tmp/frame.ppm" "$ref" >/dev/null 2>&1 || {
+        magick "$tmp/frame.ppm" -define png:exclude-chunk=date,time "$ref" \
+            >/dev/null 2>&1 || {
             echo "FAIL $frame: cannot write $ref" >&2
             fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(write)"
             continue; }

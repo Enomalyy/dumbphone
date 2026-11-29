@@ -10,6 +10,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "model/chat_model.h"   /* UI_CHAT_MAX: one slot per chat */
 
@@ -117,19 +118,74 @@ int ui_chat_messages_load(int chat_idx, ui_chat_msgs_t *out)
     return 0;
 }
 
-void ui_msg_time_fmt(uint16_t ts, char *buf, size_t len)
+/* Local midnight of ts as a day number (days since the epoch in local
+ * time). Rendering and dividers compare these, so a message is "today"
+ * by the calendar, not by a rolling 24-hour window. */
+static long local_day_number(uint32_t ts)
+{
+    time_t t = (time_t)ts;
+    struct tm mt;
+    if (!localtime_r(&t, &mt)) {
+        return 0;
+    }
+    mt.tm_hour = 0;
+    mt.tm_min  = 0;
+    mt.tm_sec  = 0;
+    mt.tm_isdst = -1;
+    time_t mid = mktime(&mt);
+    if (mid < 0) {
+        return 0;
+    }
+    return (long)(mid / 86400);
+}
+
+uint32_t ui_msg_ts_from_local(int days_ago, int hh, int mm)
+{
+    if (days_ago < 0) {
+        days_ago = 0;
+    }
+    time_t now = time(NULL);
+    struct tm t;
+    if (!localtime_r(&now, &t)) {
+        return 0;
+    }
+    t.tm_mday -= days_ago;   /* mktime normalises month/year rollover */
+    t.tm_hour = hh;
+    t.tm_min  = mm;
+    t.tm_sec  = 0;
+    t.tm_isdst = -1;
+    time_t r = mktime(&t);
+    return (r < 0) ? 0 : (uint32_t)r;
+}
+
+void ui_msg_time_fmt(uint32_t ts, char *buf, size_t len)
 {
     if (!buf || len == 0) {
         return;
     }
-    int day = ts / 1440;
-    int min = ts % 1440;
-    if (day <= 0) {
-        snprintf(buf, len, "%02d:%02d", min / 60, min % 60);
-    } else if (day == 1) {
-        snprintf(buf, len, "yest %02d:%02d", min / 60, min % 60);
+    time_t t = (time_t)ts;
+    struct tm mt;
+    if (!localtime_r(&t, &mt)) {
+        snprintf(buf, len, "--:--");
+        return;
+    }
+    /* Calendar days between the message and now. A future stamp (clock
+     * skew) reads as today; nothing is ever clamped onto another day. */
+    time_t now = time(NULL);
+    struct tm nt;
+    long days = 0;
+    if (localtime_r(&now, &nt)) {
+        days = local_day_number((uint32_t)now) - local_day_number(ts);
+        if (days < 0) {
+            days = 0;
+        }
+    }
+    if (days <= 0) {
+        snprintf(buf, len, "%02d:%02d", mt.tm_hour, mt.tm_min);
+    } else if (days == 1) {
+        snprintf(buf, len, "yest %02d:%02d", mt.tm_hour, mt.tm_min);
     } else {
-        snprintf(buf, len, "%d d %02d:%02d", day, min / 60, min % 60);
+        snprintf(buf, len, "%ld d %02d:%02d", days, mt.tm_hour, mt.tm_min);
     }
 }
 
@@ -138,8 +194,11 @@ bool ui_msg_needs_divider(const ui_message_t *a, const ui_message_t *b)
     if (!a || !b) {
         return false;
     }
-    if (b->ts / 1440 > a->ts / 1440) {   /* the day changed */
-        return true;
+    if (local_day_number(b->ts) != local_day_number(a->ts)) {
+        return true;   /* the local day changed */
     }
-    return b->ts - a->ts > UI_MSG_GAP_MIN;
+    if (b->ts <= a->ts) {
+        return false;  /* out of order / same instant: no divider */
+    }
+    return (b->ts - a->ts) > (uint32_t)UI_MSG_GAP_MIN * 60u;
 }

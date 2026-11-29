@@ -8,9 +8,11 @@
  * §16.4): the per-category slice builder resolves the target's chat source
  * into rows; this page maps each row to its menu_item_t. Exposes:
  * ui_messaging_build / ui_messaging_page / ui_messaging_keymap /
- * ui_messaging_cycle_cat / ui_messaging_unread_total (ui_messaging.h). Must
- * not touch: navigation state, the screen stack, key routing — those live in
- * ui_shell.c; appearance in ui_theme.h + ui_menu.c.
+ * ui_messaging_cycle_cat / ui_messaging_unread_total (ui_messaging.h). It
+ * also feeds HOME's UNREAD widget, which is the only other reader of that
+ * total (issue #35 item 7). Must not touch: navigation state, the screen
+ * stack, key routing — those live in ui_shell.c; appearance in ui_theme.h +
+ * ui_menu.c.
  */
 
 #include <stdint.h>
@@ -20,6 +22,7 @@
 #include "lvgl.h"
 
 #include "model/chat_model.h"
+#include "ui_home.h"      /* ui_home_set_unread: the other reader of the total */
 #include "ui_icons.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
@@ -135,6 +138,9 @@ static void build_chat_items(void)
         have = &list;
     }
     g_unread_total = model_chats_unread_total(have);   /* for HOME widget */
+    /* Push it: HOME built its card from this value once and has no other
+     * way to hear about a live message (issue #35 item 7). */
+    ui_home_set_unread(g_unread_total);
 
     /* Categories are filled in order, each at the running offset — the
      * slices must not overlap in the shared item pool. */

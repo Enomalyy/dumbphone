@@ -355,14 +355,34 @@ void ui_chatview_open(int chat_idx, const char *name)
 }
 
 /* Re-load the open conversation from the model (a transport event was
- * applied while it was on screen). The chain is rebuilt and the view lands
- * at the latest message, as when the chat was opened. */
+ * applied while it was on screen). Two rules, both issue #35 item 8:
+ *
+ *   - a chat opened while EMPTY still refreshes: it has no g_open state to
+ *     lose, so its first arriving message must land in the page;
+ *   - a reader who had scrolled up keeps their position — only a view that
+ *     was already at the bottom follows the new message down.
+ */
 void ui_chatview_refresh(void)
 {
-    if (!g_root || !g_open) {
-        return;
+    if (!g_root || g_idx < 0) {
+        return;   /* nothing has ever been opened in this page */
     }
+
+    int keep_y = -1;
+    if (g_open && g_scroll && g_flow) {
+        int view_h    = lv_obj_get_height(g_scroll);
+        int content_h = lv_obj_get_height(g_flow);
+        int y         = lv_obj_get_scroll_y(g_scroll);
+        if (y + view_h < content_h - 2) {
+            keep_y = y;   /* scrolled up: hold the reading position */
+        }
+    }
+
     ui_chatview_open(g_idx, g_chat_name);
+
+    if (keep_y >= 0) {
+        lv_obj_scroll_to_y(g_scroll, keep_y, LV_ANIM_OFF);
+    }
 }
 
 void ui_chatview_restyle(void)

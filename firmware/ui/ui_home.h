@@ -8,9 +8,9 @@
  * opens the MAIN MENU, T9 1-9 are speed dials, CALL jumps to Calls.
  *
  * Owns: the home root object + widgets, its keymap. Exposes:
- * ui_home_build / ui_home_root / ui_home_keymap / ui_home_set_date (this
- * header). Must not touch: the navigation stack, the status/softkey bars,
- * any other screen.
+ * ui_home_build / ui_home_root / ui_home_keymap / ui_home_set_date /
+ * ui_home_set_unread (this header). Must not touch: the navigation stack,
+ * the status/softkey bars, any other screen.
  */
 #pragma once
 
@@ -37,3 +37,8 @@ void ui_home_relayout(void);
 /* Update the DATE widget (the shell's clock tick feeds it; same format as
  * the status bar / lock screen date). */
 void ui_home_set_date(const char *date);
+
+/* Update the UNREAD widget (issue #35 item 7): the chat list is the one
+ * place that knows the total, and it re-resolves on every transport event,
+ * so it feeds this. Negative values read as 0. */
+void ui_home_set_unread(int n);

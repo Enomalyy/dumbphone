@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "model/chat_model.h"
 #include "model/messages.h"
@@ -178,11 +179,15 @@ void model_chat_set_last(int idx, const ui_message_t *m)
     ui_chat_t *c = &g_live[idx];
     /* The row snippet truncates long bodies (the bubble wraps them). */
     snprintf(c->last, sizeof c->last, "%.127s", m->body);
-    /* The row shows plain HH:MM (the full "yest 14:05" form is the
-     * conversation divider's, model/messages.c). */
-    int hh = (m->ts / 60) % 24;
-    int mm = m->ts % 60;
-    snprintf(c->time, sizeof c->time, "%02d:%02d", hh, mm);
+    /* The row shows plain HH:MM in local time (the full "yest 14:05"
+     * form is the conversation divider's, model/messages.c). */
+    time_t t = (time_t)m->ts;
+    struct tm mt;
+    if (localtime_r(&t, &mt)) {
+        snprintf(c->time, sizeof c->time, "%02d:%02d", mt.tm_hour, mt.tm_min);
+    } else {
+        snprintf(c->time, sizeof c->time, "--:--");
+    }
     c->mine = m->mine;
 }
 

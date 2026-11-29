@@ -407,7 +407,7 @@ static tr_event_t ev_chat(const char *id, const char *name)
 }
 
 static tr_event_t ev_msg(const char *id, const char *chat, const char *body,
-                         uint16_t ts, bool mine, bool fresh)
+                         uint32_t ts, bool mine, bool fresh)
 {
     tr_event_t e;
     memset(&e, 0, sizeof e);
@@ -451,7 +451,8 @@ static void test_sync(void)
     CHECK(list.chats[0].unread == 0, "sync: unread overwritten");
 
     /* MESSAGE: lands in the chat's slot and drives the row. */
-    e = ev_msg("m1", "c1", "hello there", 9 * 60 + 30, false, true);
+    e = ev_msg("m1", "c1", "hello there", ui_msg_ts_from_local(0, 9, 30),
+               false, true);
     sync_apply(&e);
     ui_chat_msgs_t msgs;
     CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
@@ -469,13 +470,15 @@ static void test_sync(void)
           "sync: redelivered id dropped");
 
     /* History (fresh=false) never bumps unread. */
-    e = ev_msg("m2", "c1", "older news", 8 * 60 + 0, false, false);
+    e = ev_msg("m2", "c1", "older news", ui_msg_ts_from_local(0, 8, 0),
+               false, false);
     sync_apply(&e);
     model_chats_snapshot(&list);
     CHECK(list.chats[0].unread == 1, "sync: replayed history no bump");
 
     /* A message for a chat that was never announced creates it. */
-    e = ev_msg("m3", "c2", "surprise", 10 * 60, false, true);
+    e = ev_msg("m3", "c2", "surprise", ui_msg_ts_from_local(0, 10, 0),
+               false, true);
     sync_apply(&e);
     CHECK(model_chats_snapshot(&list) == 0 && list.count == 2,
           "sync: unknown chat created by its message");
@@ -550,12 +553,72 @@ static void test_sync(void)
     test_sync_reset();
 }
 
+/* ------------------------------------------------------------------ */
+/* model/messages — the ts scale (issue #35 item 3): unix seconds,      */
+/* sortable, local-rendered, no day clamp.                              */
+/* ------------------------------------------------------------------ */
+
+static void test_message_ts(void)
+{
+    ui_message_t m[3];
+    memset(m, 0, sizeof m);
+    /* Deliberately out of order: yesterday first, then two today. */
+    m[0].ts = ui_msg_ts_from_local(1, 18, 5);
+    m[0].body[0] = 'a';
+    m[1].ts = ui_msg_ts_from_local(0, 9, 12);
+    m[1].body[0] = 'b';
+    m[2].ts = ui_msg_ts_from_local(0, 9, 30);
+    m[2].body[0] = 'c';
+    CHECK(m[0].ts < m[1].ts && m[1].ts < m[2].ts,
+          "ts: a day apart is a real gap (no day*1440 folding)");
+
+    model_messages_reset();
+    model_messages_set(0, m, 3);
+    ui_chat_msgs_t out;
+    CHECK(ui_chat_messages_load(0, &out) == 0 && out.count == 3,
+          "ts: three messages stored");
+    CHECK(out.msgs[0].ts == m[0].ts && out.msgs[1].ts == m[1].ts &&
+          out.msgs[2].ts == m[2].ts,
+          "ts: store order is oldest -> newest");
+
+    /* Display: today is bare HH:MM, yesterday says so, older counts days. */
+    char buf[24];
+    ui_msg_time_fmt(ui_msg_ts_from_local(0, 9, 30), buf, sizeof buf);
+    CHECK(strcmp(buf, "09:30") == 0, "ts: today formats HH:MM");
+    ui_msg_time_fmt(ui_msg_ts_from_local(1, 18, 5), buf, sizeof buf);
+    CHECK(strcmp(buf, "yest 18:05") == 0, "ts: yesterday formats yest HH:MM");
+    ui_msg_time_fmt(ui_msg_ts_from_local(3, 7, 0), buf, sizeof buf);
+    CHECK(strcmp(buf, "3 d 07:00") == 0, "ts: older formats N d HH:MM");
+    /* The old uint16 scale capped at 44 days; 400 days must still read. */
+    ui_msg_time_fmt(ui_msg_ts_from_local(400, 12, 0), buf, sizeof buf);
+    CHECK(strncmp(buf, "400 d 12:00", 11) == 0, "ts: no 44-day clamp");
+
+    /* Divider: a day change, a >10 min gap, and neither. */
+    ui_message_t a, b;
+    memset(&a, 0, sizeof a);
+    memset(&b, 0, sizeof b);
+    a.ts = ui_msg_ts_from_local(0, 9, 12);
+    b.ts = ui_msg_ts_from_local(0, 9, 15);
+    CHECK(!ui_msg_needs_divider(&a, &b), "ts: 3 min apart -> no divider");
+    b.ts = ui_msg_ts_from_local(0, 9, 30);
+    CHECK(ui_msg_needs_divider(&a, &b), "ts: 18 min gap -> divider");
+    b.ts = ui_msg_ts_from_local(0, 9, 12);
+    CHECK(!ui_msg_needs_divider(&a, &b), "ts: same instant -> no divider");
+    /* Midnight: 4 minutes apart, but a different local day. */
+    a.ts = ui_msg_ts_from_local(1, 23, 58);
+    b.ts = ui_msg_ts_from_local(0, 0, 2);
+    CHECK(ui_msg_needs_divider(&a, &b), "ts: day change -> divider");
+
+    model_messages_reset();
+}
+
 int main(void)
 {
     test_ui_text();
     test_ui_geometry();
     test_key_repeat();
     test_model_chats();
+    test_message_ts();
     test_sync();
     test_ui_font_prefs();
     test_model_settings();

@@ -37,8 +37,8 @@ extern "C" {
 #define UI_MSG_GAP_MIN 10
 
 typedef struct {
+    uint32_t ts;     /* unix seconds; larger = newer (issue #35) */
     bool     mine;   /* true = outgoing (right bubble)          */
-    uint16_t ts;     /* day*1440 + hh*60 + mm; larger = newer   */
     uint8_t  ack;    /* WAHA WAMessageAck scale, outgoing only  */
     char     id[UI_MSG_ID_LEN];      /* stable id (transport seam) */
     char     from[UI_MSG_FROM_LEN];  /* group sender, "" in 1:1 */
@@ -72,12 +72,22 @@ int model_messages_ack(int chat_idx, const char *msg_id, uint8_t ack);
  * messages (the page then shows its honest empty state). */
 int ui_chat_messages_load(int chat_idx, ui_chat_msgs_t *out);
 
+/* The store's ts is unix seconds (issue #35 item 3): sortable, never
+ * clamped, and the same scale the relay's wire format carries (#36).
+ * Rendering is local-time, so these helpers convert at the edge. */
+
+/* ts for local `days_ago` days ago at `hh:mm` — the fixture's day/time
+ * pair (day 0 = today) and any target that has a wall clock. 0 when the
+ * local calendar cannot represent it. */
+uint32_t ui_msg_ts_from_local(int days_ago, int hh, int mm);
+
 /* Format ts for display: "HH:MM" today, "yest HH:MM" yesterday,
  * "N d HH:MM" older. buf must hold at least 12 characters. */
-void ui_msg_time_fmt(uint16_t ts, char *buf, size_t len);
+void ui_msg_time_fmt(uint32_t ts, char *buf, size_t len);
 
 /* True when a divider belongs between consecutive messages a (older) and
- * b (newer): the gap exceeds UI_MSG_GAP_MIN minutes or the day changes. */
+ * b (newer): the gap exceeds UI_MSG_GAP_MIN minutes or the local day
+ * changes. */
 bool ui_msg_needs_divider(const ui_message_t *a, const ui_message_t *b);
 
 #ifdef __cplusplus

@@ -438,26 +438,19 @@ static void norm_jid(const char *in, char *out, size_t n)
     snprintf(out, n, "%s", tmp);
 }
 
-/* Unix seconds -> the store's ts scale (day*1440 + hh*60 + mm, day 0 =
- * today). Future stamps (clock skew) clamp to now. */
-static uint16_t unix_to_ts(long long unix_s)
+/* Unix seconds -> the store's ts (unix seconds; issue #35 item 3). The
+ * only conversion left is clock skew: a future stamp becomes now, and a
+ * missing/zero stamp stays zero. Nothing is clamped by age. */
+static uint32_t unix_to_ts(long long unix_s)
 {
     time_t now = time(NULL);
-    time_t t = (time_t)unix_s;
-    struct tm lt, mt;
-    localtime_r(&now, &lt);
-    time_t today0 = mktime(&lt) - ((lt.tm_hour * 60 + lt.tm_min) * 60);
-    localtime_r(&t, &mt);
-    time_t msg0 = mktime(&mt) - ((mt.tm_hour * 60 + mt.tm_min) * 60);
-    long days = (long)((today0 - msg0) / 86400);
-    if (days < 0) {
-        days = 0;
+    if (unix_s <= 0) {
+        return 0;
     }
-    if (days > 44) {   /* keep the value inside uint16_t */
-        days = 44;
+    if (unix_s > (long long)now) {
+        unix_s = (long long)now;
     }
-    int hh = mt.tm_hour, mm = mt.tm_min;
-    return (uint16_t)(days * 1440 + hh * 60 + mm);
+    return (uint32_t)unix_s;
 }
 
 /* "HH:MM" display string for a unix timestamp. */

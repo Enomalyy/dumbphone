@@ -48,9 +48,9 @@ typedef enum {
     TR_EV_ERROR,       /* transport failure (.status = the reason)       */
 } tr_ev_kind_t;
 
-/* One inbound event. Fields are per-kind; unused fields are zero. ts is on
- * the store's own scale (day*1440 + hh*60 + mm) — the transport converts
- * wall time, so sync stays pure and deterministic. */
+/* One inbound event. Fields are per-kind; unused fields are zero. ts is
+ * unix seconds, the store's own scale (model/messages.h) — rendering
+ * converts to local time, so sync stays pure and deterministic. */
 typedef struct {
     tr_ev_kind_t kind;
     char chat_id[TR_CHAT_ID_LEN];
@@ -68,7 +68,7 @@ typedef struct {
     uint16_t unread;               /* unread count                        */
     bool family;                   /* member of the FAMILY category       */
     bool favorite;                 /* pinned to FAVORITES                 */
-    uint16_t ts;                  /* MESSAGE: store scale                 */
+    uint32_t ts;                  /* MESSAGE: unix seconds                */
     bool fresh;                   /* MESSAGE: arrived live (not replayed
                                     history) — only these bump unread      */
     bool mine;                    /* CHAT/MESSAGE: last was / is ours     */

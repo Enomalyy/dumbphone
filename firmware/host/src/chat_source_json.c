@@ -14,7 +14,8 @@
  *     "archived_count": N }
  *
  * The per-chat "messages" arrays (spec §14.7) feed the model's message
- * store: day 0 is today, ts = day*1440 + hh*60 + mm.
+ * store: day 0 is today, and the store's ts is unix seconds built from
+ * that local day + time (model/messages.h, ui_msg_ts_from_local).
  */
 
 #include <stdbool.h>
@@ -253,7 +254,7 @@ static void parse_message(const char *p, const char *e, ui_message_t *m)
     }
     parse_string_span(p, e, "from", m->from, sizeof m->from);
     parse_string_span(p, e, "text", m->body, sizeof m->body);
-    m->ts = (uint16_t)(day * 1440 + hh * 60 + mm);
+    m->ts = ui_msg_ts_from_local(day, hh, mm);
 }
 
 /* The optional per-chat "messages" array inside [p, e) -> the local array. */

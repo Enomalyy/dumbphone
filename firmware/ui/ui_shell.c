@@ -154,10 +154,27 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_font_t *font,
 /* Status bar (pinned top)                                             */
 /* ------------------------------------------------------------------ */
 
-/* Every label the frame paints, so the appearance pass can restyle it. */
-#define SB_LABELS 5
-static lv_obj_t *sb_lbl[SB_LABELS];
+/* Every label the frame paints, so the appearance pass can restyle it.
+ * SB_LABELS_MAX is the worst case: signal, "4G", transport, battery icon,
+ * battery value, clock (issue #35 item 4 — the array was 5 with 6 writes). */
+#define SB_LABELS_MAX 6
+static lv_obj_t *sb_lbl[SB_LABELS_MAX];
 static int       sb_n;
+
+/* Status-bar geometry, derived from the panel width (issue #35 item 6: the
+ * x positions were 320-px literals). The right cluster is laid out from the
+ * right edge inward, so the clock never runs off a narrower panel and the
+ * battery value/icon stay attached to it. At the default 320 px these
+ * resolve to exactly the shipped positions (254 / 210 / 186). */
+#define SB_EDGE      6    /* gap from the panel edge               */
+#define SB_CLOCK_W   60   /* "HH:MM" right-aligned in this slot     */
+#define SB_BATT_W    40   /* "100%"                                 */
+#define SB_ICON_W    22   /* battery icon                           */
+#define SB_CLOCK_X   (PANEL_W - SB_EDGE - SB_CLOCK_W)
+#define SB_BATT_X    (SB_CLOCK_X - 4 - SB_BATT_W)
+#define SB_ICON_X    (SB_BATT_X - 2 - SB_ICON_W)
+/* The transport name sits just right of the "4G" label (26 + 30). */
+#define SB_TRANSPORT_X 58
 
 /* The live transport's short name ("" draws nothing — the fixture leaves
  * every golden frame untouched). */
@@ -170,6 +187,7 @@ void ui_shell_set_transport(const char *name)
 
 static void build_status_bar(lv_obj_t *parent)
 {
+    sb_n = 0;
     /* Icons and text are separate labels: the icon font has no ASCII, the text
      * font has no Font Awesome glyphs. */
     sb_lbl[sb_n++] = make_label(parent, I_SIGNAL, f_icon, C_TEXT, 6, 3, 18);
@@ -178,17 +196,26 @@ static void build_status_bar(lv_obj_t *parent)
         /* A real backend is live: say so in the free gap before the battery
          * icon. The fixture (the default) sets no name and draws nothing. */
         sb_lbl[sb_n++] = make_label(parent, g_transport, f_chrome, C_TEXT,
-                                    70, 5, 30);
+                                    SB_TRANSPORT_X, 5, 30);
     }
 
-    sb_lbl[sb_n++] = make_label(parent, I_BATTERY, f_icon, C_TEXT, 186, 4, 22);
+    sb_lbl[sb_n++] = make_label(parent, I_BATTERY, f_icon, C_TEXT,
+                                SB_ICON_X, 4, SB_ICON_W);
     /* One battery value, two readers: here and HOME's widget row. */
     static char batt[8];
     snprintf(batt, sizeof batt, "%d%%", ui_shell_battery_pct());
-    sb_lbl[sb_n++] = make_label(parent, batt, f_chrome, C_TEXT, 210, 5, 40);
-    lbl_clock = make_label(parent, CLOCK_SEED_TIME, f_chrome, C_TEXT, 254, 5, 60);
+    sb_lbl[sb_n++] = make_label(parent, batt, f_chrome, C_TEXT,
+                                SB_BATT_X, 5, SB_BATT_W);
+    lbl_clock = make_label(parent, CLOCK_SEED_TIME, f_chrome, C_TEXT,
+                           SB_CLOCK_X, 5, SB_CLOCK_W);
     sb_lbl[sb_n++] = lbl_clock;
     lv_obj_set_style_text_align(lbl_clock, LV_TEXT_ALIGN_RIGHT, 0);
+
+    /* The array must have held every one of them (issue #35 item 4: with a
+     * live transport this wrote sb_lbl[5] and bumped sb_n to 6 on a 5-slot
+     * array — a silent DRAM write past the end, invisible to the desktop
+     * build because the fixture sets no transport name). */
+    LV_ASSERT(sb_n <= SB_LABELS_MAX);
 }
 
 static void clock_tick_cb(lv_timer_t *timer)
@@ -1626,9 +1653,13 @@ void ui_shell_run_iteration(void)
     }
     if (sync_take_dirty()) {
         /* The store changed under the running UI: refresh the pages that
-         * render it. Both are no-ops when their screen is not built/open. */
+         * render it. The conversation page only re-reads while it is the
+         * screen on top — opening a chat loads it anyway, and rebuilding a
+         * hidden page on every event would churn the heap for nothing. */
         ui_messaging_refresh();
-        ui_chatview_refresh();
+        if (screen_stack[stack_top] == UI_SCREEN_CONV) {
+            ui_chatview_refresh();
+        }
     }
 
     lv_timer_handler();
