@@ -21,6 +21,7 @@
 #include "model/chat_model.h"
 #include "model/messages.h"
 #include "model/settings.h"
+#include "model/sms_pdu.h"
 #include "model/store.h"
 #include "model/sync.h"
 #include "model/t9.h"
@@ -1361,6 +1362,259 @@ static void test_t9_language(void)
           "t9: a digit is not a hebrew letter");
 }
 
+/* ------------------------------------------------------------------ */
+/* sms_pdu — the SMS PDU codec (#38's hardware-free slice).             */
+/*                                                                     */
+/* Every DELIVER vector below is a whole PDU with a fixed SCTS           */
+/* (2026-11-29 04:20:12 +02:00 = 1795918812) and a fixed sender, so a    */
+/* failure names exactly which field moved. The two written by hand are  */
+/* the fill-bit case (0x90 in the UD) and the extension-character case;  */
+/* the rest came from an independent decoder at authoring time.          */
+/* ------------------------------------------------------------------ */
+
+static void test_sms_pdu_deliver(void)
+{
+    sms_deliver_t d;
+    sms_report_t r;
+
+    /* 1. GSM 7-bit, no UDH, international sender. */
+    CHECK(sms_pdu_decode_deliver(
+              "00040C917952143254760000621192400221800AE8329BFD4697D9EC37",
+              &d) == SMS_PDU_OK, "sms: a plain deliver PDU decodes");
+    CHECK(strcmp(d.number, "+972541234567") == 0, "sms: sender is +972541234567");
+    CHECK(strcmp(d.text, "hellohello") == 0, "sms: 7-bit text unpacks to hellohello");
+    CHECK(d.text_len == 10, "sms: text_len counts bytes");
+    CHECK(d.alphabet == SMS_PDU_GSM7, "sms: DCS 0x00 selects GSM-7");
+    CHECK(!d.udh && !d.concat, "sms: no UDH means no concat");
+    CHECK(d.total == 1 && d.seq == 1, "sms: a lone message is 1 of 1");
+    CHECK(d.ts_valid && d.ts == 1795918812u,
+          "sms: SCTS decodes to unix seconds with its +02:00 offset");
+    CHECK(sms_pdu_decode_deliver(
+              "00040c917952143254760000621192400221800ae8329bfd4697d9ec37",
+              &d) == SMS_PDU_OK && strcmp(d.text, "hellohello") == 0,
+          "sms: lower-case hex is accepted");
+
+    /* 2. UCS2, one part of a two-part message (concat IE 0x00). */
+    CHECK(sms_pdu_decode_deliver(
+              "00440C917952143254760008621192400221800E0500032A020105E905DC05D505DD",
+              &d) == SMS_PDU_OK, "sms: a UCS2 concat part decodes");
+    CHECK(d.alphabet == SMS_PDU_UCS2, "sms: DCS 0x08 selects UCS2");
+    CHECK(strcmp(d.text, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d") == 0,
+          "sms: UCS2 hebrew becomes UTF-8");
+    CHECK(d.concat && d.ref == 42 && d.total == 2 && d.seq == 1,
+          "sms: the concat IE reports part 1 of 2, reference 42");
+    CHECK(d.ts == 1795918812u, "sms: a UCS2 part keeps its timestamp");
+
+    /* 3. GSM 7-bit + UDH: 6 header octets are 48 bits, so one fill bit puts
+     * the text at bit 49. Getting this wrong shifts the message by a
+     * character, which reads as a corrupt SMS rather than a bug. */
+    CHECK(sms_pdu_decode_deliver(
+              "00440C91795214325476000062119240022180090500030102019069",
+              &d) == SMS_PDU_OK, "sms: a 7-bit part with a UDH decodes");
+    CHECK(strcmp(d.text, "Hi") == 0,
+          "sms: the fill bit is skipped, so the text starts at 'H'");
+    CHECK(d.ref == 1 && d.total == 2 && d.seq == 1 && d.udh,
+          "sms: the UDH is reported, not swallowed");
+
+    /* 4. Extension characters: escape + septet. */
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600006211924002218003B14D19", &d) == SMS_PDU_OK &&
+          strcmp(d.text, "1\xe2\x82\xac") == 0,
+          "sms: the extension table decodes euro sign");
+
+    /* 5. 8-bit data: decoded as Latin-1, never as garbage bytes. */
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600046211924002218003E920E8", &d) == SMS_PDU_OK,
+          "sms: an 8-bit DCS decodes");
+    CHECK(d.alphabet == SMS_PDU_8BIT && strcmp(d.text, "\xc3\xa9 \xc3\xa8") == 0,
+          "sms: 8-bit data becomes UTF-8 Latin-1");
+
+    /* 6. Alphanumeric sender (TON 5) and a longer 7-bit body. */
+    CHECK(sms_pdu_decode_deliver(
+              "00040ED049B7F93D6D4E430000621192400221800CC8F71D14969741F977FD07",
+              &d) == SMS_PDU_OK, "sms: an alphanumeric-sender PDU decodes");
+    CHECK(strcmp(d.number, "InfoSMS!") == 0,
+          "sms: TON 5 sender is unpacked as GSM-7 text");
+    CHECK(strcmp(d.text, "How are you?") == 0, "sms: its body decodes too");
+
+    /* 7. TP-STATUS-REPORT: the ack side of the store's scale. */
+    CHECK(sms_pdu_decode_report(
+              "0002070C91795214325476621192400221806211924002218000",
+              &r) == SMS_PDU_OK, "sms: a status report decodes");
+    CHECK(r.mr == 7, "sms: the report carries the submit reference");
+    CHECK(strcmp(r.number, "+972541234567") == 0, "sms: the report names the recipient");
+    CHECK(r.st == 0 && r.ts == 1795918812u,
+          "sms: TP-ST 0 is delivered, timestamp is the SMSC's");
+    CHECK(sms_pdu_decode_report(
+              "00040C917952143254760000621192400221800AE8329BFD4697D9EC37",
+              &r) == SMS_PDU_ETYPE, "sms: a deliver PDU is not read as a report");
+
+    /* 8. The largest deliver there is: 153 septets + a 7-septet UDH is a full
+     * 140-octet TP-UD. Stitched from the encoder's own part so both sides of
+     * the codec are checked against each other. */
+    {   char text[1024];
+        char deliver[SMS_PDU_HEX_MAX + 16];
+        sms_pdu_part_t parts[SMS_PDU_MAX_PARTS];
+        memset(text, 'a', 200);
+        text[200] = '\0';
+        CHECK(sms_pdu_encode_submit("+972541234567", text, 0x42, 0, parts,
+                                    SMS_PDU_MAX_PARTS) == 2,
+              "sms: 200 septets split into two parts");
+        snprintf(deliver, sizeof deliver, "0044%.16s%.4s62119240022180%s",
+                 parts[0].pdu + 6, parts[0].pdu + 22, parts[0].pdu + 26);
+        CHECK(sms_pdu_decode_deliver(deliver, &d) == SMS_PDU_OK,
+              "sms: a full 140-octet UD deliver decodes");
+        CHECK(d.text_len == 153 && d.concat && d.ref == 0x42 && d.seq == 1,
+              "sms: the big part carries 153 septets and its header");
+        bool all_a = true;
+        for (int i = 0; i < d.text_len; i++) {
+            if (d.text[i] != 'a') {
+                all_a = false;
+            }
+        }
+        CHECK(all_a, "sms: every decoded septet is the 'a' that was encoded");
+    }
+
+    /* 9. Refusals: a PDU we cannot read is an error code, never a guess. */
+    CHECK(sms_pdu_decode_deliver("000", &d) == SMS_PDU_EHEX,
+          "sms: an odd hex length is refused");
+    CHECK(sms_pdu_decode_deliver("00ZZ", &d) == SMS_PDU_EHEX,
+          "sms: a non-hex character is refused");
+    CHECK(sms_pdu_decode_deliver("", &d) == SMS_PDU_EHEX,
+          "sms: an empty string is refused");
+    CHECK(sms_pdu_decode_deliver(NULL, &d) == SMS_PDU_EARG,
+          "sms: NULL is refused");
+    CHECK(sms_pdu_decode_deliver("00040B91", &d) == SMS_PDU_ELEN,
+          "sms: a truncated PDU is refused");
+    CHECK(sms_pdu_decode_deliver(
+              "0021000C9179521432547600000AE8329BFD4697D9EC37", &d) == SMS_PDU_ETYPE,
+          "sms: a submit PDU is not decoded as a deliver");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600246211924002218000", &d) == SMS_PDU_EDCS,
+          "sms: a compressed DCS is refused, not guessed");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C91795214325476000C6211924002218000", &d) == SMS_PDU_EDCS,
+          "sms: a reserved alphabet code is refused");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600086211924002218003E920E9", &d) == SMS_PDU_EENCODING,
+          "sms: odd-length UCS2 is refused");
+    CHECK(sms_pdu_decode_deliver(
+              "00040C9179521432547600086211924002218002D800", &d) == SMS_PDU_EENCODING,
+          "sms: a lone surrogate is refused");
+    CHECK(sms_pdu_decode_deliver(
+              "00440C91795214325476000062119240022180090500030100019069",
+              &d) == SMS_PDU_ELEN, "sms: a concat with total 0 is malformed");
+    CHECK(strcmp(sms_pdu_strerror(SMS_PDU_EDCS), "unsupported data coding scheme") == 0 &&
+          strcmp(sms_pdu_strerror(SMS_PDU_OK), "ok") == 0,
+          "sms: strerror names each code");
+}
+
+static void test_sms_pdu_encode(void)
+{
+    sms_pdu_part_t parts[SMS_PDU_MAX_PARTS];
+    sms_pdu_part_t other[SMS_PDU_MAX_PARTS];
+    static char text[1200];
+    sms_deliver_t d;
+
+    /* The canonical 7-bit packing of "hellohello" (E8 32 9B FD 46 97 D9 EC
+     * 37) — the same bytes the reference vectors use, so an error here points
+     * at the packer, not at this test. */
+    CHECK(sms_pdu_encode_submit("+972 54-123 4567", "hellohello", 0, 0,
+                                parts, SMS_PDU_MAX_PARTS) == 1,
+          "sms: hellohello is one part");
+    CHECK(strcmp(parts[0].pdu, "0021000C9179521432547600000AE8329BFD4697D9EC37") == 0,
+          "sms: the submit PDU matches the canonical packing");
+    CHECK(parts[0].tpdu_len == 22, "sms: tpdu_len is the AT+CMGS argument");
+
+    CHECK(sms_pdu_encode_submit("00972541234567", "hellohello", 0, 0, other, 4) == 1 &&
+          strcmp(other[0].pdu, parts[0].pdu) == 0,
+          "sms: a 00-prefix number is the same international number");
+    CHECK(sms_pdu_encode_submit("972541234567", "hellohello", 0, 0, other, 4) == 1 &&
+          strcmp(other[0].pdu, "0021000C8179521432547600000AE8329BFD4697D9EC37") == 0,
+          "sms: a bare number is national, TON 0x81");
+
+    /* One character outside GSM 03.38 switches the whole message to UCS2. */
+    CHECK(sms_pdu_encode_submit("+972541234567", "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d",
+                                0, 0, parts, 4) == 1,
+          "sms: hebrew encodes as one part");
+    CHECK(strcmp(parts[0].pdu, "0021000C9179521432547600080805E905DC05D505DD") == 0,
+          "sms: hebrew is UCS2 with an 8-octet UDL");
+
+    /* Encoder and decoder agree: the UCS2 part, reconstructed as a deliver. */
+    {   char deliver[SMS_PDU_HEX_MAX];
+        snprintf(deliver, sizeof deliver, "0004%.16s%.4s62119240022180%s",
+                 parts[0].pdu + 6, parts[0].pdu + 22, parts[0].pdu + 26);
+        CHECK(sms_pdu_decode_deliver(deliver, &d) == SMS_PDU_OK &&
+              strcmp(d.text, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d") == 0,
+              "sms: what the encoder wrote, the decoder reads back");
+    }
+
+    /* Extension character on its own: escape + septet, 2 septets. */
+    CHECK(sms_pdu_encode_submit("+972541234567", "\xe2\x82\xac", 0, 0, parts, 4) == 1 &&
+          strcmp(parts[0].pdu, "0021000C917952143254760000029B32") == 0,
+          "sms: euro costs two septets (escape + 0x65)");
+
+    /* Part sizing: 160 septets fits one part exactly, one more needs two. */
+    memset(text, 'a', 160);
+    text[160] = '\0';
+    CHECK(sms_pdu_encode_submit("+972541234567", text, 0, 0, parts, 4) == 1 &&
+          parts[0].tpdu_len == 153,
+          "sms: 160 septets is one full part (140 UD octets)");
+    memset(text, 'a', 161);
+    text[161] = '\0';
+    CHECK(sms_pdu_encode_submit("+972541234567", text, 1, 0, parts, 4) == 2,
+          "sms: one more character needs a second part");
+    CHECK(strncmp(parts[1].pdu + 26, "0F", 2) == 0,
+          "sms: the tail part's UDL is 7 header septets + 8 characters");
+
+    /* Concatenation headers and the per-part caps. */
+    memset(text, 'a', 200);
+    text[200] = '\0';
+    CHECK(sms_pdu_encode_submit("+972541234567", text, 0x42, 0, parts, 4) == 2,
+          "sms: 200 septets is two parts");
+    CHECK(strstr(parts[0].pdu, "050003420201") != NULL &&
+          strstr(parts[1].pdu, "050003420202") != NULL,
+          "sms: both parts carry the same 8-bit reference and 1/2, 2/2");
+    CHECK(parts[0].tpdu_len == 153 && parts[1].tpdu_len == 61,
+          "sms: part sizes follow 153 septets per part");
+    CHECK(sms_pdu_encode_submit("+972541234567", text, 0x42, 0, parts, 2) == 2,
+          "sms: two parts fit a two-part cap");
+    CHECK(sms_pdu_encode_submit("+972541234567", text, 0x42, 0, parts, 1) == SMS_PDU_ETEXT,
+          "sms: a text that needs two parts is refused by a one-part cap");
+
+    /* 4 parts is 612 septets; beyond that the send path must say so. */
+    memset(text, 'a', 500);
+    text[500] = '\0';
+    CHECK(sms_pdu_encode_submit("+972541234567", text, 0, 0, parts, 4) == 4,
+          "sms: 500 septets is four parts");
+    memset(text, 'a', 1000);
+    text[1000] = '\0';
+    CHECK(sms_pdu_encode_submit("+972541234567", text, 0, 0, parts, 4) == SMS_PDU_ETEXT,
+          "sms: 1000 septets exceeds the part cap instead of truncating");
+
+    /* UCS2 parts are 67 units: 80 hebrew letters need two. */
+    for (int i = 0; i < 80; i++) {
+        memcpy(text + i * 2, "\xd7\x90", 2);
+    }
+    text[160] = '\0';
+    CHECK(sms_pdu_encode_submit("+972541234567", text, 7, 0, parts, 4) == 2,
+          "sms: 80 UCS2 units split into two parts");
+    CHECK(strstr(parts[0].pdu, "050003070201") != NULL,
+          "sms: the UCS2 parts carry the UDH too");
+
+    /* Arguments. */
+    CHECK(sms_pdu_encode_submit(NULL, "hi", 0, 0, parts, 4) == SMS_PDU_EARG,
+          "sms: a NULL number is refused");
+    CHECK(sms_pdu_encode_submit("+972541234567", "", 0, 0, parts, 4) == SMS_PDU_EARG,
+          "sms: an empty body is refused");
+    CHECK(sms_pdu_encode_submit("abc", "hi", 0, 0, parts, 4) == SMS_PDU_EARG,
+          "sms: a number with no digits is refused");
+    CHECK(sms_pdu_encode_submit("+", "hi", 0, 0, parts, 4) == SMS_PDU_EARG,
+          "sms: a lone plus is not a number");
+    CHECK(sms_pdu_encode_submit("+972541234567", "hi", 0, 0, parts, 0) == SMS_PDU_EARG,
+          "sms: a zero part cap is refused");
+}
+
 int main(void)
 {
     test_ui_text();
@@ -1379,6 +1633,8 @@ int main(void)
     test_t9_overlay();
     test_t9_language();
     test_t9_hebrew();
+    test_sms_pdu_deliver();
+    test_sms_pdu_encode();
 
     printf("test-host: %d passed, %d failed\n", n_pass, n_fail);
     if (n_fail > 0) {

@@ -496,3 +496,56 @@ show it. 296 host tests, 91 goldens AE=0, `build-s3` links.
 backend behind `hal_storage` (an `esp_littlefs` managed component, not in the tree); `model/sms_pdu.c`
 + host tests (hardware-free, specified in `docs/cellular-design.md` §6/§13); `transport_sms.c`
 against `hal_modem.h`; and the SMS compose/send path, which waits on #25's compose row.
+
+## 29. The SMS codec is pure, strict, and it refuses rather than guesses (29/11, #38)
+
+`model/sms_pdu.c` + `sms_pdu.h` is the whole PDU layer: TP-DELIVER decode (GSM-7, UCS2,
+8-bit), TP-STATUS-REPORT decode, and TP-SUBMIT encode with concatenation. No HAL, no LVGL,
+no transport, so it is tested on the host exactly like `model/t9.c` — the point is that
+`hal_modem.c` on the board has no encoding decisions left to make. 70 host checks, 366 total,
+91 goldens AE=0, `build-s3` links.
+
+**Scope is the codec, not the modem.** AT commands, the state machine, `hal_modem.h`'s
+replacement and `transport_sms.c` stay where `docs/cellular-design.md` §6 puts them. The codec
+answers one question — bytes in, fields out — which is the only part of the cellular path that
+can be finished and proven before the HAT exists (§13 M0).
+
+**Every submit asks for a status report (TP-SRR = 1).** The store's ack scale
+(`PENDING → SERVER → DEVICE`) is driven by the TP-ST report; `+CMGS: <mr>` only proves the
+modem accepted the PDU. A report with `TP-ST < 0x20` is delivered, anything else is a failure
+the transport logs. `sms_pdu_decode_report()` hands back `mr`, so the report is matched to the
+submit the modem gave that reference to.
+
+**No TP-VP field (VPF = 00).** The operator default is a sane validity period and the app has
+no "send later" feature; one less field to get wrong also means every submit PDU is 1 octet
+shorter, which is why `tpdu_len` for a 10-character message is 22.
+
+**Encoding choice is per message and never mixed.** GSM 03.38 when every character is in the
+alphabet, UCS2 as soon as one is not — a Hebrew word costs 2 bytes a character, so the whole
+message rides UCS2 (§10). Extension characters (`€ { } [ ] \ ~ ^ |` and form feed) cost **two**
+septets, so a euro-laden message segments sooner; that is the wire cost, not a bug. Splitting is
+153 septets / 67 UTF-16 units per part with an **8-bit** concat reference (0x00, ref, total, seq)
+— 255 parts is six times the send cap, and 16-bit references are decoded but never generated.
+An astral character is never split across parts.
+
+**8-bit DCS is decoded as Latin-1.** It is lossless for text and cannot fail; a WAP/OTA push will
+render as mojibake rather than crash, which is the honest behaviour for "we do not implement a
+push parser". A compressed DCS (bit 5) is **refused** with `SMS_PDU_EDCS` — decompressing is not
+implemented and guessing is worse than an error.
+
+**Failure is a return code, and text is never silently cut.** `sms_deliver_t.truncated` flags a
+text that hit the 512-byte buffer; the encoder returns `SMS_PDU_ETEXT` instead of truncating, so
+the send path can add its own marker (§10: "longer text truncates with an explicit marker"). The
+caller keeps the raw hex for `SMS_PDU_EHEX/ELEN/EDCS/EENCODING` and renders "undecodable SMS".
+
+**Two lengths that are easy to get wrong, and how they are pinned.** (a) With a 6-octet UDH the
+text starts at bit 49, not 48 — both directions use one bit cursor, and the `0x90` fill-bit vector
+in the tests is the guard. (b) The SCTS timezone sign lives in bit 3 of the seventh octet, i.e.
+inside the tens-digit nibble; it is cleared before the digits are read, and the result is converted
+to unix seconds here so rendering stays the UI's job. `SMS_PDU_HEX_MAX` is 352 because a 12-octet
+SMSC plus a 159-octet TPDU is 172 octets — the full-size 7-bit concat part test caught a 320-byte
+buffer being one octet short.
+
+**Not yet written, deliberately:** `transport_sms.c` (needs `hal_modem.h`'s event contract on the
+board), the SMS compose/send seam (waits on #25's compose row), and reassembly policy — the codec
+reports `ref/total/seq`, the store decides what to do with parts that never complete.
