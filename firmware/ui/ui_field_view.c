@@ -124,24 +124,6 @@ static void pill_apply(ui_field_t *f, int i, const char *label, bool shown,
     lv_obj_set_style_text_color(f->pill_lbl[i], sel ? C_ON_HI : fg, 0);
 }
 
-/* #48: measure the wrapped position of the caret. Walks the committed text
- * (plus the composing word) once, recording the x and the line index of the
- * caret byte. Returns the caret's line index; *x is the caret's x offset. */
-static void ensure_scratch(ui_field_t *f)
-{
-    if (!f->scratch) {
-        f->scratch = lv_label_create(f->root);
-        lv_obj_set_style_text_font(f->scratch, ui_font_body_l(), 0);
-        lv_label_set_long_mode(f->scratch, LV_LABEL_LONG_CLIP);
-        /* visible but fully transparent: we only need its measured width */
-        lv_obj_set_style_text_opa(f->scratch, LV_OPA_TRANSP, LV_PART_MAIN);
-        lv_obj_clear_flag(f->scratch, LV_OBJ_FLAG_CLICKABLE);
-    }
-    /* Auto width: the caret walk probes one character at a time, so a
-     * fixed width would clip the probe and corrupt every measurement. */
-    lv_obj_remove_style(f->scratch, NULL, LV_STYLE_WIDTH | LV_STYLE_HEIGHT);
-}
-
 /* #53: the measured width of the text up to `caret_byte` — one measurement
  * path, shared by the single-line and the multi-line cases. */
 static int32_t measure_prefix_w(const char *buf, int caret_byte)
@@ -158,49 +140,6 @@ static int32_t measure_prefix_w(const char *buf, int caret_byte)
     lv_point_t sz;
     lv_text_get_size(&sz, prefix, ui_font_body_l(), 0, 0, LV_COORD_MAX, 0);
     return sz.x;
-}
-
-static int caret_line_and_x(ui_field_t *f, int32_t *x, const char *text, int caret_byte)
-{
-    ensure_scratch(f);
-    int max_w = lv_obj_get_width(f->root) - 2 * FIELD_PAD_X;
-    const char *s = text;
-    int line = 0;
-    int x_line = FIELD_PAD_X;
-    int i = 0;
-    int caret_line = 0;
-    int caret_x = FIELD_PAD_X;
-    while (s[i]) {
-        size_t k = 1;
-        while ((unsigned char)s[i + k] && ((unsigned char)s[i + k] & 0xC0) == 0x80) {
-            k++;
-        }
-        char one[8];
-        memcpy(one, s + i, k);
-        one[k] = '\0';
-        lv_label_set_text(f->scratch, one);
-        lv_obj_update_layout(f->scratch);
-        int w = lv_obj_get_width(f->scratch);
-        if (i == caret_byte) {
-            caret_line = line;
-            caret_x = x_line;
-        }
-        if (x_line + w > max_w && w <= max_w) {
-            line++;
-            x_line = FIELD_PAD_X + w;
-        } else {
-            x_line += w;
-        }
-        i += (int)k;
-    }
-    if (caret_byte >= (int)strlen(text)) {
-        caret_line = line;
-        caret_x = x_line;
-    }
-    if (x) {
-        *x = caret_x;
-    }
-    return caret_line;
 }
 
 static void field_sync(ui_field_t *f)
@@ -312,34 +251,35 @@ static void field_sync(ui_field_t *f)
         lv_obj_add_flag(f->hint, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* The caret: its x is the measured width of the text up to the caret
-     * byte, its y is the line the caret is on. One measurement path for
-     * both the single-line and the grown boxes (#53). */
+    /* The caret (#55): LVGL's own answer for where the caret is — exact
+     * x/y with wrap, kerning and bidi handled, no character-count walk.
+     * The single-line LTR path keeps its measured-prefix walk (it matches
+     * the pre-wrap goldens byte-for-byte). */
     bool rtl = ui_text_base_dir(buf) == LV_BASE_DIR_RTL;
-    int caret_line = 0;
+    int line_h = (rows > 0 && content_h > 0) ? content_h / rows : UI_FIELD_LINE_H;
+    int caret_top = 0;
     if (rows == 1 && !rtl) {
         /* One line, no wrap: the caret sits just right of the prefix. */
         int prefix_w = measure_prefix_w(buf, caret_byte);
         lv_obj_set_pos(f->caret, FIELD_PAD_X + prefix_w + CARET_X_GAP,
                        (FIELD_BOX_H - CARET_H) / 2);
     } else {
-        int32_t caret_x_px = 0;
-        caret_line = caret_line_and_x(f, &caret_x_px, buf, caret_byte);
-        int line_h = (rows > 0 && content_h > 0) ? content_h / rows : UI_FIELD_LINE_H;
-        int caret_y = 12 + caret_line * line_h + (line_h - CARET_H) / 2;
-        int caret_x = caret_x_px;
-        if (rtl) {
-            /* RTL: the caret sits to the left of the logical end */
-            int inner_w = lv_obj_get_width(f->line);
-            caret_x = inner_w - (caret_x_px - FIELD_PAD_X) - FIELD_PAD_X - CARET_W - 2;
+        /* byte index -> codepoint index (UTF-8 safe) */
+        uint32_t char_id = 0;
+        for (int b = 0; b < caret_byte && b < (int)strlen(buf); b++) {
+            if (((unsigned char)buf[b] & 0xC0) != 0x80) {
+                char_id++;
+            }
         }
-        lv_obj_set_pos(f->caret, caret_x, caret_y);
+        lv_point_t pos = {0, 0};
+        lv_label_get_letter_pos(f->line, char_id, &pos);
+        int caret_y = 12 + pos.y + (line_h - CARET_H) / 2;
+        lv_obj_set_pos(f->caret, FIELD_PAD_X + pos.x + CARET_X_GAP, caret_y);
+        caret_top = 12 + pos.y;
     }
 
     /* Keep the caret inside the visible part of a capped box. */
     if (rows > 1 && (24 + content_h) > box_h) {
-        int line_h = (rows > 0 && content_h > 0) ? content_h / rows : UI_FIELD_LINE_H;
-        int caret_top = 12 + caret_line * line_h;
         int content_full = 24 + content_h;
         int view_h = box_h;
         int target = caret_top - view_h + line_h + 12;
@@ -434,77 +374,42 @@ static void on_line_tap(lv_event_t *e)
     if (!f) {
         return;
     }
-    /* #48: tap-to-place-caret. Map the tap x to the nearest codepoint
-     * boundary (the caret byte index). */
+    /* #55: tap-to-place-caret via LVGL's own inverse mapping — exact
+     * codepoint for the finger's x/y, wrap, kerning and scroll included. */
     lv_indev_t *indev = lv_event_get_indev(e);
     lv_point_t p;
     lv_indev_get_point(indev, &p);
     lv_area_t local;
     lv_obj_get_coords(f->box, &local);
-    int rel_x = p.x - local.x1;
+    /* The label lives at (FIELD_PAD_X, 12) inside the box and scrolls with
+     * it; the tap point must be in the label's own space. */
+    lv_point_t lp = {p.x - local.x1 - FIELD_PAD_X,
+                     p.y - local.y1 - 12 + lv_obj_get_scroll_y(f->box)};
 
     char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
     snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
-    size_t n = strlen(buf);
+    size_t len = strlen(buf);
 
-    if (!f->scratch) {
-        f->scratch = lv_label_create(f->root);
-        lv_obj_set_style_text_font(f->scratch, ui_font_body_l(), 0);
-        lv_label_set_long_mode(f->scratch, LV_LABEL_LONG_CLIP);
-        lv_obj_set_width(f->scratch, lv_obj_get_width(f->root) - 2 * FIELD_PAD_X);
-        /* visible but fully transparent: we only need its measured width */
-        lv_obj_set_style_text_opa(f->scratch, LV_OPA_TRANSP, LV_PART_MAIN);
-        lv_obj_clear_flag(f->scratch, LV_OBJ_FLAG_CLICKABLE);
+    uint32_t char_id = lv_label_get_letter_on(f->line, &lp, false);
+    if (len == 0) {
+        ui_field_set_caret(f, 0);
+    } else {
+        /* codepoint -> byte (never split a UTF-8 sequence) */
+        uint32_t seen = 0;
+        int byte = 0;
+        while (seen < char_id && byte < (int)len) {
+            int k = 1;
+            while (byte + k < (int)len && ((unsigned char)buf[byte + k] & 0xC0) == 0x80) {
+                k++;
+            }
+            byte += k;
+            seen++;
+        }
+        if (byte > (int)len) {
+            byte = (int)len;
+        }
+        ui_field_set_caret(f, byte);
     }
-    /* The tap walk needs the fixed clip window; the caret walk needs auto
-     * widths — each one re-asserts its own shape instead of assuming it. */
-    lv_obj_set_width(f->scratch, lv_obj_get_width(f->root) - 2 * FIELD_PAD_X);
-    int max_w = lv_obj_get_width(f->scratch);
-
-    /* Pass 1: per-boundary pixel x, and a boundary index -> byte map. */
-    int bytes[512];
-    int xps[512];
-    int nb = 0;
-    bytes[nb] = 0;
-    xps[nb] = FIELD_PAD_X;
-    nb++;
-    int x_line = FIELD_PAD_X;
-    int i = 0;
-    while (i < (int)n) {
-        int k = 1;
-        while ((unsigned char)buf[i + k] && ((unsigned char)buf[i + k] & 0xC0) == 0x80) {
-            k++;
-        }
-        char one[8];
-        memcpy(one, buf + i, k);
-        one[k] = '\0';
-        lv_label_set_text(f->scratch, one);
-        lv_obj_update_layout(f->scratch);
-        int w = lv_obj_get_width(f->scratch);
-        if (x_line + w > max_w && w <= max_w) {
-            x_line = FIELD_PAD_X + w;
-        } else {
-            x_line += w;
-        }
-        i += k;
-        if (nb < 512) {
-            bytes[nb] = i;
-            xps[nb] = x_line;
-            nb++;
-        }
-    }
-
-    /* Pass 2: nearest boundary. */
-    int best_b = 0;
-    int best_d = INT32_MAX;
-    for (int j = 0; j < nb; j++) {
-        int d = abs(xps[j] - rel_x);
-        if (d < best_d) {
-            best_d = d;
-            best_b = j;
-        }
-    }
-    ui_field_set_caret(f, bytes[best_b]);
     field_sync(f);
     if (f->tap_cb) {
         f->tap_cb(f, f->tap_user);

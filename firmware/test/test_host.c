@@ -2278,20 +2278,25 @@ static void test_field_paging_acceptance(void)
           "field-page: total candidates is recorded");
     (void)0;
 
-    /* LEFT/RIGHT page with wrap, never leaving the word in raw digits. */
+    /* #55: LEFT/RIGHT page forward without wrap — at the run-out boundary in
+     * the pressed direction the press commits the word and moves the caret. */
     const char *start_word = ui_field_word(&f);
     int start_hi = ui_field_highlight(&f);
-    for (int i = 0; i < total + 2; i++) {
+    size_t text_len_before = strlen(ui_field_text(&f));
+    for (int i = 0; i < total - 1 - start_hi; i++) {
         field_key(&f, HAL_KEY_RIGHT, 2000 + (uint32_t)i);
-        CHECK(strcmp(ui_field_word(&f), "") != 0,
-              "field-page: paging never leaves the word empty");
-        CHECK(strlen(ui_field_word(&f)) > 0, "field-page: word stays alive");
+        CHECK(strlen(ui_field_word(&f)) > 0, "field-page: word stays alive while highlighting");
     }
-    CHECK(ui_field_highlight(&f) == (start_hi + (total + 2)) % total,
-          "field-page: RIGHT pages wrap around the whole candidate set");
-    /* After a full lap the word is back to where it started. */
-    CHECK(strcmp(ui_field_word(&f), start_word) == 0,
-          "field-page: a full lap restores the starting word");
+    CHECK(ui_field_highlight(&f) == total - 1,
+          "field-page: highlight reaches the last candidate before wrapping");
+    field_key(&f, HAL_KEY_RIGHT, 3000);
+    CHECK(ui_field_word(&f)[0] == '\0',
+          "field-page: RIGHT at the boundary commits the word");
+    CHECK(strlen(ui_field_text(&f)) > text_len_before,
+          "field-page: the committed word landed in the text");
+    /* A FULL LAP restores the start word is no longer the contract (#55):
+     * paging is one-directional until it commits. */
+    (void)start_word;
 
     /* Repeating with the Hebrew dictionary. */
     size_t hlen = 0;
@@ -3196,9 +3201,9 @@ static void test_field_rows_cap(void)
     CHECK(ui_field_rows(&f) == UI_FIELD_MAX_ROWS, "field-rows: rows stop at the cap");
 }
 
-/* #48: with no word composing, LEFT/RIGHT move the caret and a digit then
- * inserts at the caret; while a word composes, LEFT/RIGHT keep selecting
- * the candidate and leave the caret alone. */
+/* #55: with no word composing, LEFT/RIGHT move the caret; with a word
+ * composing, LEFT/RIGHT move the highlight until it runs out of travel —
+ * then the press commits the word and moves the caret once. */
 static void test_field_caret_insert(void)
 {
     ui_field_t f;
@@ -3228,7 +3233,9 @@ static void test_field_caret_insert(void)
     field_key(&f, HAL_KEY_RIGHT, 320);
     CHECK(ui_field_caret(&f) == 3, "field-caret: RIGHT at the end does nothing");
 
-    /* While a word composes, LEFT/RIGHT never move the caret. */
+    /* #55: at the run-out boundary of the highlight, a caret arrow commits
+     * the word and moves the caret once. A raw-digit word (no candidates) is
+     * at the boundary from the start. */
     ui_field_t f2;
     ui_field_init(&f2, NULL, NULL);
     memcpy(f2.text, "xy", 3);
@@ -3238,10 +3245,13 @@ static void test_field_caret_insert(void)
     CHECK(field_key(&f2, HAL_KEY_DIGIT_9, 100), "field-caret: 9 opens a composing word");
     CHECK(strcmp(ui_field_word(&f2), "9") == 0,
           "field-caret: the word composes from raw digits");
-    int caret_before = ui_field_caret(&f2);
-    CHECK(field_key(&f2, HAL_KEY_LEFT, 200), "field-caret: LEFT while composing is consumed");
-    CHECK(ui_field_caret(&f2) == caret_before,
-          "field-caret: LEFT while composing does NOT move the caret");
+    CHECK(field_key(&f2, HAL_KEY_LEFT, 200), "field-caret: LEFT at the boundary is consumed");
+    CHECK(ui_field_word(&f2)[0] == '\0',
+          "field-caret: LEFT at the boundary commits the word");
+    CHECK(strcmp(ui_field_text(&f2), "xy9 ") == 0,
+          "field-caret: the committed word lands in the text");
+    CHECK(ui_field_caret(&f2) == 3,
+          "field-caret: LEFT at the boundary moves the caret once");
 }
 
 /* #48: the punctuation picker is six options; a second 1 with the picker

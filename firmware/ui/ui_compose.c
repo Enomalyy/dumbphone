@@ -505,7 +505,12 @@ bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 
 bool ui_compose_repeatable(hal_key_t key)
 {
-    return key == HAL_KEY_SHOULDER_L && g_root && !field_empty();
+    /* #55: the backspace shoulder, and the caret arrows — held they accelerate
+     * through the committed text (the shell's §14.8 repeat). */
+    if (key == HAL_KEY_SHOULDER_L) {
+        return g_root && !field_empty();
+    }
+    return key == HAL_KEY_LEFT || key == HAL_KEY_RIGHT;
 }
 
 void ui_compose_tick(uint32_t now_ms)

@@ -157,8 +157,6 @@ typedef struct ui_field {
     lv_obj_t *pill_lbl[UI_FIELD_PILLS];
     lv_obj_t *ind;   /* the n/N indicator strip (#44) */
 
-    /* The scratch label used to measure the caret's wrapped position (#48). */
-    lv_obj_t *scratch;
 
     /* #48: the punctuation picker caps (six, built hidden). */
     lv_obj_t *cap[UI_FIELD_PUNCT_N];

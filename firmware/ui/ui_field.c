@@ -1146,14 +1146,28 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
 
     case HAL_KEY_LEFT:
         if (f->word[0]) {
-            move_highlight(f, -1);
+            /* #55: at the first candidate the highlight has run out of travel
+             * in the left direction — commit the word and move the caret once. */
+            if (f->ncand <= 1 || f->hi <= 0) {
+                commit_word(f, true);
+                caret_left(f);
+            } else {
+                move_highlight(f, -1);
+            }
         } else {
             caret_left(f);
         }
         break;
     case HAL_KEY_RIGHT:
         if (f->word[0]) {
-            move_highlight(f, 1);
+            /* #55: at the last candidate the highlight has run out of travel
+             * in the right direction — commit the word and move the caret once. */
+            if (f->ncand <= 1 || f->hi >= f->ncand - 1) {
+                commit_word(f, true);
+                caret_right(f);
+            } else {
+                move_highlight(f, 1);
+            }
         } else {
             caret_right(f);
         }
