@@ -361,3 +361,39 @@ label only ever carries a Font Awesome codepoint and a chrome label only ASCII +
 dot, so no glyph can reach a fallback; the chain was creating four `tiny_ttf` instances that
 existed only at the icon sizes (22 and 26 px, never a text size), each with three 128-entry LRU
 caches. Goldens: all 91 AE=0, unchanged.
+
+## 26. The QEMU smoke boot dies in the host process as our app starts (29/11, #37)
+
+**What was tried.** `just run-qemu` (`idf.py qemu`, qemu-xtensa `esp_develop_9.2.2`,
+`-M esp32s3 -m 32M`, 16 MB `qemu_flash.bin`). The guest gets all the way through the
+2nd-stage bootloader — and that alone is worth knowing: it **parses the new 16 MB partition
+table** (nvs 0x9000 · phy_init 0x19000 · otadata 0x1A000 · ota_0 0x20000 4 MB · ota_1
+0x420000 4 MB · `t9_dict` 0x820000 576 KB · `t9_dict_he` 0x8B0000 2 MB · littlefs 0xAB0000
+5.3 MB), finds no factory app, takes `ota_0`, and loads all six image segments. Then the
+**QEMU process itself segfaults** (rc 139) before a single app log line — no `cpu_start`,
+nothing from `app_main`.
+
+**Controls that rule out the obvious causes.**
+- A stock `hello_world` (2 MB flash, no PSRAM) boots and runs in the same QEMU binary.
+- `hello_world` rebuilt with the image's memory configuration — 16 MB flash, `CONFIG_SPIRAM=y`,
+  `CONFIG_SPIRAM_MODE_OCT=y`, `CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` — also boots.
+- `hello_world` plus a 2 MB `EXT_RAM_BSS_ATTR` array (the same PSRAM-BSS shape as our model
+  tables) also boots.
+- Console config is identical in both images (UART0, USB-JTAG secondary), so it is not a
+  console-routing artifact.
+
+So the trigger is inside our image, and it is a **host-side crash, not a guest fault**: a
+guest fault would print a panic and the `-d unimp,guest_errors` log would show it (it shows
+only flash-file chatter). The last executed guest PCs before the crash, from `-d exec`, are
+ROM addresses (0x4004a089 / 0x40043a3e), i.e. the app never reached its own first log.
+No host `gdb` on this machine and the core-file limit cannot be raised, so there is no
+backtrace; `xtensa-esp-elf-gdb` would only see the guest.
+
+**Consequence.** Nothing about the device image's runtime behaviour can be asserted from
+QEMU today, so the smoke-boot item in #37 is **not done**, and it cannot be claimed as
+"just needs a board". The most useful next steps, in order: (1) reproduce with a QEMU build
+whose host crash has a backtrace (or `ulimit -c` permitted) — that names the broken subsystem;
+(2) bisect by loading our `qemu_flash.bin` with the app *replaced* by a hello-world app on the
+same partition table (isolates app code vs. table/layout); (3) only then decide whether the
+image needs to change or QEMU does. The guest-side evidence that **does** hold: the new
+partition table is valid enough for the IDF bootloader to select OTA 0.
