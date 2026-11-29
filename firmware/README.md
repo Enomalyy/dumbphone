@@ -168,7 +168,10 @@ The keyboard mirrors every physical key: arrows = d-pad, `Enter`/`Space` = OK, `
 scale; the panel buffer is always 320x480 regardless.
 
 Dependencies on this box live in `~/dev-deps` (user-space headers/libs extracted from RPMs);
-override with `DEPS_PREFIX=/path just build-desktop`.
+override with `DEPS_PREFIX=/path just build-desktop`. The ASan/UBSan runtimes `just check` links
+(`libasan`/`libubsan`) come from the same prefix, so no root install is needed: `dnf download
+libasan libubsan`, unpack, and drop the `.so` files in `$DEPS_PREFIX/usr/lib64` (the `justfile`
+prints the exact commands if the runtime is missing).
 
 ### Panel geometry — the picker
 

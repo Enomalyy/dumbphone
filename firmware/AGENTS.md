@@ -17,7 +17,7 @@ ESP-IDF image for the ESP32-S3 and the Tier-1 Linux desktop simulator (SDL2 + LV
 | `test-host` | display-free unit tests (`test/test_host.c`); the T9 tests read the sample blob built by `t9-sample` |
 | `t9-sample` | build `build-host/t9_sample.base` from `fixtures/t9_sample_words.txt` (the T9 tests' dictionary) |
 | `t9-dict` / `t9-dict-he` | build the real base dictionaries with `T9_FREQ=<en_50k.txt>` / `T9_FREQ_HE=<he_50k.txt>`; pinned inputs, artefacts never committed |
-| `test-asan` | the same tests under ASan + UBSan (needs the system `libasan`/`libubsan`; says so and stops when absent) |
+| `test-asan` | the same tests under ASan + UBSan; the runtime comes from the user prefix (`$DEPS_PREFIX/usr/lib64`, same prefix SDL/jpeg come from) or the system package — no root needed (see `justfile` and `harness-setup.md`) |
 | `build-web` | the WebAssembly bundle in `../web/dist` (its own source list) |
 | `check` | the gate: desktop build + colours + **asan + s3 + web** + goldens + tests (~2 min warm); `check-desktop-only` is the fast inner loop |
 | `picker` | panel-geometry picker page on :8096 (see `../tools/AGENTS.md`) |

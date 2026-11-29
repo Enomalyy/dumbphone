@@ -127,11 +127,17 @@ pass; adding one is the work a second theme needs.
 The pixel faces stay primary: **Silkscreen** for chrome/titles, **VT323** for the large
 list text, **Pixelify Sans** (baked 8-bit) for the small preview/conversational text,
 **Font Awesome** for icons. Real chat data is Hebrew, mixed Hebrew/English and emoji, so
-every face carries a runtime fallback chain (`lv_font_t.fallback`):
+every **text** face carries a runtime fallback chain (`lv_font_t.fallback`):
 
 ```
-Silkscreen / VT323 / FA / Pixelify  ->  Droid Sans Hebrew (same px)  ->  Noto Emoji subset (same px)
+Silkscreen / VT323 / Pixelify  ->  Droid Sans Hebrew (same px)  ->  Noto Emoji subset (same px)
 ```
+
+The furniture faces — `f_icon`, `f_icon_l`, `f_icon_s` and the small chrome face — are **not**
+chained (#40 item 3): an icon label only ever carries a Font Awesome codepoint and a chrome
+label only ASCII plus U+00B7, both of which their own face has, so a fallback could never be
+reached; the chain only allocated four `tiny_ttf` instances at the icon sizes (22/26 px, which
+no text role uses).
 
 Only code points the primary face reports missing reach a fallback, so Latin never leaves the
 pixel fonts. `ui/ui_text.h` is the **one** entry point for data text: `ui_text_set(label, utf8)`
@@ -205,7 +211,8 @@ Everything below runs in the Tier-1 simulator today; it is not yet compiled for 
 - [x] **Touch:** tap rows and action-bar caps, drag-to-scroll, sideways drag cycles
       category strips. Deterministic touch injection in the harness.
 - [x] **Hebrew, RTL and emoji:** Droid Sans Hebrew and a monochrome Noto Emoji
-      subset are chained behind every face; `ui_text_set()` picks each data
+      subset are chained behind every text face (the furniture faces carry only
+      glyphs their own face has — see §11); `ui_text_set()` picks each data
       string's base direction. The chat list's Hebrew row and the 🚗 preview
       render real glyphs (`screenshots/chat-hebrew.png`, regenerated
       `screenshots/swipe-scroll.png`); every screen with no Hebrew stays
@@ -350,12 +357,13 @@ The simulator hides costs the device will pay. They are known, not solved:
   Silkscreen 32,220 B, VT323 153,116 B, Font Awesome 420,332 B,
   **Droid Sans Hebrew 30,024 B**, **monochrome Noto Emoji subset 753,788 B**; plus the
   baked Pixelify Sans small body face, `font_pixelify_m.c` (64,661 B source).
-  tiny_ttf keeps one instance per `(face, px)` pair — 6 TTF primary faces (the baked
-  Pixelify face needs no instance) plus the fallback table's **10 instances**
-  (5 distinct px sizes × 2 faces, 13/16/18/22/24),
+  tiny_ttf keeps one instance per `(face, px)` pair — **7 TTF primaries**
+  (Silkscreen 13/16/24, VT323 24, Font Awesome 13/22/26; the baked Pixelify face
+  needs none) plus the fallback table's **6 instances** (3 distinct px sizes × 2
+  faces: 13/16/24 — the furniture faces are unchained, #40),
   each with its own glyph cache: `LV_TINY_TTF_CACHE_GLYPH_CNT` (128) descriptors plus
-  a second 128-entry bitmap cache, allocated lazily. That ceiling — 16 instances —
-  is the RAM item to watch on the chip; lower the glyph count and/or drop the 13/22 px
+  a second 128-entry bitmap cache, allocated lazily. That ceiling — 13 instances —
+  is the RAM item to watch on the chip; lower the glyph count and/or drop the 13 px
   emoji instances there. On the device, ship the emoji
   face only at the sizes that carry data (18/24 px, 2 instances) and/or cut
   blocks from the subset (dropping `U+1F300-1F5FF` + `U+1F900-1F9FF` saves

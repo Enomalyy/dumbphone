@@ -231,20 +231,33 @@ check-desktop-only: build-desktop t9-sample
 # frames must keep coming from the plain Debug binary. This is the
 # configuration that would have caught the sb_lbl[5] write the day it landed.
 #
-# The sanitizer RUNTIME is a separate system package on Fedora/Nobara
-# (libasan + libubsan). When it is missing the recipe says so loudly and stops
-# with status 0 rather than pretending the tests ran: `sudo dnf install libasan
-# libubsan` is the fix, and `just test-asan` then runs the real thing.
+# The sanitizer RUNTIME is a separate package on Fedora/Nobara (libasan +
+# libubsan). Two places satisfy it, cheapest first:
+#
+#   1. The user-space prefix this tree already uses for SDL/jpeg dev files
+#      ({{deps_prefix}}/usr/lib64). `dnf download --destdir=X libasan libubsan`
+#      then `rpm2cpio` + `cpio` needs no root — see harness-setup.md.
+#   2. The system package itself: `sudo dnf install libasan libubsan`.
+#
+# The prefix wins when both exist only because -L is passed explicitly; gcc's
+# own libasan.so is a linker script pointing at a file the runtime package
+# provides, so a bare -lasan fails until one of the two is present. When
+# neither is, the recipe says so loudly and stops with status 0 rather than
+# pretending the tests ran.
 asan_flags := "-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
+asan_libpath := "-L" + deps_prefix + "/usr/lib64 -Wl,-rpath," + deps_prefix + "/usr/lib64"
 
 build-host-asan: vendor
-    @if printf 'int main(void){return 0;}' | cc -x c -fsanitize=address,undefined -o /tmp/.dp-asan-probe - >/dev/null 2>&1; then \
+    @if printf 'int main(void){return 0;}' | cc -x c {{asan_flags}} {{asan_libpath}} -o /tmp/.dp-asan-probe - >/dev/null 2>&1; then \
         rm -f /tmp/.dp-asan-probe; \
-        cmake -S host -B build-host-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DDEPS_PREFIX={{deps_prefix}} -DCMAKE_C_FLAGS='{{asan_flags}}' -DCMAKE_EXE_LINKER_FLAGS='-fsanitize=address,undefined' && \
+        cmake -S host -B build-host-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DDEPS_PREFIX={{deps_prefix}} -DCMAKE_C_FLAGS='{{asan_flags}}' -DCMAKE_EXE_LINKER_FLAGS='{{asan_flags}} {{asan_libpath}}' && \
         cmake --build build-host-asan --parallel; \
      else \
         echo "asan: NOT RUN - this machine has no sanitizer runtime."; \
-        echo "asan:   sudo dnf install libasan libubsan"; \
+        echo "asan:   (no root) dnf download --destdir=/tmp/san libasan libubsan"; \
+        echo "asan:            cd /tmp/san && for f in *.x86_64.rpm; do rpm2cpio \$f | cpio -idm; done"; \
+        echo "asan:            cp usr/lib64/lib{asan,ubsan}.so.* {{deps_prefix}}/usr/lib64/  # + symlinks"; \
+        echo "asan:   (root)   sudo dnf install libasan libubsan"; \
         echo "asan:   then: just test-asan"; \
      fi
 

@@ -327,3 +327,37 @@ settled that the note left open, so the next agent does not re-derive it from th
 - **The keyboard language is `model_settings.keyboard_lang`**, persisted with the rest of
   the settings (`keyboard_lang=0|1`); the engine's `t9_lang_t` is numerically identical and
   the UI casts at the boundary, like every other settings enum.
+
+## 25. The icon pre-bake is blocked on a pixel mismatch, and the chrome chain is gone (29/11, #40)
+
+**Measured before deciding anything.** `lv_font_conv` 1.5.3 is available (`npx lv_font_conv`,
+1.5.3) and bakes FA-Solid fine, but its output is **not** the face the UI draws today. Bake
+FA-Solid at 22 px / 8 bpp / `--no-prefilter` / `--autohint-off` for the 27 codepoints in
+`ui_icons.h`, then compare each glyph against `lv_tiny_ttf` at the same size:
+
+| | tiny_ttf (what ships) | baked (lv_font_conv) |
+|---|---|---|
+| `line_height` / `base_line` | 22 / 3 | 24 / 4 |
+| every glyph's box | e.g. 23×21 | 22×20 (one pixel smaller, every glyph) |
+| `adv_w` | ASCII-consistent | same, except U+F276: **28 vs 14** |
+
+So all 27 glyphs differ in box size and one in advance: the frames would move even though the
+art is identical. The charter (and the issue's own acceptance line) fixes goldens at AE=0 for a
+re-bake, so **the pre-bake is not landable tonight** — it needs a human decision (accept a 1 px
+glyph shift and re-shoot the affected goldens, or pay for a baker that uses stb_truetype, the
+same rasteriser `lv_tiny_ttf` uses). Both are recorded on the issue.
+
+**What the bake would buy, measured** (x86-64 object `.rodata`, glyph data only, so it carries
+to the S3): 13 px 4,544 B + 22 px 11,680 B + 26 px 15,872 B = **32,096 B**, `.data`/`.bss`
+empty — against `FA-Solid.ttf`'s **420,332 B** in the image, i.e. ~388 KiB of flash back. The
+chrome bake buys **no flash** while `Silkscreen-Regular.ttf` must stay (it is also the default
+HEADER role face at 24 px): 2 sizes cost 13,664 B; it only removes two `tiny_ttf` instances.
+And the chrome set is **not ASCII**: `"OK: MENU · END: LOCK"` uses U+00B7, which Silkscreen
+carries (`-r 32-126,183`). A bake that used `-r 32-126` would drop that glyph.
+
+**Landed instead — the part of #40 that is pixel-free:** `ui_shell_init()` no longer chains the
+Hebrew/emoji fallbacks onto `f_chrome`, `f_chrome_s`, `f_icon`, `f_icon_l`, `f_icon_s`. An icon
+label only ever carries a Font Awesome codepoint and a chrome label only ASCII + the middle
+dot, so no glyph can reach a fallback; the chain was creating four `tiny_ttf` instances that
+existed only at the icon sizes (22 and 26 px, never a text size), each with three 128-entry LRU
+caches. Goldens: all 91 AE=0, unchanged.

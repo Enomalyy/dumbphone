@@ -1411,15 +1411,20 @@ int ui_shell_init(void)
     chain_fallbacks(&body_m_copy, &lv_font_montserrat_14, UI_FONT_BODY_M_PX);
     sync_role_fonts();
 
-    /* Hebrew/emoji fall behind every face. ui_text_set() picks each data
-     * string's base direction; the chain decides which face supplies a
-     * glyph the primary pixel face does not have. (The three role faces got
-     * their chain inside role_face().) */
-    chain_fallbacks(f_chrome,   &lv_font_montserrat_14, UI_FONT_CHROME_PX);
-    chain_fallbacks(f_chrome_s, &lv_font_montserrat_12, UI_FONT_CHROME_S_PX);
-    chain_fallbacks(f_icon,     &lv_font_montserrat_16, UI_FONT_ICON_PX);
-    chain_fallbacks(f_icon_l,   &lv_font_montserrat_20, UI_FONT_ICON_L_PX);
-    chain_fallbacks(f_icon_s,   &lv_font_montserrat_12, UI_FONT_ICON_S_PX);
+    /* Hebrew/emoji fall behind every TEXT face. ui_text_set() picks each data
+     * string's base direction; the chain decides which face supplies a glyph
+     * the primary pixel face does not have. (The three role faces got their
+     * chain inside role_face().)
+     *
+     * The furniture faces are deliberately NOT chained (#40 item 3): an icon
+     * label only ever carries a Font Awesome codepoint and a chrome label only
+     * ever ASCII plus the middle dot, so no glyph can ever miss and reach a
+     * fallback. Chaining them cost four tiny_ttf instances that existed only
+     * for the icon sizes (22 and 26 px, never a text size) and three 128-entry
+     * LRU caches each — allocated at create, never filled. Dropping the chain
+     * also stops fa-solid label lookups from walking into the Hebrew face.
+     * If a chrome string ever needs a non-Silkscreen character, add it to
+     * Silkscreen (a build-time subset) rather than resurrecting the chain. */
 
     /* Every colour/font change from here on goes through this one pass. */
     ui_appearance_on_apply(appearance_apply);

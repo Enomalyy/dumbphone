@@ -117,12 +117,15 @@ Silkscreen / VT323 / FA / Pixelify  ->  Droid Sans Hebrew @same px  ->  Noto Emo
 
 LVGL resolves a glyph through `lv_font_t.fallback` only when the base face
 reports it missing, so ASCII/Latin never leaves Silkscreen, VT323 or Pixelify.
-The
-chain is attached to every UI face; the two Font Awesome faces never carry
-data text, but the uniform chain costs nothing per glyph. What each fallback
-instance *does* cost is one tiny_ttf glyph cache
+The chain hangs off every **text** face — the three roles and the status-bar
+chrome. The furniture faces (`f_icon*` and the small chrome face) are
+**deliberately unchained** (#40 item 3): an icon label only carries a Font
+Awesome codepoint and a chrome label only ASCII plus U+00B7, so no glyph can
+miss. Chaining them cost four `tiny_ttf` instances that existed only at the
+icon sizes (22/26 px — never a text size), each with three 128-entry caches.
+What each surviving fallback instance *does* cost is one tiny_ttf glyph cache
 (`LV_TINY_TTF_CACHE_GLYPH_CNT`, 128 entries, plus a 128-entry bitmap cache,
-both filled lazily) — 10 fallback instances today, see `ui-architecture.md`
+both filled lazily) — 6 instances today (13/16/24 px), see `ui-architecture.md`
 §11. A glyph that no face in the chain has makes tiny_ttf log
 `cache not allocated` (LVGL's wording for "not in this face"; the next face
 answers) — expected noise, a few hundred lines on the chat list.
