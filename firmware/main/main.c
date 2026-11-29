@@ -21,6 +21,7 @@
 #include "hal/hal_input.h"
 #include "hal/hal_storage.h"
 #include "model/settings.h"
+#include "model/store.h"
 #include "ui/ui_shell.h"
 
 static const char *TAG = "dumbphone";
@@ -51,6 +52,16 @@ void app_main(void)
 
     if (hal_storage_init() != 0) ESP_LOGW(TAG, "storage backend failed");
     model_settings_load();
+
+    /* Offline store (#38): replay the journal into the live model before the
+     * UI task exists, so the first chat list drawn is the cached one. A
+     * missing/empty journal is a fresh device, not a failure. */
+    {
+        int restored = store_init();
+        if (restored > 0) {
+            ESP_LOGI(TAG, "offline store: %d cached chat(s)", restored);
+        }
+    }
 
     if (hal_display_init() != 0) {
         ESP_LOGE(TAG, "display backend failed — no UI without a panel");

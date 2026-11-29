@@ -26,6 +26,7 @@
 
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
+#include "model/store.h"
 #include "model/sync.h"
 #include "model/transport.h"
 #include "ui_calls.h"
@@ -690,6 +691,7 @@ static void page_chatlist_activate(void)
     /* Opening a chat reads it: clear the local unread count, and tell the
      * backend (fire-and-forget — tr_mark_read never blocks the UI task). */
     model_chat_clear_unread(idx);
+    store_journal_row(idx);   /* a read badge stays read across a reboot */
     tr_mark_read(model_chat_id(idx));
     ui_chatview_open(idx, name);
     push_screen(UI_SCREEN_CONV);

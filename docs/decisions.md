@@ -446,3 +446,53 @@ with `IMS` in it, an event queue, `hal_modem_sms_send()`, `hal_modem_call_dial()
 snapshot — plus `model/sms_pdu.c` as pure, host-testable code (the `model/t9.c` pattern) and
 `transport_sms.c` emitting the same `TR_EV_MESSAGE` events as WAHA so the store never learns where a
 message came from. That is #38's work, not this leg's.
+
+## 28. The offline store is a journalled event log, and the model's own capacities bound it (29/11, #38)
+
+The issue asks for a LittleFS cache of chats + SMS with store-first boot, bounded and power-safe.
+The part that can be built and proven without the board is the store itself, so that is what landed;
+the backend and the SMS transport are recorded as remaining (below).
+
+**The record is the event, not the row.** `model/store.c` journals the `tr_event_t` that
+`model/sync.c` just applied — CHAT, MESSAGE, ACK — and replays it through the same `sync_apply()` at
+boot. Two consequences worth keeping: the journal and the live model cannot disagree about what a
+message is, and an SMS needs no separate path (it arrives as the same event, so it caches the same
+way, with no relay in the loop — the issue's point 1). Replay runs with a guard so it never journals
+itself; the test asserts the log does not grow on a reboot.
+
+**Row state that changes without an event is journalled as a row.** A fresh message raises the unread
+badge and opening the chat clears it — neither is a transport event. `store_journal_row()` writes the
+live row as a CHAT record for exactly those two calls (sync.c after a bump, `ui_shell.c` after a
+read), otherwise a reboot would resurrect a cleared badge. Rejected: carrying an unread delta on the
+MESSAGE record — it replays the bumps but not the clears, and the failure is invisible until a user
+reads a chat and reboots.
+
+**Power safety is framing, not fsync.** Each record is `magic | kind | len | CRC32 | payload`; replay
+stops at the first record that does not check out and trims the file to the valid prefix. One
+`hal_storage_append()` call is one write, so a cut can only shorten the tail. Compaction writes a
+snapshot to `<journal>.tmp` and renames it into place (`hal_storage_rename`), so a cut either keeps
+the old journal or swaps in a complete new one — never a half-written cache.
+
+**The bound is the model, and compaction preserves list order.** A snapshot cannot exceed the model's
+capacities (32 chats × 24 messages × ≤256 B ≈ 270 KB against a 512 KB journal cap), so compaction
+always fits; the eviction path (drop the oldest conversation first, per the issue) is a two-pass
+safety net that only decides anything if those limits are ever raised. Pass 1 picks the keep-set by
+recency, pass 2 emits in **model order** — a compaction must never reshuffle the list the user is
+looking at, only ever shrink it.
+
+**Flat file name, and `hal_storage` grew three calls.** The journal is `offline.log` in
+`HAL_STORAGE_USER`: the host backend does not create directories and an NVS key truncates at 15
+characters, so a nested path would work on neither. `hal_storage.h` gained `append`, `rename` and
+`size`; the NVS implementation of append is read-grow-write against its 4 KB blob cap, i.e. explicitly
+a stopgap — the 5.3 MB `littlefs` partition in `partitions.csv` is where this file is meant to live.
+
+**Evidence on the host.** `--transport none --data <empty json>` boots the simulator with no
+transport and no chat source; with the journal present the chat screen and a conversation are
+**pixel-identical** to the fixture-driven render, and with the journal moved away the frame changes.
+That is the issue's acceptance criterion ("boot with Wi-Fi and the modem off") as far as a host can
+show it. 296 host tests, 91 goldens AE=0, `build-s3` links.
+
+**Remaining from #38** (needs the board, or a build dependency that is not present): the LittleFS
+backend behind `hal_storage` (an `esp_littlefs` managed component, not in the tree); `model/sms_pdu.c`
++ host tests (hardware-free, specified in `docs/cellular-design.md` §6/§13); `transport_sms.c`
+against `hal_modem.h`; and the SMS compose/send path, which waits on #25's compose row.

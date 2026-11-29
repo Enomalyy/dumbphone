@@ -13,6 +13,7 @@
 #include "model/sync.h"
 #include "model/chat_model.h"
 #include "model/messages.h"
+#include "model/store.h"
 
 /* The dedup table: message ids already applied. A transport may redeliver
  * (a reconnect re-sends the last page of messages); the store must not. */
@@ -78,6 +79,9 @@ void sync_apply(const tr_event_t *ev)
             model_chat_set_row(idx, ev->last, ev->time, ev->unread,
                                ev->mine, ev->family, ev->favorite);
             g_dirty = true;
+            /* Durable after the model took it, never before: the journal is
+             * a record of applied state (model/store.c). */
+            store_journal(ev);
         }
         break;
     }
@@ -112,8 +116,12 @@ void sync_apply(const tr_event_t *ev)
              * history carries its own count in the CHAT event. */
             if (ev->fresh && !m.mine) {
                 model_chat_bump_unread(idx);
+                /* The badge is row state, not message state: journal it as a
+                 * row so a reboot restores the count the user actually saw. */
+                store_journal_row(idx);
             }
             g_dirty = true;
+            store_journal(ev);
         }
         break;
     }
@@ -121,6 +129,7 @@ void sync_apply(const tr_event_t *ev)
         int idx = model_chat_index_by_id(ev->chat_id);
         if (idx >= 0 && model_messages_ack(idx, ev->msg_id, ev->ack)) {
             g_dirty = true;
+            store_journal(ev);
         }
         break;
     }

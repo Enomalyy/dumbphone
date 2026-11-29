@@ -55,6 +55,7 @@
 #include "hal/hal_input.h"
 #include "model/chat_model.h"
 #include "model/settings.h"
+#include "model/store.h"
 #include "model/transport.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_pages.h"
@@ -280,7 +281,7 @@ int main(int argc, char **argv)
     const char *theme_name = NULL;    /* dark|light|amber|slate|mono  */
     const char *font_prefs = NULL;    /* "role:face[:px][,role:face[:px]]" */
     const char *data_path = NULL;     /* explicit chat source file   */
-    const char *transport_name = "fixture";  /* "fixture" | "waha"  */
+    const char *transport_name = "fixture";  /* "fixture" | "waha" | "none" */
     const char *send_test_chat = NULL;  /* --send-test <chat_id> <text> */
     const char *send_test_text = NULL;
     const char *geom = NULL;          /* "WxH" panel geometry          */
@@ -444,6 +445,20 @@ int main(int argc, char **argv)
      * shot overrides below, so --theme/--font/--menu-style win for shots. */
     model_settings_load();
 
+    /* The offline store (issue #38): replay the journal into the live model
+     * BEFORE anything can render, so a device with no network boots to the
+     * chats it last saw instead of a blank list. The fixture/WAHA events that
+     * follow dedup against the replayed message ids, so nothing doubles. */
+    {
+        int restored = store_init();
+        size_t used = 0;
+        store_log_size(&used);
+        if (restored > 0) {
+            printf("[main] store: %d cached chat(s) restored (%u B)\n",
+                   restored, (unsigned)used);
+        }
+    }
+
     /* The saved lamp duty, applied after the panel is up — the same call the
      * device image makes (issue #21). On the desktop the backend only stores
      * the number; the demo's dim overlay reads it back. */
@@ -556,8 +571,12 @@ int main(int argc, char **argv)
         const int use_waha = 0;
         tr_set_ops(&tr_fixture_ops);
 #else
+        /* "none" is the offline device the store exists for (#38): no
+         * transport at all, so the chat list can only come from the
+         * replayed journal. It is also the acceptance test's switch. */
         const int use_waha = strcmp(transport_name, "waha") == 0;
-        tr_set_ops(use_waha ? &tr_waha_ops : &tr_fixture_ops);
+        const int use_none = strcmp(transport_name, "none") == 0;
+        tr_set_ops(use_none ? NULL : (use_waha ? &tr_waha_ops : &tr_fixture_ops));
 #endif
         tr_start(&tcfg);
         printf("[main] transport: %s\n", tr_status());

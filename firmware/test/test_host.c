@@ -21,6 +21,7 @@
 #include "model/chat_model.h"
 #include "model/messages.h"
 #include "model/settings.h"
+#include "model/store.h"
 #include "model/sync.h"
 #include "model/t9.h"
 #include "model/t9_dict.h"
@@ -578,6 +579,203 @@ static void test_sync(void)
           "sync: first CHAT clears the fallback store");
 
     test_sync_reset();
+}
+
+
+/* ------------------------------------------------------------------ */
+/* model/store — the offline cache (issue #38).                        */
+/*                                                                     */
+/* The store journals every event sync.c applied and replays it at     */
+/* boot, so a phone with no network boots to the chats it last saw.    */
+/* The tests use a path of their own so they never disturb the         */
+/* simulator's cache (firmware/data/user).                             */
+/* ------------------------------------------------------------------ */
+
+#define TEST_STORE_PATH "store_test.bin"
+
+static void store_test_reset(void)
+{
+    hal_storage_remove(HAL_STORAGE_USER, TEST_STORE_PATH);
+    hal_storage_remove(HAL_STORAGE_USER, "store_test.tmp");
+    test_sync_reset();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* Simulate a power cycle: RAM is gone, the journal is not. */
+static void store_test_reboot(void)
+{
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    store_init();
+}
+
+static void test_store_replay(void)
+{
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+
+    CHECK(store_init() == 0, "store: a fresh device restores nothing");
+    CHECK(store_ready(), "store: ready after init");
+
+    /* A WhatsApp chat and an SMS chat: the journalled events are the same
+     * kind, which is the issue's point ("a message is a message"). */
+    tr_event_t e = ev_chat("c1", "Sam");
+    snprintf(e.last, sizeof e.last, "see you");
+    snprintf(e.time, sizeof e.time, "09:30");
+    e.unread = 2;
+    e.favorite = true;
+    sync_apply(&e);
+
+    tr_event_t sms = ev_chat("sms1", "+972501234567");
+    sms.sms = true;
+    sync_apply(&sms);
+
+    e = ev_msg("m1", "c1", "hello there", ui_msg_ts_from_local(0, 9, 30),
+               false, true);
+    sync_apply(&e);
+    e = ev_msg("m2", "c1", "mine", ui_msg_ts_from_local(0, 9, 31), true, false);
+    sync_apply(&e);
+    e = ev_msg("s1", "sms1", "code 4411", ui_msg_ts_from_local(0, 9, 40),
+               false, true);
+    sync_apply(&e);
+
+    tr_event_t a;
+    memset(&a, 0, sizeof a);
+    a.kind = TR_EV_ACK;
+    snprintf(a.chat_id, sizeof a.chat_id, "c1");
+    snprintf(a.msg_id, sizeof a.msg_id, "m2");
+    a.ack = UI_MSG_ACK_DEVICE;
+    sync_apply(&a);
+
+    size_t before = 0;
+    CHECK(store_log_size(&before) == 0 && before > 0,
+          "store: events reach the journal");
+    CHECK(store_errors() == 0, "store: no journal errors");
+
+    /* Reboot with no transport at all. */
+    store_test_reboot();
+
+    CHECK(model_chats_live_count() == 2, "store: both chats restored");
+    ui_chat_list_t list;
+    CHECK(model_chats_snapshot(&list) == 0 && list.count == 2,
+          "store: list renders from the cache");
+    int i1 = model_chat_index_by_id("c1");
+    int isms = model_chat_index_by_id("sms1");
+    CHECK(i1 >= 0 && isms >= 0, "store: ids restored");
+    CHECK(strcmp(list.chats[i1].name, "Sam") == 0, "store: name restored");
+    /* CHAT said 2, then the fresh incoming m1 raised it to 3. */
+    CHECK(list.chats[i1].unread == 3, "store: unread restored (row state)");
+    CHECK(list.chats[i1].favorite, "store: curation flags restored");
+    CHECK(strcmp(list.chats[i1].last, "mine") == 0, "store: snippet restored");
+    CHECK(ui_chat_is_sms(isms), "store: the SMS flag survives a reboot");
+
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(i1, &msgs) == 0 && msgs.count == 2,
+          "store: messages restored");
+    CHECK(strcmp(msgs.msgs[0].body, "hello there") == 0,
+          "store: message body restored");
+    CHECK(msgs.msgs[1].mine && msgs.msgs[1].ack == UI_MSG_ACK_DEVICE,
+          "store: mine + ack restored");
+
+    /* The live unread bump (not the CHAT count) is reproduced too: open a
+     * chat, let a fresh message raise it, reboot, and the badge is back. */
+    model_chat_clear_unread(i1);
+    e = ev_msg("m3", "c1", "one more", ui_msg_ts_from_local(0, 9, 50),
+               false, true);
+    sync_apply(&e);
+    model_chats_snapshot(&list);
+    CHECK(list.chats[i1].unread == 1, "store: live message bumps unread");
+    store_test_reboot();
+    model_chats_snapshot(&list);
+    i1 = model_chat_index_by_id("c1");
+    CHECK(list.chats[i1].unread == 1, "store: the bump survives a reboot");
+
+    /* Replay must not journal itself: the log does not grow on boot. */
+    size_t after_boot = 0, after_second = 0;
+    store_log_size(&after_boot);
+    store_test_reboot();
+    store_log_size(&after_second);
+    CHECK(after_boot == after_second, "store: replay does not re-journal");
+
+    /* Compaction: same picture, no extra records, and a stable list order. */
+    int order_before[UI_CHAT_MAX];
+    int n_before = model_chats_live_count();
+    for (int i = 0; i < n_before; i++) {
+        order_before[i] = model_chat_index_by_id(model_chat_id(i));
+    }
+    CHECK(store_compact() == 0, "store: compaction succeeds");
+    size_t compacted = 0;
+    store_log_size(&compacted);
+    CHECK(compacted <= after_second && compacted > 0,
+          "store: compaction does not grow the journal");
+    store_test_reboot();
+    CHECK(model_chats_live_count() == n_before, "store: compaction keeps chats");
+    for (int i = 0; i < n_before; i++) {
+        CHECK(strcmp(model_chat_id(i), model_chat_id(order_before[i])) == 0,
+              "store: compaction keeps the list order");
+    }
+    CHECK(ui_chat_messages_load(model_chat_index_by_id("c1"), &msgs) == 0 &&
+          msgs.count == 3, "store: compaction keeps the history");
+
+    store_test_reset();
+    store_set_path(NULL);
+}
+
+static void test_store_torn_tail(void)
+{
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+    store_init();
+
+    tr_event_t e = ev_chat("c1", "Sam");
+    sync_apply(&e);
+    e = ev_msg("m1", "c1", "first", ui_msg_ts_from_local(0, 8, 0), false, true);
+    sync_apply(&e);
+    e = ev_msg("m2", "c1", "second", ui_msg_ts_from_local(0, 8, 1), false, true);
+    sync_apply(&e);
+
+    size_t full = 0;
+    store_log_size(&full);
+    CHECK(full > 20, "store: three records on disk");
+
+    /* Simulate a power cut in the middle of the last record: keep the file
+     * up to a few bytes before its end, i.e. inside the payload. */
+    uint8_t buf[64 * 1024];
+    size_t got = 0;
+    CHECK(full < sizeof buf, "store: test buffer big enough");
+    CHECK(hal_storage_read_file(HAL_STORAGE_USER, TEST_STORE_PATH, buf,
+                                sizeof buf, &got) == 0 && got == full,
+          "store: journal readable for the tear");
+    size_t cut = full - 5;
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, TEST_STORE_PATH, buf, cut) == 0,
+          "store: journal truncated mid-record");
+
+    store_test_reboot();
+    CHECK(model_chats_live_count() == 1, "store: the chat survives a torn tail");
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "store: only the checksummed records are replayed");
+    CHECK(strcmp(msgs.msgs[0].body, "first") == 0,
+          "store: the newest (torn) record is dropped");
+
+    /* The tail is repaired, so the next append lands on a boundary and a
+     * second reboot sees it. */
+    size_t repaired = 0;
+    store_log_size(&repaired);
+    CHECK(repaired < full && repaired > 0, "store: torn tail trimmed in place");
+    e = ev_msg("m9", "c1", "after the cut", ui_msg_ts_from_local(0, 8, 5),
+               false, true);
+    sync_apply(&e);
+    store_test_reboot();
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 2,
+          "store: appends after a repaired tail replay too");
+    CHECK(store_errors() == 0, "store: a torn tail is not an error");
+
+    store_test_reset();
+    store_set_path(NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1172,6 +1370,8 @@ int main(void)
     test_message_ts();
     test_gram();
     test_sync();
+    test_store_replay();
+    test_store_torn_tail();
     test_ui_font_prefs();
     test_model_settings();
     test_t9_dict();

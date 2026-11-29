@@ -118,6 +118,15 @@ int ui_chat_messages_load(int chat_idx, ui_chat_msgs_t *out)
     return 0;
 }
 
+uint32_t model_messages_last_ts(int chat_idx)
+{
+    if (chat_idx < 0 || chat_idx >= UI_CHAT_MAX) {
+        return 0;
+    }
+    const ui_chat_msgs_t *s = &g_store[chat_idx];
+    return s->count > 0 ? s->msgs[s->count - 1].ts : 0;
+}
+
 /* Local midnight of ts as a day number (days since the epoch in local
  * time). Rendering and dividers compare these, so a message is "today"
  * by the calendar, not by a rolling 24-hour window. */

@@ -58,6 +58,17 @@ int  model_chat_index_by_id(const char *id);
 /* The id behind a live-store index ("" when unknown). */
 const char *model_chat_id(int idx);
 
+/* How many chats the live store holds (0 = none yet). */
+int  model_chats_live_count(void);
+
+/* The live store's archived count (0 when unset). */
+int  model_chats_live_archived(void);
+
+/* Copy one live row out, plus its per-chat transport flag. 0 on success,
+ * -1 when the index is out of range. Read-only: the caller (model/store.c)
+ * needs the row as the UI would see it. */
+int  model_chat_get(int idx, ui_chat_t *out, bool *sms);
+
 /* Apply one message to its chat row: last-message snippet, time, mine
  * flag; an incoming message raises the unread count. */
 void model_chat_set_last(int idx, const ui_message_t *m);

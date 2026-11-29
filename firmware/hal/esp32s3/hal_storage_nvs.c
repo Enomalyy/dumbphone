@@ -24,6 +24,7 @@
  * in model/ knows which one it is talking to.
  */
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_err.h"
@@ -124,6 +125,89 @@ int hal_storage_remove(hal_storage_part_t part, const char *path)
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     return err == ESP_OK ? 0 : -1;
+}
+
+/* Append: NVS has no append primitive, so this is read-grow-write. It is
+ * correct but costly, and it is bounded by the 4 KB blob cap in the header
+ * note — i.e. it is a stopgap for a small settings blob, not the store's
+ * long-term home. model/store.c's journal is the caller that needs LittleFS
+ * (issue #38): its records are far past 4 KB, which is why the partition
+ * table already carries a 5.3 MB `littlefs` area for the real backend. */
+int hal_storage_append(hal_storage_part_t part, const char *path,
+                       const void *buf, size_t len)
+{
+    if (!buf || len == 0) return -1;
+    char key[NVS_NAME_MAX + 1];
+    key_of(path, key);
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(namespace_of(part), NVS_READWRITE, &h);
+    if (err != ESP_OK) return -1;
+
+    size_t old = 0;
+    err = nvs_get_blob(h, key, NULL, &old);
+    if (err == ESP_ERR_NVS_NOT_FOUND) old = 0;
+    else if (err != ESP_OK) { nvs_close(h); return -1; }
+
+    size_t total = old + len;
+    uint8_t *grown = malloc(total);
+    if (!grown) { nvs_close(h); return -1; }
+    if (old) {
+        size_t got = old;
+        if (nvs_get_blob(h, key, grown, &got) != ESP_OK || got != old) {
+            free(grown);
+            nvs_close(h);
+            return -1;
+        }
+    }
+    memcpy(grown + old, buf, len);
+    err = nvs_set_blob(h, key, grown, total);
+    free(grown);
+    if (err == ESP_OK) err = nvs_commit(h);
+    nvs_close(h);
+    return err == ESP_OK ? 0 : -1;
+}
+
+/* Rename: write the destination in full, then drop the source. A blob write
+ * is atomic in NVS, so the destination is never torn even if power dies
+ * between the two steps — the same guarantee model/store.c wants. */
+int hal_storage_rename(hal_storage_part_t part, const char *from,
+                       const char *to)
+{
+    size_t size = 0;
+    if (hal_storage_size(part, from, &size) != 0 || size == 0) return -1;
+    uint8_t *tmp = malloc(size);
+    if (!tmp) return -1;
+    if (hal_storage_read_file(part, from, tmp, size, &size) != 0) {
+        free(tmp);
+        return -1;
+    }
+    int rc = hal_storage_write_file(part, to, tmp, size);
+    free(tmp);
+    if (rc != 0) return -1;
+    return hal_storage_remove(part, from);
+}
+
+int hal_storage_size(hal_storage_part_t part, const char *path, size_t *out_len)
+{
+    char key[NVS_NAME_MAX + 1];
+    key_of(path, key);
+
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(namespace_of(part), NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        if (out_len) *out_len = 0;
+        return -1;
+    }
+    if (err != ESP_OK) { if (out_len) *out_len = 0; return -1; }
+
+    size_t size = 0;
+    err = nvs_get_blob(h, key, NULL, &size);
+    nvs_close(h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) { if (out_len) *out_len = 0; return -1; }
+    if (err != ESP_OK) { if (out_len) *out_len = 0; return -1; }
+    if (out_len) *out_len = size;
+    return 0;
 }
 
 int hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_bytes)

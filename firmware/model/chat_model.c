@@ -172,6 +172,28 @@ const char *model_chat_id(int idx)
     return (idx >= 0 && idx < g_live_count) ? g_live_id[idx] : "";
 }
 
+int model_chats_live_count(void)
+{
+    return g_live_count;
+}
+
+int model_chats_live_archived(void)
+{
+    return g_live_archived;
+}
+
+int model_chat_get(int idx, ui_chat_t *out, bool *sms)
+{
+    if (!out || idx < 0 || idx >= g_live_count) {
+        return -1;
+    }
+    *out = g_live[idx];
+    if (sms) {
+        *sms = ui_chat_is_sms(idx);
+    }
+    return 0;
+}
+
 void model_chat_set_last(int idx, const ui_message_t *m)
 {
     if (idx < 0 || idx >= g_live_count || !m) {

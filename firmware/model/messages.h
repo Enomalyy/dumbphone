@@ -72,6 +72,10 @@ int model_messages_ack(int chat_idx, const char *msg_id, uint8_t ack);
  * messages (the page then shows its honest empty state). */
 int ui_chat_messages_load(int chat_idx, ui_chat_msgs_t *out);
 
+/* The newest message's ts in the chat, 0 when it has none. Orders the
+ * store's compaction (model/store.c keeps recent conversations first). */
+uint32_t model_messages_last_ts(int chat_idx);
+
 /* The store's ts is unix seconds (issue #35 item 3): sortable, never
  * clamped, and the same scale the relay's wire format carries (#36).
  * Rendering is local-time, so these helpers convert at the edge. */

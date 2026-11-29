@@ -118,6 +118,45 @@ int hal_storage_remove(hal_storage_part_t part, const char *path)
     return remove(fp) == 0 ? 0 : -1;
 }
 
+int hal_storage_append(hal_storage_part_t part, const char *path,
+                       const void *buf, size_t len)
+{
+    char fp[512];
+    full_path(part, path, fp, sizeof fp);
+    FILE *f = fopen(fp, "ab");
+    if (!f) {
+        return -1;
+    }
+    size_t n = fwrite(buf, 1, len, f);
+    int rc = (n == len && fclose(f) == 0) ? 0 : -1;
+    if (rc != 0) {
+        fclose(f);   /* best effort: the torn tail is dropped by the reader */
+    }
+    return rc;
+}
+
+int hal_storage_rename(hal_storage_part_t part, const char *from,
+                       const char *to)
+{
+    char a[512], b[512];
+    full_path(part, from, a, sizeof a);
+    full_path(part, to, b, sizeof b);
+    return rename(a, b) == 0 ? 0 : -1;
+}
+
+int hal_storage_size(hal_storage_part_t part, const char *path, size_t *out_len)
+{
+    char fp[512];
+    full_path(part, path, fp, sizeof fp);
+    struct stat st;
+    if (stat(fp, &st) != 0) {
+        if (out_len) *out_len = 0;
+        return -1;
+    }
+    if (out_len) *out_len = (size_t)st.st_size;
+    return 0;
+}
+
 int hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_bytes)
 {
     (void)part;
