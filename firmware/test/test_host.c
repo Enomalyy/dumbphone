@@ -361,12 +361,19 @@ static void test_model_settings(void)
     CHECK(strcmp(s->speeddial[2], "Work") == 0, "settings: speeddial round-trip");
     CHECK(s->heldpress[1] == MODEL_HP_NEW_MESSAGE, "settings: heldpress round-trip");
     /* Brightness (#21) is on a four-step ladder: only its members are
-     * accepted, so a corrupt file cannot leave the lamp at an odd duty. */
+     * accepted, so a corrupt file cannot leave the lamp at an odd duty. The
+     * quick-actions slider (#24) is the continuous path — any duty 0..100. */
     CHECK(model_settings()->brightness == 100,
           "brightness: factory is full duty");
     model_settings_set_brightness(63);
     CHECK(model_settings()->brightness == 100,
-          "brightness: off-ladder value refused");
+          "brightness: off-ladder value refused by the row");
+    model_settings_set_brightness_level(63);
+    CHECK(model_settings()->brightness == 63,
+          "brightness: the slider accepts any duty");
+    model_settings_set_brightness_level(255);
+    CHECK(model_settings()->brightness == 100,
+          "brightness: the slider clamps above full");
     model_settings_set_brightness(50);
     CHECK(model_settings()->brightness == 50, "brightness: on-ladder accepted");
     model_settings_set_brightness(50);
@@ -376,6 +383,35 @@ static void test_model_settings(void)
     CHECK(model_settings()->brightness == 100,
           "brightness: wraps to full duty");
     model_settings_set_brightness(75);
+    /* The ringer and the volume (#24): factory = full sound, 70%. */
+    CHECK(model_settings()->sound == MODEL_SOUND_LOUD,
+          "sound: factory is full sound");
+    CHECK(model_settings()->volume == 70, "volume: factory is 70");
+    model_settings_cycle_sound();
+    CHECK(model_settings()->sound == MODEL_SOUND_SILENT,
+          "sound: cycles to no sound first (the sketch's order)");
+    model_settings_cycle_sound();
+    CHECK(model_settings()->sound == MODEL_SOUND_VIBRATE,
+          "sound: then vibration");
+    model_settings_cycle_sound();
+    CHECK(model_settings()->sound == MODEL_SOUND_LOUD,
+          "sound: then full sound again");
+    model_settings_set_sound(MODEL_SOUND_VIBRATE);
+    model_settings_set_sound(MODEL_SOUND_COUNT);   /* out of range: ignored */
+    CHECK(model_settings()->sound == MODEL_SOUND_VIBRATE,
+          "sound: out-of-range mode ignored");
+    model_settings_set_volume(45);
+    model_settings_set_volume(200);
+    CHECK(model_settings()->volume == 100, "volume: over-range clamps to full");
+    model_settings_set_volume(45);
+    model_settings_save();
+    model_settings_reset();
+    model_settings_load();
+    CHECK(model_settings()->sound == MODEL_SOUND_VIBRATE &&
+          model_settings()->volume == 45,
+          "sound/volume: round-trip");
+    model_settings_set_sound(MODEL_SOUND_LOUD);
+    model_settings_set_volume(70);
     model_settings_save();
     model_settings_reset();
     model_settings_load();
@@ -389,7 +425,7 @@ static void test_model_settings(void)
         "menu_style=2\n"
         "bogus_key=whatever\n"
         "theme=99\n"          /* out of range: ignored              */
-        "brightness=42\n"     /* off the ladder: ignored            */
+        "brightness=42\n"     /* any duty is legal now (#24)        */
         "font_text=4:16\n";
     CHECK(hal_storage_write_file(HAL_STORAGE_USER, "settings", lenient,
                                  strlen(lenient)) == 0,
@@ -401,7 +437,7 @@ static void test_model_settings(void)
     CHECK(s->theme == MODEL_THEME_DARK, "settings: out-of-range theme ignored");
     CHECK(s->fonts[1].face == 4 && s->fonts[1].px == 16,
           "settings: lenient font parsed");
-    CHECK(s->brightness == 100, "settings: off-ladder brightness ignored");
+    CHECK(s->brightness == 42, "settings: a continuous duty loads");
     CHECK(strcmp(s->speeddial[0], "Mom") == 0, "settings: missing keys keep factory");
 
     /* A bad version voids the whole file. */

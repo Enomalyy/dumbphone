@@ -51,6 +51,16 @@ typedef enum {
     MODEL_CALL_PREF_COUNT
 } model_call_pref_t;
 
+/** The ringer state (issue #24's sound tile), in the sketch's cycle order:
+ * no sound -> vibration -> full sound -> no sound. The status bar draws the
+ * glyph for whichever state is active. */
+typedef enum {
+    MODEL_SOUND_SILENT = 0,   /* no ringtone, no vibration           */
+    MODEL_SOUND_VIBRATE,      /* vibrate only                        */
+    MODEL_SOUND_LOUD,         /* full sound (the factory state)      */
+    MODEL_SOUND_COUNT
+} model_sound_mode_t;
+
 /* What a long press does. The UI maps each action to the page that
  * implements it (ui_heldpress.c). */
 typedef enum {
@@ -83,7 +93,9 @@ typedef struct {
     uint8_t call_pref;               /* model_call_pref_t  */
     uint8_t theme;                   /* model_theme_t      */
     uint8_t keyboard_lang;           /* model_keyboard_lang_t */
-    uint8_t brightness;              /* backlight percent, on the ladder */
+    uint8_t brightness;              /* backlight percent, 0..100 */
+    uint8_t sound;                   /* model_sound_mode_t */
+    uint8_t volume;                  /* media/ringer volume percent, 0..100 */
     bool    softkeys;                /* action bar shown   */
     model_font_pref_t fonts[MODEL_SETTINGS_FONT_ROLES];
     char     speeddial[MODEL_SETTINGS_SPEEDDIAL_N][MODEL_SETTINGS_NAME_LEN];
@@ -104,8 +116,20 @@ void model_settings_set_menu_style(uint8_t style);
 void model_settings_set_call_pref(uint8_t pref);
 void model_settings_set_theme(uint8_t theme);
 void model_settings_set_keyboard_lang(uint8_t lang);
+/* The Display row's ladder (100/75/50/25): off-ladder values are refused so
+ * a row press can never leave the lamp at an odd duty. */
 void model_settings_set_brightness(uint8_t percent);
 void model_settings_cycle_brightness(void);
+/** The quick-actions slider (#24): any duty 0..100, because a slider is
+ * continuous. Still stored in `brightness`, so the row shows the lamp the
+ * slider left behind. */
+void model_settings_set_brightness_level(uint8_t percent);
+
+/* The ringer (#24). set_* rejects out-of-range values; cycle walks the
+ * sketch's order. */
+void model_settings_set_sound(uint8_t mode);
+void model_settings_cycle_sound(void);
+void model_settings_set_volume(uint8_t percent);
 void model_settings_set_softkeys(bool shown);
 void model_settings_set_font(int role, uint8_t face, uint8_t px);
 void model_settings_set_speeddial(uint8_t i, const char *name);

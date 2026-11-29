@@ -27,6 +27,7 @@
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
 #include "model/messages.h"   /* ui_msg_set_clock: a frozen run stamps the seed */
+#include "model/settings.h"   /* the ringer glyph (#24) */
 #include "model/store.h"
 #include "model/sync.h"
 #include "model/transport.h"
@@ -46,6 +47,7 @@
 #include "ui_mainmenu.h"
 #include "ui_leaf.h"
 #include "ui_options.h"
+#include "ui_quick.h"
 #include "ui_sidebar.h"
 #include "ui_settings.h"
 #include "ui_speeddial.h"
@@ -161,9 +163,13 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_font_t *font,
 /* Every label the frame paints, so the appearance pass can restyle it.
  * SB_LABELS_MAX is the worst case: signal, "4G", transport, battery icon,
  * battery value, clock (issue #35 item 4 — the array was 5 with 6 writes). */
-#define SB_LABELS_MAX 6
+#define SB_LABELS_MAX 7
 static lv_obj_t *sb_lbl[SB_LABELS_MAX];
 static int       sb_n;
+/* The ringer glyph (#24): its text follows the model's sound mode, polled
+ * once per iteration (the sheet is not the status bar's owner). */
+static lv_obj_t *lbl_sound;
+static uint8_t   sb_sound = 0xFF;   /* last painted mode (0xFF: none yet) */
 
 /* Status-bar geometry, derived from the panel width (issue #35 item 6: the
  * x positions were 320-px literals). The right cluster is laid out from the
@@ -179,6 +185,11 @@ static int       sb_n;
 #define SB_ICON_X    (SB_BATT_X - 2 - SB_ICON_W)
 /* The transport name sits just right of the "4G" label (26 + 30). */
 #define SB_TRANSPORT_X 58
+/* The ringer glyph (#24), just left of the battery icon. It is drawn in all
+ * three modes — a muted phone must say so from the bar, not only from the
+ * sheet. The slot is reserved at every mode so nothing shifts. */
+#define SB_SOUND_W    18
+#define SB_SOUND_X    (SB_ICON_X - 6 - SB_SOUND_W)
 
 /* The live transport's short name ("" draws nothing — the fixture leaves
  * every golden frame untouched). */
@@ -205,6 +216,12 @@ static void build_status_bar(lv_obj_t *parent)
 
     sb_lbl[sb_n++] = make_label(parent, I_BATTERY, f_icon, C_TEXT,
                                 SB_ICON_X, 4, SB_ICON_W);
+    /* The ringer state (#24). ui_quick owns the glyph mapping: one place
+     * decides what "no sound" looks like. */
+    lbl_sound = make_label(parent, ui_quick_ringer_icon(), f_icon_s, C_TEXT,
+                           SB_SOUND_X, 6, SB_SOUND_W);
+    sb_lbl[sb_n++] = lbl_sound;
+    sb_sound = model_settings()->sound;
     /* One battery value, two readers: here and HOME's widget row. */
     static char batt[8];
     snprintf(batt, sizeof batt, "%d%%", ui_shell_battery_pct());
@@ -317,6 +334,7 @@ static void do_lock(void)
 {
     end_armed = false;
     ui_sidebar_close();
+    ui_quick_close();   /* #24: nothing of the sheet survives a lock */
     stack_top = 0;
     screen_stack[0] = UI_SCREEN_LOCK;
     ui_shell_show_screen(UI_SCREEN_LOCK);
@@ -1068,6 +1086,31 @@ static void page_swipe(int dir)
     }
 }
 
+/* Vertical swipes (#24). A downward drag that STARTED on the status bar
+ * pulls the quick-actions sheet down over whatever is on screen; an upward
+ * drag while it is open puts it back. While locked nothing happens: a swipe
+ * must not show system controls over the lock screen.
+ *
+ * The opening zone is the status bar's own strip, not "the top 40 px": the
+ * content area begins at ui_status_h(), so a drag that starts on a list's
+ * FIRST ROW is an ordinary scroll and must never pop a system panel over it
+ * (a 50 px pull-down is how one scrolls back to the top of every list). */
+static void page_vswipe(int dir, int y0)
+{
+    if (is_locked()) {
+        return;
+    }
+    if (ui_quick_is_open()) {
+        if (dir < 0) {
+            ui_quick_close();
+        }
+        return;
+    }
+    if (dir > 0 && y0 < ui_status_h() && !ui_sidebar_is_open()) {
+        ui_quick_open();
+    }
+}
+
 /* Execute option `idx`, then close. Navigation options push a screen, and
  * push_screen() closes the sidebar itself; in-place actions (the view
  * toggle) close it here. */
@@ -1189,6 +1232,11 @@ static bool can_repeat_key(hal_key_t key)
     if (is_locked()) {
         return false;
     }
+    /* The quick-actions sheet is modal (#24): while it is open it decides,
+     * and only its sliders repeat. */
+    if (ui_quick_is_open()) {
+        return ui_quick_repeatable(key);
+    }
     /* A page may declare its own repeatable keys (#25: the backspace
      * shoulder). It wins over the scroll default and keeps working while an
      * explicit held-press binding exists — the page asked for the hold. */
@@ -1208,6 +1256,10 @@ static bool can_repeat_key(hal_key_t key)
  * its own raw-key hook, so a page keeps ONE key handler. */
 static void on_key_step(hal_key_t key)
 {
+    if (ui_quick_is_open()) {   /* #24: a slider's gentle acceleration */
+        ui_quick_key(key, UI_KEY_REPEAT_START_MS, lv_tick_get());
+        return;
+    }
     const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
     if (!ui_sidebar_is_open() && pg && pg->key && pg->repeatable &&
         pg->repeatable(key) && pg->key(key, UI_KEY_REPEAT_START_MS,
@@ -1223,7 +1275,7 @@ static void on_key_step(hal_key_t key)
  * whole pad, so they are checked first. */
 static void on_key_down(hal_key_t key)
 {
-    if (is_locked() || ui_sidebar_is_open()) {
+    if (is_locked() || ui_sidebar_is_open() || ui_quick_is_open()) {
         return;
     }
     const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
@@ -1243,6 +1295,11 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
     if (ui_input_fired_on_down(key)) {
         return;   /* §14.8: its step already ran on the press */
     }
+    /* The quick-actions sheet, when open, is modal (#24): it owns every key. */
+    if (ui_quick_is_open()) {
+        ui_quick_key(key, held_ms, lv_tick_get());
+        return;
+    }
     /* A page that owns a live text field sees raw keys first (P1b, #34):
      * digits, 0, 1, *, #, OK, arrows and BACK-as-backspace. Held time goes
      * with it so hold-# can mean "spell this word". The sidebar, when open,
@@ -1256,6 +1313,20 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
     page_id_t hp = ui_heldpress_target(key);
     if (held_ms >= UI_LONG_PRESS_MS && hp != PAGE_NONE) {
         open_page(hp);   /* configured long press: the custom action */
+    } else if (key == HAL_KEY_DIGIT_0 && held_ms >= UI_LONG_PRESS_MS) {
+        /* #24: a HELD `0` opens the quick-actions sheet on every screen whose
+         * pad has not already taken it — a configured held-press binding
+         * still wins (it went first), and a page that types (the field, the
+         * dial) consumed the key above. */
+        ui_quick_open();
+    } else if (key == HAL_KEY_DIGIT_0 && !ui_sidebar_is_open() &&
+               screen_stack[stack_top] != UI_SCREEN_HOME) {
+        /* ...and a TAP of `0` does too, on every screen whose pad does not
+         * type a character (those pages consumed the key above). HOME is
+         * the one exception: there `0` is the first digit of a number, so
+         * its tap stays the dial — the sheet is a held `0` or a top swipe
+         * there. */
+        ui_quick_open();
     } else {
         on_key(key);     /* short press, or unconfigured key         */
     }
@@ -1545,6 +1616,8 @@ int ui_shell_init(void)
     /* ui_input.c owns the event queue and the gesture state; this file owns
      * what each intent means (lock gate, long press, page swipe). */
     ui_input_set_cbs(on_key_released, page_swipe);
+    /* Vertical drags are their own intent (#24: the quick-actions sheet). */
+    ui_input_set_vswipe_cb(page_vswipe);
     /* Press-sensitive pages (#25): the DOWN half of the same key path. */
     ui_input_set_down_cb(on_key_down);
     /* §14.8: held-down UP/DOWN accelerates through long lists. */
@@ -1648,6 +1721,10 @@ int ui_shell_init(void)
 
     build_softkey_bar(root);
 
+    /* The quick-actions sheet (#24) is the LAST child: it covers the whole
+     * panel, both bars included, and nothing draws over it. */
+    ui_quick_build(root);
+
     lv_timer_create(clock_tick_cb, 1000, NULL);
 
     ui_shell_show_screen(UI_SCREEN_HOME);
@@ -1698,6 +1775,7 @@ static void appearance_apply(void)
     ui_chatview_restyle();
     ui_fieldlab_restyle();
     ui_dial_restyle();   /* the dial's number line (#22) */
+    ui_quick_restyle();  /* the quick-actions sheet (#24) */
 }
 
 /* Soft-key bar shown/hidden (spec §14.9): the content area takes the bar's
@@ -1836,6 +1914,14 @@ void ui_shell_run_iteration(void)
     }
 
     ui_input_poll();
+
+    /* The status bar's ringer glyph (#24) follows the model. Polled here
+     * because the bar must not know who changed the mode — today the sheet,
+     * tomorrow a long press or a profile. */
+    if (lbl_sound && sb_sound != model_settings()->sound) {
+        sb_sound = model_settings()->sound;
+        lv_label_set_text(lbl_sound, ui_quick_ringer_icon());
+    }
 
     /* Drain the transport seam (spec §9): events land in a queue the
      * implementation owns; this tight loop is the pump. sync_apply is the

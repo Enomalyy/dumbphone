@@ -20,6 +20,7 @@
 static ui_input_key_cb key_cb = NULL;
 static ui_input_key_down_cb down_cb = NULL;
 static ui_input_swipe_cb swipe_cb = NULL;
+static ui_input_vswipe_cb vswipe_cb = NULL;
 
 /* The HAL's touch state, as LVGL's pointer device sees it. */
 static struct {
@@ -87,6 +88,11 @@ void ui_input_set_down_cb(ui_input_key_down_cb on_down)
     down_cb = on_down;
 }
 
+void ui_input_set_vswipe_cb(ui_input_vswipe_cb cb)
+{
+    vswipe_cb = cb;
+}
+
 void ui_input_poll(void)
 {
     hal_input_event_t ev;
@@ -122,6 +128,15 @@ void ui_input_poll(void)
                     swipe_state.fired = true;
                     if (swipe_cb) {
                         swipe_cb(dx < 0 ? 1 : -1);   /* left=next, right=prev */
+                    }
+                } else if ((dy > UI_SWIPE_MIN_PX || dy < -UI_SWIPE_MIN_PX) &&
+                           (dx > -abs(dy) && dx < abs(dy))) {
+                    /* A vertically-dominant drag is its own intent (#24):
+                     * the quick-actions sheet opens from the top edge and
+                     * closes upward. Also once per drag. */
+                    swipe_state.fired = true;
+                    if (vswipe_cb) {
+                        vswipe_cb(dy > 0 ? 1 : -1, swipe_state.y0);
                     }
                 }
             }

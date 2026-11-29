@@ -28,7 +28,9 @@ static const model_settings_t g_factory = {
     .call_pref  = MODEL_CALL_PREF_WHATSAPP,
     .theme      = MODEL_THEME_DARK,
     .keyboard_lang = MODEL_KB_LATIN,
-    .brightness = 100,   /* top of the ladder: full duty, the boot state */
+    .brightness = 100,   /* full duty: the boot state, top of the ladder */
+    .sound      = MODEL_SOUND_LOUD,
+    .volume     = 70,
     .softkeys   = true,
     /* The shipped font roles — Silkscreen 24 / VT323 24 / Pixelify 16,
      * ladder entry 0 in ui_theme.h (face ids follow ui_face_t order). */
@@ -139,6 +141,45 @@ void model_settings_cycle_brightness(void)
     }
     g_settings.brightness =
         MODEL_SETTINGS_BRIGHTNESS[(cur + 1) % MODEL_SETTINGS_BRIGHTNESS_N];
+    save();
+}
+
+void model_settings_set_brightness_level(uint8_t percent)
+{
+    if (percent > 100) {
+        percent = 100;
+    }
+    if (g_settings.brightness == percent) {
+        return;
+    }
+    g_settings.brightness = percent;
+    save();
+}
+
+void model_settings_set_sound(uint8_t mode)
+{
+    if (mode >= MODEL_SOUND_COUNT || g_settings.sound == mode) {
+        return;
+    }
+    g_settings.sound = mode;
+    save();
+}
+
+void model_settings_cycle_sound(void)
+{
+    g_settings.sound = (uint8_t)((g_settings.sound + 1) % MODEL_SOUND_COUNT);
+    save();
+}
+
+void model_settings_set_volume(uint8_t percent)
+{
+    if (percent > 100) {
+        percent = 100;
+    }
+    if (g_settings.volume == percent) {
+        return;
+    }
+    g_settings.volume = percent;
     save();
 }
 
@@ -292,6 +333,8 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "theme=%u\n", s->theme);
     app(buf, sizeof buf, &off, "keyboard_lang=%u\n", s->keyboard_lang);
     app(buf, sizeof buf, &off, "brightness=%u\n", s->brightness);
+    app(buf, sizeof buf, &off, "sound=%u\n", s->sound);
+    app(buf, sizeof buf, &off, "volume=%u\n", s->volume);
     app(buf, sizeof buf, &off, "softkeys=%d\n", s->softkeys ? 1 : 0);
     for (int r = 0; r < MODEL_SETTINGS_FONT_ROLES; r++) {
         const char *k = r == 0 ? "font_header" : r == 1 ? "font_text"
@@ -354,10 +397,22 @@ int model_settings_load(void)
                 v = atoi(val);
                 if (v >= 0 && v < MODEL_KB_COUNT) g_settings.keyboard_lang = (uint8_t)v;
             } else if (strcmp(key, "brightness") == 0) {
+                /* Any duty is legal now that the quick-actions slider (#24)
+                 * is continuous; the row's ladder cycle treats an off-ladder
+                 * value as full and steps down from there. */
                 v = atoi(val);
-                if (v >= 0 && v <= 100 &&
-                    brightness_step((uint8_t)v) >= 0) {
+                if (v >= 0 && v <= 100) {
                     g_settings.brightness = (uint8_t)v;
+                }
+            } else if (strcmp(key, "sound") == 0) {
+                v = atoi(val);
+                if (v >= 0 && v < MODEL_SOUND_COUNT) {
+                    g_settings.sound = (uint8_t)v;
+                }
+            } else if (strcmp(key, "volume") == 0) {
+                v = atoi(val);
+                if (v >= 0 && v <= 100) {
+                    g_settings.volume = (uint8_t)v;
                 }
             } else if (strcmp(key, "softkeys") == 0) {
                 g_settings.softkeys = (atoi(val) != 0);

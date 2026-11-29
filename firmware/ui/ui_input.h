@@ -56,6 +56,12 @@ typedef void (*ui_input_key_cb)(hal_key_t key, uint32_t held_ms);
 /* A horizontal swipe: `dir` is +1 for left (next), -1 for right (previous). */
 typedef void (*ui_input_swipe_cb)(int dir);
 
+/* A vertical swipe (#24): `dir` is +1 for down, -1 for up, and `y0` is the
+ * panel row the drag STARTED on — the quick-actions sheet opens only from a
+ * downward drag that began at the top edge, so the caller needs it. Fires at
+ * most once per drag, like the horizontal one. */
+typedef void (*ui_input_vswipe_cb)(int dir, int y0);
+
 /* Install the intent handlers. Called once, before the UI thread starts
  * polling. Unset handlers are simply skipped. */
 void ui_input_set_cbs(ui_input_key_cb on_key, ui_input_swipe_cb on_swipe);
@@ -65,6 +71,10 @@ void ui_input_set_cbs(ui_input_key_cb on_key, ui_input_swipe_cb on_swipe);
  * keeps working off the release. NULL = no press callback. */
 typedef void (*ui_input_key_down_cb)(hal_key_t key);
 void ui_input_set_down_cb(ui_input_key_down_cb on_down);
+
+/* Install the vertical-swipe handler (#24). Unset = vertical drags are only
+ * LVGL's own scrolling, exactly as before. */
+void ui_input_set_vswipe_cb(ui_input_vswipe_cb cb);
 
 /* Drain everything hal_input_poll() has queued, updating the gesture state
  * and issuing one callback per completed intent. UI thread only. */

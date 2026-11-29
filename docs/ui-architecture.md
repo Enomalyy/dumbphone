@@ -710,6 +710,40 @@ first key, and the dial is a tap away after that.
 - Golden scenes: `dial` (empty), `dial-matches` (one digit, prefix names first), `dial-nomatch`,
 `dial-selected` (DOWN moving the list) and `dial-from-home` (the HOME tap that opens it).
 
+**14.18 The quick-actions sheet (issue #24).**
+A full-panel overlay above everything — status bar and soft-key strip included, so a muted phone
+says so from the bar even while the sheet is up. It is Android's quick settings at 320×480: a
+"QUICK ACTIONS" header with its rule, two slider rows (brightness, volume) and a 4×2 tile grid,
+one of whose tiles is real — the ringer cycle `no sound → vibration → full sound` — while the other
+seven are the sketch's placeholders (FLIGHT / DATA / DND / LOCK / WIFI / TORCH / SLEEP): navigable,
+inert, and labelled as such. The screen underneath is not paused or rebuilt; it is simply hidden by
+the sheet, which is the last child of the stable frame.
+
+- **Two affordances for every control.** Keys: UP/DOWN walk the four rows, LEFT/RIGHT adjust a
+slider (the §14.8 repeat engine gives the sketch's increasing speed on hold) or step across a tile
+row, OK picks a tile, and the sheet is modal — while open it owns every key. Touch: a press anywhere
+on a slider row sets that value from the finger's position inside the track (a press that lands on
+the icon or the value label only selects the row — the speaker is not a "zero" button); a tap on a
+tile selects and picks it in one gesture.
+- **The model is written once, on close.** A held arrow steps ~25 times a second and every settings
+write is a flash write, so the live values stay local to the sheet and `ui_quick_close()` commits
+them (`model_settings_set_brightness_level` / `set_volume`). The lamp itself follows the brightness
+slider on every step through `hal_display_set_backlight()` — the screen dims as the finger moves.
+- **The ringer is a model value, not a sheet state.** `sound=` persists in settings (factory: full
+sound); the status bar polls it each iteration and repaints its own glyph slot (reserved in all
+three modes, so nothing shifts), and SILENT greys out the volume row — there is nothing to turn up.
+- **Opening and closing.** A downward swipe that STARTS on the status bar's strip (`y0 <
+ui_status_h()`) opens it from any screen; a drag from a list's first row is an ordinary scroll and
+never pops a system panel. `0` does too — a tap on every screen whose pad does not type (the field
+pages and the dial consume their own `0`), a hold everywhere except where a configured held-press
+wins. Closed by BACK, END, `0`, a shoulder press, or an upward swipe; a lock closes it.
+- **Golden scenes:** `quick` (the `0` tap), `quick-open-swipe` (the top-edge drag),
+`quick-from-home` (a held `0` on HOME — the dial keeps its tap), `quick-bright` / `quick-volume`
+(touch on a track), `quick-tap-icon` (a press on the speaker selects, does not zero),
+`quick-tap-sound` / `quick-silent` (the ringer tile), `quick-bar-vibrate` / `quick-bar-silent`
+(the status-bar glyph after closing), `quick-swipe-close` (the upward drag). The ringer slot moved
+in every existing frame — that is the only pixel change this item makes.
+
 ## 16. Structural work — folded from the outside review (26/11)
 
 `reorg-plan.md` was an outside proposal that sat *beside* the roadmap and did not count as plan.

@@ -252,3 +252,21 @@ menu-1280x720   panel --screen menu --geom 1280x720
 home-200x350    panel --screen home --geom 200x350
 chat-200x350    panel --screen chat --geom 200x350
 menu-200x350    panel --screen menu --geom 200x350
+
+# Quick-actions sheet (#24): a full-panel overlay over whatever is on screen.
+# Opened by the `0` key (a tap on any screen whose pad does not type, a hold
+# everywhere) and by a downward swipe from the top edge; closed by BACK/END/`0`,
+# a shoulder press or an upward swipe.
+quick           panel --screen menu --key digit-0
+quick-open-swipe panel --screen menu --swipe down 200 4
+quick-from-home panel --screen home --key digit-0 --hold 600
+quick-bright    panel --screen menu --key digit-0 --tap 150 63
+quick-volume    panel --screen menu --key digit-0 --key down --tap 200 113
+quick-tap-sound panel --screen menu --key digit-0 --tap 277 198
+# A press that lands on a slider's ICON selects the row and leaves the value
+# alone: the speaker at 70 %, not 0 % (the tap-target rule in ui_quick.c).
+quick-tap-icon panel --screen menu --key digit-0 --tap 20 113
+quick-silent    panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok
+quick-bar-vibrate panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok 2 --key back
+quick-bar-silent  panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok --key back
+quick-swipe-close panel --screen menu --key digit-0 --swipe up 200

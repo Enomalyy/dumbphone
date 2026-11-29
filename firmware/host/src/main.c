@@ -26,7 +26,7 @@
  *            callhist contacts stub lock
  *            --press <button-id>
  *            --cycle left|right N  --key <name> [N]  --activate N
- *            --swipe up|down|left|right [dist]  --tap x y  --hold <ms>
+ *            --swipe up|down|left|right [dist] [y0]  --tap x y  --hold <ms>
  *            --menu-style carousel|grid  --scale N  --frames N
  *
  * Panel geometry (spec §15 / issue #1): the panel size is a RUNTIME value,
@@ -212,6 +212,7 @@ static int       g_key_seq_n = 0;
 typedef struct {
     const char *dir;    /* "up" | "down" | "left" | "right" */
     int         dist;   /* drag distance in panel px (default 120) */
+    int         y0;     /* start row, or -1 for the scene area's default */
 } swipe_seq_t;
 
 static swipe_seq_t g_swipe_seq[4];
@@ -230,13 +231,19 @@ static int       g_tap_seq_n = 0;
  * steps, UP. Steps are spaced far enough apart that LVGL's scroll-throw
  * velocity history decays to zero before release (no fling), so the frame
  * is reproducible. The drag ends inside the row area of every screen. */
-static void inject_swipe(const char *dir, int dist)
+static void inject_swipe(const char *dir, int dist, int y_start)
 {
     int x0 = 160, y0 = 350, x1 = 160, y1 = 150;
+    /* A caller may pin the drag's start row: the quick-actions sheet (#24)
+     * only opens from a downward drag that begins at the top edge, so its
+     * scene passes y_start=4. */
+    if (y_start >= 0) {
+        y0 = y_start;
+    }
     if (!strcmp(dir, "up")) {
         y1 = y0 - dist;
     } else if (!strcmp(dir, "down")) {
-        y0 = 150;
+        y0 = y_start >= 0 ? y_start : 150;
         y1 = y0 + dist;
     } else if (!strcmp(dir, "left")) {
         x0 = 250;
@@ -352,12 +359,18 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--swipe") && i + 1 < argc) {
             swipe_dir = argv[++i];
             int dist = 120;
+            int y_start = -1;
             if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') {
                 dist = atoi(argv[++i]);
+            }
+            /* Optional third argument: the drag's start row (panel px). */
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') {
+                y_start = atoi(argv[++i]);
             }
             if (g_swipe_seq_n < (int)(sizeof g_swipe_seq / sizeof g_swipe_seq[0])) {
                 g_swipe_seq[g_swipe_seq_n].dir = swipe_dir;
                 g_swipe_seq[g_swipe_seq_n].dist = dist;
+                g_swipe_seq[g_swipe_seq_n].y0 = y_start;
                 g_swipe_seq_n++;
             }
         } else if (!strcmp(argv[i], "--tap") && i + 2 < argc) {
@@ -404,7 +417,7 @@ int main(int argc, char **argv)
                     "[--screen <page name from the page registry>] "
                     "[--press <button-id>] [--cycle left|right N] "
                     "[--key <name> [N] ...] [--activate N] "
-                    "[--swipe up|down|left|right [dist] ...] [--tap x y ...] "
+                    "[--swipe up|down|left|right [dist] [y0] ...] [--tap x y ...] "
                     "[--hold <ms>] [--settle N] "
                     "[--menu-style carousel|grid] "
                     "[--data <chats.json>] [--transport fixture|waha] "
@@ -765,7 +778,8 @@ int main(int argc, char **argv)
             /* Inject each swipe in order (through the HAL touch path) so
              * shots can land on states drags produce: a scrolled list, or a
              * category cycled by a horizontal swipe (spec §1). */
-            inject_swipe(g_swipe_seq[sw].dir, g_swipe_seq[sw].dist);
+            inject_swipe(g_swipe_seq[sw].dir, g_swipe_seq[sw].dist,
+                         g_swipe_seq[sw].y0);
         }
         for (int tp = 0; tp < g_tap_seq_n; tp++) {
             /* Inject each tap in order (through the HAL touch path) so

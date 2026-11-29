@@ -40,3 +40,16 @@
 #define I_MIC        u8"\uF130"   /* microphone           */
 #define I_MIC_LINES  u8"\uF3C9"   /* microphone-lines (STT) */
 #define I_SEND       u8"\uF1D8"   /* paper-plane (send)   */
+/* The quick-actions sheet (#24): the two slider icons, the ringer states and
+ * the placeholder tiles the sketch draws. Codepoints are read out of the
+ * SHIPPED FA-Solid.ttf, whose table is FA5-era: bell-slash is F1F6 there
+ * (FA6's F1E6 is `plug`), wifi is F1EB, and sun/moon are BMP glyphs. */
+#define I_SUN        u8"\u2600"   /* sun (brightness)     */
+#define I_VOLUME     u8"\uF028"   /* volume-high (full sound) */
+#define I_VOLUME_OFF u8"\uF6A9"   /* volume-xmark (no sound)  */
+#define I_PHONE_VIBR u8"\uF3CD"   /* mobile-screen-button (vibration) */
+#define I_BELL_OFF   u8"\uF1F6"   /* bell-slash (do not disturb) */
+#define I_WIFI       u8"\uF1EB"   /* wifi                 */
+#define I_TORCH      u8"\uF0EB"   /* lightbulb (torch)    */
+#define I_MOON       u8"\u23FE"   /* moon (sleep)         */
+#define I_CLOCK      u8"\uF017"   /* clock                */

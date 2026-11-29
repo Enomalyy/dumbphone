@@ -128,6 +128,37 @@ extern "C" {
 #define UI_HOME_HINT_BOTTOM  46   /* key affordance line, from the bottom
                                    * edge (identity at 320x480: 418-46) */
 
+/* Quick-actions sheet (issue #24, ui_quick.c): a full-panel overlay the
+ * `0` key and the top-edge swipe open. Geometry is derived from the panel at
+ * 320 x 480: a header band, two slider rows, a 4 x 2 tile grid, a hint line. */
+#define UI_QUICK_HDR_Y        6   /* "QUICK ACTIONS" label's top        */
+#define UI_QUICK_RULE_Y      30   /* the rule under the title           */
+#define UI_QUICK_RULE_H       2
+#define UI_QUICK_INSET        6   /* sheet content inset from the edges */
+#define UI_QUICK_ROW_Y        40  /* first slider row's top             */
+#define UI_QUICK_ROW_H        46  /* one slider row                     */
+#define UI_QUICK_ROW_GAP       4
+#define UI_QUICK_ICON_W      22   /* the sun / speaker slot             */
+#define UI_QUICK_TRACK_X     36   /* track's left edge, from the panel  */
+#define UI_QUICK_TRACK_W    198   /* track width                        */
+#define UI_QUICK_TRACK_H      8
+#define UI_QUICK_TRACK_DY    18   /* track's top inside its row         */
+#define UI_QUICK_TAP_SLOP     6   /* a press this far off the track still
+                                   * counts as a hit on it (a fingertip) */
+#define UI_QUICK_VAL_X      242   /* "100%" value label                 */
+#define UI_QUICK_VAL_W       70
+#define UI_QUICK_TILES_Y    148   /* the tile grid's top                */
+#define UI_QUICK_COLS         4
+#define UI_QUICK_CELL_W      74   /* 6 + 4*74 + 3*4 + 6 = 320           */
+#define UI_QUICK_CELL_H     100
+#define UI_QUICK_CELL_GAP     4
+#define UI_QUICK_ICON_DY     16   /* tile icon's top                    */
+#define UI_QUICK_LBL_DY      62   /* tile label's top                   */
+#define UI_QUICK_HINT_Y     452   /* dismissal hint, from the top       */
+/* A downward swipe opens the sheet only when it STARTS on the status bar's
+ * strip (ui_status_h()); that is a runtime value, so the rule lives in the
+ * shell's page_vswipe and has no token here. */
+
 /* Conversation page (spec §14.7): a header slot over a scrollable bubble
  * column. Bubble widths are derived (UI_PANEL_W - 2*UI_BUBBLE_INSET_X);
  * text line heights come from the font at build time, not tokens. */
