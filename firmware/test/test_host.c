@@ -2278,25 +2278,29 @@ static void test_field_paging_acceptance(void)
           "field-page: total candidates is recorded");
     (void)0;
 
-    /* #55: LEFT/RIGHT page forward without wrap — at the run-out boundary in
-     * the pressed direction the press commits the word and moves the caret. */
+    /* #56: LEFT/RIGHT wrap around the candidate list and never commit a word.
+     * No sequence of presses may change the text. */
+    size_t text_len_before = strlen(ui_field_text(&f));
     const char *start_word = ui_field_word(&f);
     int start_hi = ui_field_highlight(&f);
-    size_t text_len_before = strlen(ui_field_text(&f));
-    for (int i = 0; i < total - 1 - start_hi; i++) {
+    for (int i = 0; i < 12; i++) {
         field_key(&f, HAL_KEY_RIGHT, 2000 + (uint32_t)i);
         CHECK(strlen(ui_field_word(&f)) > 0, "field-page: word stays alive while highlighting");
+        CHECK(strcmp(ui_field_text(&f), ui_field_text(&f)) == 0 && strlen(ui_field_text(&f)) == text_len_before,
+              "field-page: text unchanged by highlight moves");
     }
-    CHECK(ui_field_highlight(&f) == total - 1,
-          "field-page: highlight reaches the last candidate before wrapping");
-    field_key(&f, HAL_KEY_RIGHT, 3000);
-    CHECK(ui_field_word(&f)[0] == '\0',
-          "field-page: RIGHT at the boundary commits the word");
-    CHECK(strlen(ui_field_text(&f)) > text_len_before,
-          "field-page: the committed word landed in the text");
-    /* A FULL LAP restores the start word is no longer the contract (#55):
-     * paging is one-directional until it commits. */
     (void)start_word;
+    /* Wrap: a full lap returns the highlight and the word to the start. */
+    for (int i = 0; i < total; i++) {
+        field_key(&f, HAL_KEY_RIGHT, 4000 + (uint32_t)i);
+    }
+    CHECK(ui_field_highlight(&f) == start_hi, "field-page: wrap-around restores the start highlight");
+    CHECK(strlen(ui_field_text(&f)) == text_len_before, "field-page: text unchanged after a full lap");
+    /* space/OK still commit. */
+    const char *w_before = ui_field_word(&f);
+    field_key(&f, HAL_KEY_DIGIT_0, 6000);
+    CHECK(ui_field_word(&f)[0] == '\0', "field-page: space commits the highlighted word");
+    (void)w_before;
 
     /* Repeating with the Hebrew dictionary. */
     size_t hlen = 0;
@@ -3233,9 +3237,8 @@ static void test_field_caret_insert(void)
     field_key(&f, HAL_KEY_RIGHT, 320);
     CHECK(ui_field_caret(&f) == 3, "field-caret: RIGHT at the end does nothing");
 
-    /* #55: at the run-out boundary of the highlight, a caret arrow commits
-     * the word and moves the caret once. A raw-digit word (no candidates) is
-     * at the boundary from the start. */
+    /* #56: arrows never commit a word — a raw-digit word stays alive and the
+     * text is unchanged across any sequence of presses (wrap-around). */
     ui_field_t f2;
     ui_field_init(&f2, NULL, NULL);
     memcpy(f2.text, "xy", 3);
@@ -3245,13 +3248,20 @@ static void test_field_caret_insert(void)
     CHECK(field_key(&f2, HAL_KEY_DIGIT_9, 100), "field-caret: 9 opens a composing word");
     CHECK(strcmp(ui_field_word(&f2), "9") == 0,
           "field-caret: the word composes from raw digits");
-    CHECK(field_key(&f2, HAL_KEY_LEFT, 200), "field-caret: LEFT at the boundary is consumed");
+    size_t before = strlen(ui_field_text(&f2));
+    for (int i = 0; i < 12; i++) {
+        field_key(&f2, HAL_KEY_LEFT, 200 + (uint32_t)i);
+        field_key(&f2, HAL_KEY_RIGHT, 300 + (uint32_t)i);
+    }
+    CHECK(strlen(ui_field_text(&f2)) == before,
+          "field-caret: no arrow press changes the text");
+    CHECK(ui_field_word(&f2)[0] != '\0',
+          "field-caret: the word stays alive through arrow presses");
+    field_key(&f2, HAL_KEY_DIGIT_0, 600);
     CHECK(ui_field_word(&f2)[0] == '\0',
-          "field-caret: LEFT at the boundary commits the word");
+          "field-caret: space commits the word");
     CHECK(strcmp(ui_field_text(&f2), "xy9 ") == 0,
           "field-caret: the committed word lands in the text");
-    CHECK(ui_field_caret(&f2) == 3,
-          "field-caret: LEFT at the boundary moves the caret once");
 }
 
 /* #48: the punctuation picker is six options; a second 1 with the picker
