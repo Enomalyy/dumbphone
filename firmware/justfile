@@ -278,7 +278,7 @@ build-host-asan: vendor
 # lifetime path the unit tests cannot reach (ui_chat_view.o drags the whole
 # display environment into test-host's link). Shot mode, frozen clock, fresh
 # user storage per scene — exactly how golden.sh renders them.
-asan_scenes := "compose-sent compose-failed search-typing dial-matches chat"
+asan_scenes := "compose-sent compose-failed compose-voice-stopped search-typing dial-matches chat"
 
 test-asan: build-host-asan
     @if [ -x build-host-asan/test-host ]; then \

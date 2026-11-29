@@ -286,9 +286,15 @@ static int pointer_y(void)
 static void on_mic_pressed(lv_event_t *e)
 {
     (void)e;
+    uint32_t now = lv_tick_get();
     g_mic_press_y = pointer_y();
-    ui_capture_down(&g_mic_cap, lv_tick_get());
-    paint();
+    /* A press while LOCKED stops the note: that press IS the delivery
+     * (#41 B4 — ignoring the return here threw every locked note away). */
+    if (ui_capture_down(&g_mic_cap, now)) {
+        deliver_mic(now);
+    } else {
+        paint();
+    }
 }
 
 /* Swipe up while holding: the button locks (Android's gesture, Eli's table).
@@ -325,9 +331,13 @@ static void on_mic_released(lv_event_t *e)
 static void on_stt_pressed(lv_event_t *e)
 {
     (void)e;
+    uint32_t now = lv_tick_get();
     g_mic_press_y = pointer_y();
-    ui_capture_down(&g_stt_cap, lv_tick_get());
-    paint();
+    if (ui_capture_down(&g_stt_cap, now)) {
+        deliver_stt();   /* a locked dictation stops on this press (#41 B4) */
+    } else {
+        paint();
+    }
 }
 
 static void on_stt_pressing(lv_event_t *e)
@@ -364,18 +374,28 @@ bool ui_compose_key_down(hal_key_t key, uint32_t now_ms)
     if (!g_root) {
         return false;
     }
-    if (key == HAL_KEY_OK && field_empty()) {
+    if (key == HAL_KEY_OK && (field_empty() || ui_capture_running(&g_mic_cap))) {
         /* Empty field: OK IS the voice note (hold → record). With text in the
-         * field OK belongs to the editor (commit the candidate). */
+         * field OK belongs to the editor (commit the candidate) — except while
+         * a note is live: a dictation can land text in the field mid-note, and
+         * the stop control must not disappear behind it (#41 B4). */
         g_mic_ok = true;
-        ui_capture_down(&g_mic_cap, now_ms);
-        paint();
+        /* LOCKED + press = stop and deliver. The release that follows is
+         * swallowed by g_mic_ok, exactly like the record press's. */
+        if (ui_capture_down(&g_mic_cap, now_ms)) {
+            deliver_mic(now_ms);
+        } else {
+            paint();
+        }
         return true;
     }
     if (key == HAL_KEY_SHOULDER_R) {
         /* Whisper STT: the right shoulder, and it runs alongside T9. */
-        ui_capture_down(&g_stt_cap, now_ms);
-        paint();
+        if (ui_capture_down(&g_stt_cap, now_ms)) {
+            deliver_stt();   /* a locked dictation stops on this press (#41 B4) */
+        } else {
+            paint();
+        }
         return true;
     }
     return false;

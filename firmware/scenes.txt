@@ -114,9 +114,17 @@ compose-sent            panel --screen chat --data fixtures/chats.compose.json -
 compose-failed          panel --screen chat --data fixtures/chats.compose.json --transport none --key down 1 --key ok --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key call
 # OK held in an empty field records a voice note; releasing it stops the
 # capture and the note becomes a bubble of its own (no delivery marks: there
-# is no audio path yet). --settle covers the double-press window before the
-# release is final.
-compose-voice           panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --key ok --hold 1600 --settle 45
+# is no audio path yet). The first press opens the thread (this fixture's
+# first chat), the second is the 1600 ms hold; --settle then covers the
+# 350 ms double-press window the release sits in before the note is final,
+# so the bubble carries the measured length. `--hold` applies to every key,
+# so no arrow press is used to select the chat (it would auto-repeat).
+compose-voice           panel --screen chat --data fixtures/chats.compose.json --key ok 2 --hold 1600 --settle 45
+# Record, double-press to LOCK, then a press to stop: the stopped note is
+# delivered (#41 B4 — all four stops used to drop it and the thread stayed
+# empty). The presses are instant, so the measured length is 0 s: this frame
+# pins the delivery, not the duration.
+compose-voice-stopped   panel --screen chat --data fixtures/chats.compose.json --key ok 4 --settle 20
 # Press, release, press again inside the double-press window: the capture
 # LOCKS instead of stopping (issue #25's gesture), so the mic row says so and
 # no bubble appears.

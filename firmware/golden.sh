@@ -74,16 +74,22 @@ while IFS= read -r line || [ -n "$line" ]; do
     fi
 
     ref="$SHOTS/$frame.png"
-    if [ ! -f "$ref" ]; then
+    # A scene with no committed frame yet is a failure when CHECKING (a frame
+    # can never silently drop out) but not when UPDATING: update is the only
+    # path allowed to name a frame, so it must be able to seed a new scene's
+    # frame too. (Before #41 B4 it could not, and the scene list could only
+    # grow by hand-writing a PNG outside the gate.)
+    if [ ! -f "$ref" ] && [ "$mode" = check ]; then
         echo "FAIL $frame: no committed frame at $ref" >&2
         fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(missing)"
         continue
     fi
-
-    magick "$ref" "$tmp/ref.ppm" >/dev/null 2>&1 || {
-        echo "FAIL $frame: cannot convert committed PNG to PPM" >&2
-        fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(convert)"
-        continue; }
+    if [ -f "$ref" ]; then
+        magick "$ref" "$tmp/ref.ppm" >/dev/null 2>&1 || {
+            echo "FAIL $frame: cannot convert committed PNG to PPM" >&2
+            fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(convert)"
+            continue; }
+    fi
 
     if [ "$mode" = update ]; then
         magick "$tmp/frame.ppm" -define png:exclude-chunk=date,time "$ref" \

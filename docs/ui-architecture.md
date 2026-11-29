@@ -678,7 +678,9 @@ Eli's key-map comments on the issue fix the behaviour.
   stop and the bubble are; the *data* is a seam (`ui_compose_set_stt_source()`, NULL today), so the
   STT tile draws dim until a relay-side transcript exists, and it never invents text.
 - Golden scenes: `compose-empty`, `compose-typing`, `compose-sent` (pending bar), `compose-failed`
-  (the attention mark, `--transport none`), `compose-voice` (OK held 1600 ms), `compose-locked`
+  (the attention mark, `--transport none`), `compose-voice` (OK held 1600 ms → the bubble carries
+  the measured 1 s), `compose-voice-stopped` (record, lock, then the press that STOPS it: the note
+  is delivered — #41 B4 — and the harness's instant presses measure 0 s), `compose-locked`
   (the double-press), `compose-tap-voice` (the touch path). They pin `fixtures/chats.compose.json`,
   whose messages are dated *yesterday* so a sent message is always the newest whatever the hour.
 

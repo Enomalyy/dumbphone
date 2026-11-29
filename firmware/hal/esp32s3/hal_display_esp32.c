@@ -63,9 +63,17 @@ static const char *TAG = "dp-display";
 #define DP_PIN_CLK     5
 #define DP_PIN_MOSI    1
 #define DP_PIN_MISO    2
-#define DP_PIN_CS      14      /* not wired on the module; placeholder until the board is measured */
+/* No GPIO chip-select on this module (the panel is the only device on the
+ * bus and its CS is tied low): -1 keeps the LCD IO layer from toggling an
+ * unverified pin. #41 B5 — it was 14, a placeholder nobody had measured. */
+#define DP_PIN_CS      (-1)
 #define DP_PIN_DC      3
 #define DP_PIN_BL      6
+
+/* #41 B5: the panel IO must not claim a chip-select GPIO until the Waveshare
+ * schematic (or the TCA9554 wiring) is in hand. Re-enabling it means editing
+ * this line, which makes the decision visible in review. */
+_Static_assert(DP_PIN_CS < 0, "DP_PIN_CS: no verified CS GPIO on this module");
 
 #define DP_PANEL_W     320
 #define DP_PANEL_H     480
@@ -168,10 +176,20 @@ int hal_display_init(void)
     }
     xSemaphoreGive(tx_done);   /* the first blit may start immediately */
 
+    /* #41 B5: an omitted designated initializer is ZERO, and IDF treats a
+     * quadwp/quadhd pin >= 0 as "use it" — so the four-line struct below
+     * silently configured GPIO 0 (the BOOT strapping button) as WP/HD and
+     * flagged the bus quad-capable. Every unused line is -1 out loud. */
     spi_bus_config_t bus = {
         .mosi_io_num     = DP_PIN_MOSI,
         .miso_io_num     = DP_PIN_MISO,
         .sclk_io_num     = DP_PIN_CLK,
+        .quadwp_io_num   = -1,
+        .quadhd_io_num   = -1,
+        .data4_io_num    = -1,
+        .data5_io_num    = -1,
+        .data6_io_num    = -1,
+        .data7_io_num    = -1,
         .max_transfer_sz = (int)shadow_len,
     };
     /* IDF 5.5's third argument is the DMA channel selector, not a memory type. */
