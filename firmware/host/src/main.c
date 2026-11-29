@@ -47,6 +47,12 @@
 #include <time.h>
 #include <unistd.h>
 
+/* The T9 sample blob's build-tree path (host/CMakeLists.txt defines it for
+ * the desktop; the wasm build has no filesystem and simply falls back). */
+#ifndef T9_SAMPLE_PATH
+#define T9_SAMPLE_PATH "build-host/t9_sample.base"
+#endif
+
 #include "bezel.h"
 #ifndef __EMSCRIPTEN__
 #include "frame_server.h"
@@ -56,7 +62,9 @@
 #include "model/chat_model.h"
 #include "model/settings.h"
 #include "model/store.h"
+#include "model/t9_dict.h"
 #include "model/transport.h"
+#include "ui/ui_fieldlab.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_pages.h"
 #include "ui/ui_settings.h"
@@ -161,6 +169,9 @@ static int key_from_name(const char *name, hal_key_t *out)
         { "digit-6", HAL_KEY_DIGIT_6 }, { "digit-7", HAL_KEY_DIGIT_7 },
         { "digit-8", HAL_KEY_DIGIT_8 }, { "digit-9", HAL_KEY_DIGIT_9 },
         { "star", HAL_KEY_STAR },     { "hash", HAL_KEY_HASH },
+        /* BACK is the field's backspace when a page owns a text field
+         * (#34 P1b) and the page-pop key everywhere else. */
+        { "back", HAL_KEY_BACK },
     };
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         if (strcmp(name, names[i].n) == 0) {
@@ -187,10 +198,12 @@ typedef struct {
     int         n;   /* full presses of this key */
 } key_seq_t;
 
-/* 8 named keys: enough for any realistic scene (open a page, move,
- * activate twice). A full array used to SILENTLY drop the extra --key
- * args, which shipped scenes that landed one state short. */
-static key_seq_t g_key_seq[8];
+/* Named-key steps per scene. 8 covered every list-page scene (open a page,
+ * move, activate twice); a typed sentence in the T9 field (#34 P1b) needs
+ * more, so the cap is 16 and an overflow is now an ERROR, never a silent
+ * drop — a scene that lands one key short is a lie in the golden frame. */
+#define KEY_SEQ_MAX 16
+static key_seq_t g_key_seq[KEY_SEQ_MAX];
 static int       g_key_seq_n = 0;
 
 /* Swipes to inject in shot mode: repeated --swipe builds a sequence so one
@@ -317,11 +330,14 @@ int main(int argc, char **argv)
             if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') {
                 n = atoi(argv[++i]);
             }
-            if (g_key_seq_n < (int)(sizeof g_key_seq / sizeof g_key_seq[0])) {
-                g_key_seq[g_key_seq_n].name = key_name;
-                g_key_seq[g_key_seq_n].n = n;
-                g_key_seq_n++;
+            if (g_key_seq_n >= KEY_SEQ_MAX) {
+                fprintf(stderr, "[main] too many --key steps (max %d)\n",
+                        KEY_SEQ_MAX);
+                return 2;
             }
+            g_key_seq[g_key_seq_n].name = key_name;
+            g_key_seq[g_key_seq_n].n = n;
+            g_key_seq_n++;
         } else if (!strcmp(argv[i], "--activate") && i + 1 < argc) {
             activate_n = atoi(argv[++i]);
         } else if (!strcmp(argv[i], "--settle") && i + 1 < argc) {
@@ -463,6 +479,37 @@ int main(int argc, char **argv)
      * device image makes (issue #21). On the desktop the backend only stores
      * the number; the demo's dim overlay reads it back. */
     hal_display_set_backlight(model_settings()->brightness);
+
+    /* The T9 base dictionary (#34 P1b). On the device ui_fieldlab.c maps the
+     * `t9_dict` flash partition; the simulator has no partition table, so it
+     * reads the sample blob the build produced (`just t9-sample`,
+     * T9_SAMPLE_PATH). Missing blob = the field runs overlay-only, which is
+     * still usable — say so once, then get on with it. */
+    {
+        static t9_dict_t t9_sample_dict;
+        static uint8_t  *t9_sample_bytes;
+        FILE *fp = fopen(T9_SAMPLE_PATH, "rb");
+        if (fp) {
+            fseek(fp, 0, SEEK_END);
+            long sz = ftell(fp);
+            fseek(fp, 0, SEEK_SET);
+            if (sz > 0 && (t9_sample_bytes = malloc((size_t)sz)) != NULL &&
+                fread(t9_sample_bytes, 1, (size_t)sz, fp) == (size_t)sz &&
+                t9_dict_open(&t9_sample_dict, t9_sample_bytes,
+                             (size_t)sz) == T9_DICT_OK) {
+                ui_fieldlab_set_dict(&t9_sample_dict);
+                printf("[main] t9: sample dictionary, %lu words\n",
+                       (unsigned long)t9_sample_dict.word_count);
+            } else {
+                printf("[main] t9: sample blob at %s is not a dictionary\n",
+                       T9_SAMPLE_PATH);
+            }
+            fclose(fp);
+        } else {
+            printf("[main] t9: no sample blob (run `just t9-sample`); the "
+                   "field runs overlay-only\n");
+        }
+    }
 
     /* Deterministic menu view for shots: set before the UI thread starts so
      * build_main_menu() reads it. (pthread_create is the happens-before.) */

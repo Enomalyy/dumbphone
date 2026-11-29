@@ -26,6 +26,14 @@ typedef struct {
     void (*cycle)(int dir);                 /* category-strip cycling (NULL: none) */
     const opt_entry_t *(*options)(int *n);  /* SHOULDER-L sidebar rows      */
     void (*on_show)(void);                  /* extra work when the page is shown (NULL: none) */
+    /* Raw-key hook (P1b, #34): a page that owns a live text field consumes
+     * the keys it needs BEFORE the action layer — digits, 0, 1, *, #, OK,
+     * arrows, BACK-as-backspace. `held_ms` is the measured press duration
+     * (hold-# = spell the current word). true = consumed; false lets the
+     * shell do what it normally does with that key. `now_ms` is the UI
+     * clock at release (multi-tap's same-key timeout). NULL: no raw
+     * handling. */
+    bool (*key)(hal_key_t key, uint32_t held_ms, uint32_t now_ms);
 } ui_page_t;
 
 extern const ui_page_t ui_pages[];
@@ -35,7 +43,7 @@ extern const ui_page_t ui_pages[];
  * ui_page_count is the same value at runtime. A static assert in ui_shell.c
  * keeps the two in lockstep — adding a page is one row plus bumping this
  * number, and forgetting either half fails the build. */
-#define UI_PAGE_COUNT 14
+#define UI_PAGE_COUNT 15
 extern const int ui_page_count;             /* = ARRAY_LEN(ui_pages)       */
 
 /* The row for a screen id (NULL if not a page). */

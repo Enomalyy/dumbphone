@@ -31,6 +31,7 @@
 #include "model/transport.h"
 #include "ui_calls.h"
 #include "ui_chat_view.h"
+#include "ui_fieldlab.h"
 #include "ui_heldpress.h"
 #include "font_pixelify.h"
 #include "ui_keymap.h"
@@ -343,9 +344,9 @@ static list_page_t *page_lists[UI_PAGE_COUNT];
 enum {
     ROW_CHATLIST = 0, ROW_HOME, ROW_MENU, ROW_DISPLAY, ROW_THEME,
     ROW_FONT, ROW_FONTDETAIL, ROW_SPEEDDIALS, ROW_HELDPRESS, ROW_CALLHIST,
-    ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV,
+    ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV, ROW_FIELD,
 };
-_Static_assert(ROW_CONV + 1 == UI_SCREEN_COUNT, "one registry row per screen");
+_Static_assert(ROW_FIELD + 1 == UI_SCREEN_COUNT, "one registry row per screen");
 
 /* Forward decls: the input entry point (the soft-key bar re-enters it) and
  * the leaf-page openers, all defined further down. */
@@ -656,6 +657,13 @@ static lv_obj_t *page_conv_build(void)
     return ui_chatview_build(content_area);
 }
 
+/* The T9 field's harness page (#34 P1b): a real page so the golden gate and
+ * the harness can drive the shared editor; no menu opens it. */
+static lv_obj_t *page_field_build(void)
+{
+    return ui_fieldlab_build(content_area);
+}
+
 /* Keymap wrappers — the list pages own their keymap inside their menu_t. */
 static const keymap_t *page_display_keymap(void)   { return &ui_settings_display_page()->keys; }
 static const keymap_t *page_theme_keymap(void)     { return &ui_settings_theme_page()->keys; }
@@ -666,6 +674,11 @@ static const keymap_t *page_heldpress_keymap(void) { return &ui_heldpress_page()
 static const keymap_t *page_callhist_keymap(void)  { return &ui_calls_history_page()->keys; }
 static const keymap_t *page_contacts_keymap(void)  { return &ui_calls_contacts_page()->keys; }
 static const keymap_t *page_conv_keymap(void)      { return ui_chatview_keymap(); }
+static const keymap_t *page_field_keymap(void)     { return ui_fieldlab_keymap(); }
+static bool page_field_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    return ui_fieldlab_key(key, held_ms, now_ms);
+}
 
 /* Activate callbacks — what CENTER / a row tap means on each page. Each
  * reads its own page's selection, so every caller (CENTER, the sidebar's
@@ -803,21 +816,22 @@ static void page_menu_on_show(void)
 /* THE table. Order: CHATLIST first (build dependency), then the rest in
  * screen-enum order. */
 const ui_page_t ui_pages[] = {
-    /* name         id               screen            build                keymap                activate                 cycle                  options              on_show             */
-    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     NULL },
-    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL },
-    { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show },
-    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL },
-    { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL },
-    { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show },
-    { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show },
-    { "speeddials", PAGE_SPEED_DIALS,UI_SCREEN_SPEEDDIALS,page_speeddial_build,page_speeddial_keymap,page_speeddial_activate,NULL,                ui_opts_speeddial,    NULL },
-    { "heldpress",  PAGE_HELD_PRESS, UI_SCREEN_HELDPRESS,page_heldpress_build,page_heldpress_keymap,page_heldpress_activate,NULL,               ui_opts_heldpress,    NULL },
-    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  NULL,                   NULL,                 ui_opts_callhist,     NULL },
-    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  NULL,                   NULL,                 ui_opts_contacts,     NULL },
-    { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL },
-    { "lock",       PAGE_NONE,       UI_SCREEN_LOCK,     page_lock_build,     ui_leaf_lock_keymap,  NULL,                   NULL,                 ui_opts_lock,         NULL },
-    { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL },
+    /* name         id               screen            build                keymap                activate                 cycle                  options              on_show              key                  */
+    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     NULL, NULL },
+    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL, NULL },
+    { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show, NULL },
+    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL, NULL },
+    { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL, NULL },
+    { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show, NULL },
+    { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL },
+    { "speeddials", PAGE_SPEED_DIALS,UI_SCREEN_SPEEDDIALS,page_speeddial_build,page_speeddial_keymap,page_speeddial_activate,NULL,                ui_opts_speeddial,    NULL, NULL },
+    { "heldpress",  PAGE_HELD_PRESS, UI_SCREEN_HELDPRESS,page_heldpress_build,page_heldpress_keymap,page_heldpress_activate,NULL,               ui_opts_heldpress,    NULL, NULL },
+    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  NULL,                   NULL,                 ui_opts_callhist,     NULL, NULL },
+    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  NULL,                   NULL,                 ui_opts_contacts,     NULL, NULL },
+    { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL, NULL },
+    { "lock",       PAGE_NONE,       UI_SCREEN_LOCK,     page_lock_build,     ui_leaf_lock_keymap,  NULL,                   NULL,                 ui_opts_lock,         NULL, NULL },
+    { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL, NULL },
+    { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        NULL,                 page_field_key },
 };
 const int ui_page_count = ARRAY_LEN(ui_pages);
 _Static_assert(ARRAY_LEN(ui_pages) == UI_PAGE_COUNT,
@@ -1086,6 +1100,16 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
     }
     if (ui_input_fired_on_down(key)) {
         return;   /* §14.8: its step already ran on the press */
+    }
+    /* A page that owns a live text field sees raw keys first (P1b, #34):
+     * digits, 0, 1, *, #, OK, arrows and BACK-as-backspace. Held time goes
+     * with it so hold-# can mean "spell this word". The sidebar, when open,
+     * keeps the pad (its own rows are the target then). */
+    if (!ui_sidebar_is_open()) {
+        const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
+        if (pg && pg->key && pg->key(key, held_ms, lv_tick_get())) {
+            return;
+        }
     }
     page_id_t hp = ui_heldpress_target(key);
     if (held_ms >= UI_LONG_PRESS_MS && hp != PAGE_NONE) {
@@ -1527,6 +1551,7 @@ static void appearance_apply(void)
     ui_home_restyle();
     ui_leaf_restyle();
     ui_chatview_restyle();
+    ui_fieldlab_restyle();
 }
 
 /* Soft-key bar shown/hidden (spec §14.9): the content area takes the bar's
@@ -1549,6 +1574,7 @@ static void relayout_all(void)
     ui_home_relayout();
     ui_leaf_relayout();
     ui_chatview_relayout();
+    ui_fieldlab_relayout();
     ui_sidebar_relayout();
 }
 

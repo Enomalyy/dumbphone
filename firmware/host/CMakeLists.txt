@@ -108,6 +108,7 @@ target_include_directories(dumbphone-desktop PRIVATE
 target_compile_definitions(dumbphone-desktop PRIVATE
     CHAT_DATA_PATH="${CMAKE_CURRENT_SOURCE_DIR}/data/chats.json"
     CHAT_SAMPLE_PATH="${FW_DIR}/fixtures/chats.sample.json"
+    T9_SAMPLE_PATH="${FW_DIR}/build-host/t9_sample.base"
 )
 
 # Optional flush instrumentation (see `just build-desktop-stats`): counts
@@ -133,7 +134,9 @@ target_link_libraries(dumbphone-desktop PRIVATE
 # its own: the linker pulls only the objects the tests reference.
 add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c
     src/hal_display_stub.c)
-target_link_libraries(test-host PRIVATE dp_ui dp_model dp_hal dp_port)
+# ui_field.c pulls the LVGL widget code the tests drive; tiny_ttf needs libm,
+# which the desktop binary gets from its own list above.
+target_link_libraries(test-host PRIVATE dp_ui dp_model dp_hal dp_port m)
 
 # The T9 tests read the sample dictionary the `t9-sample` recipe builds from
 # fixtures/t9_sample_words.txt (a build artefact, like the real blob).

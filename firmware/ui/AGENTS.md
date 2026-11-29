@@ -8,5 +8,6 @@ The whole UI lives here. Conventions below are binding; design authority: `../ui
 - **Keymaps.** Per-page `keymap_t`; softkey-cap labels come from `ui_keymap.c`'s one action-label table — an unbound action leaves no cap.
 - **Palette roles only.** No colour literals in this tree — palette roles from `ui_theme.c` (DARK/LIGHT); `just check-colours` enforces it. Metrics/fonts are tokens in `ui_theme.h`; geometry derives from `ui_geometry.c`.
 - **Text.** Every string through `ui_text_set()` (data text RTL, chrome LTR — spec §5).
+- **Typing.** One editor: `ui_field.c` (state machine, no LVGL calls) + `ui_field_view.c` (text line, caret, ribbon). Pages that type embed it; `ui_fieldlab.c` is its harness page (`--screen field`). A page with a live field declares the `key` hook in its registry row (raw digits/OK/arrows/BACK-as-backspace before the action layer). Keep the state machine free of `lv_*` calls — `just test-host` links it without the shell.
 
 `ui_shell.c` = frame + screen stack + key dispatch · `ui_input.c` = HAL event pump · `ui_sidebar.c` = SHOULDER-L options overlay.

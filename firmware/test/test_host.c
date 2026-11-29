@@ -26,6 +26,7 @@
 #include "model/sync.h"
 #include "model/t9.h"
 #include "model/t9_dict.h"
+#include "ui/ui_field.h"
 #include "ui/ui_theme.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_input.h"
@@ -1372,6 +1373,244 @@ static void test_t9_language(void)
 /* the rest came from an independent decoder at authoring time.          */
 /* ------------------------------------------------------------------ */
 
+
+/* ------------------------------------------------------------------ */
+/* ui_field (#34 P1b) — the shared editor's key paths, display-free.   */
+/* A field with no view built touches no LVGL, so these drive the real */
+/* key handler the page hook calls.                                    */
+/* ------------------------------------------------------------------ */
+
+static bool field_key(ui_field_t *f, hal_key_t k, uint32_t now)
+{
+    return ui_field_key(f, k, 0, now);
+}
+
+static void field_type(ui_field_t *f, const char *digits, uint32_t now)
+{
+    for (const char *p = digits; *p; p++) {
+        field_key(f, (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), now);
+        now += 100;
+    }
+}
+
+static void test_t9_digit_letters(void)
+{
+    char b[32];
+    CHECK(t9_digit_letters(T9_LANG_LATIN, '2', b, sizeof b) == 3 &&
+          strcmp(b, "abc") == 0, "field: 2 is abc");
+    CHECK(t9_digit_letters(T9_LANG_LATIN, '7', b, sizeof b) == 4 &&
+          strcmp(b, "pqrs") == 0, "field: 7 is pqrs");
+    CHECK(t9_digit_letters(T9_LANG_LATIN, '9', b, sizeof b) == 4 &&
+          strcmp(b, "wxyz") == 0, "field: 9 is wxyz");
+    CHECK(t9_digit_letters(T9_LANG_LATIN, '0', b, sizeof b) == 0 &&
+          b[0] == '\0', "field: 0 has no letters");
+    /* Hebrew: the key table's groups with finals folded (6 bytes = 3
+     * letters for yod-kaf-lamed). */
+    CHECK(t9_digit_letters(T9_LANG_HEBREW, '5', b, sizeof b) == 6 &&
+          strcmp(b, "\xd7\x99\xd7\x9b\xd7\x9c") == 0,
+          "field: hebrew 5 is yod kaf lamed");
+    CHECK(t9_digit_letters(T9_LANG_HEBREW, '9', b, sizeof b) == 2 &&
+          strcmp(b, "\xd7\xaa") == 0, "field: hebrew 9 is tav");
+    /* Truncation never splits a sequence. */
+    CHECK(t9_digit_letters(T9_LANG_HEBREW, '2', b, 4) == 2 &&
+          strcmp(b, "\xd7\x90") == 0, "field: short buffer keeps one letter");
+}
+
+static void test_field_t9(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        CHECK(false, "field: sample dictionary available");
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    field_type(&f, "4663", 1000);
+    CHECK(strcmp(ui_field_word(&f), "good") == 0,
+          "field: 4663 composes good");
+    CHECK(ui_field_exact_count(&f) >= 4, "field: 4663 has 4+ exact matches");
+    CHECK(ui_field_ncand(&f) >= 4, "field: 4663 offers 4+ candidates");
+    CHECK(ui_field_pill_count(&f) == 4, "field: four pills, no +ADD when exact");
+    CHECK(strcmp(ui_field_text(&f), "") == 0,
+          "field: nothing is committed until the word is accepted");
+
+    /* `*` moves the highlight and the composing word follows it. */
+    field_key(&f, HAL_KEY_STAR, 1500);
+    CHECK(ui_field_highlight(&f) == 1 && strcmp(ui_field_word(&f), "home") == 0,
+          "field: * highlights the next candidate");
+    field_key(&f, HAL_KEY_STAR, 1600);
+    field_key(&f, HAL_KEY_STAR, 1700);
+    field_key(&f, HAL_KEY_STAR, 1800);
+    CHECK(ui_field_highlight(&f) == 0, "field: * wraps back to slot 1");
+
+    /* Space commits the highlighted word (slot 1 here) plus its space. */
+    field_key(&f, HAL_KEY_DIGIT_0, 1900);
+    CHECK(strcmp(ui_field_text(&f), "good ") == 0,
+          "field: 0 commits the active word and its space");
+    CHECK(ui_field_ndigits(&f) == 0 && ui_field_ncand(&f) == 0,
+          "field: commit clears the composing state");
+
+    /* BACK after a committed word deletes the space and re-opens the word
+     * with its T9 state (§5.3) — not four letters of retyping. */
+    CHECK(field_key(&f, HAL_KEY_BACK, 2000), "field: back on text is consumed");
+    CHECK(strcmp(ui_field_text(&f), "") == 0, "field: back removed the space");
+    CHECK(ui_field_ndigits(&f) == 4 && ui_field_ncand(&f) > 0,
+          "field: back re-hydrated 4663");
+    CHECK(strcmp(ui_field_word(&f), "good") == 0,
+          "field: the re-opened word keeps its spelling");
+    field_key(&f, HAL_KEY_BACK, 2100);
+    CHECK(ui_field_ndigits(&f) == 3, "field: back drops one digit");
+    field_key(&f, HAL_KEY_BACK, 2200);
+    field_key(&f, HAL_KEY_BACK, 2300);
+    field_key(&f, HAL_KEY_BACK, 2400);
+    CHECK(ui_field_ndigits(&f) == 0, "field: back through the word empties it");
+    CHECK(!field_key(&f, HAL_KEY_BACK, 2500),
+          "field: back on an empty field is NOT consumed (page pops)");
+}
+
+static void test_field_prefix_and_add(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* 466 has no exact match: every pill is a prefix completion, dimmed,
+     * and the ribbon ends with + ADD (§5.2). */
+    field_type(&f, "466", 1000);
+    CHECK(ui_field_exact_count(&f) == 0, "field: 466 has no exact match");
+    CHECK(ui_field_ncand(&f) > 0, "field: 466 still offers completions");
+    CHECK(!(f.cand[0].flags & T9_CAND_EXACT), "field: 466's first pill is a completion");
+    CHECK(ui_field_pill_count(&f) == 4,
+          "field: 3 completions + ADD fill the ribbon");
+
+    /* Nothing at all: the raw digits are shown and + ADD is the only pill. */
+    ui_field_clear(&f);
+    field_type(&f, "9999", 3000);
+    CHECK(strcmp(ui_field_word(&f), "9999") == 0,
+          "field: an unknown word shows the raw digits");
+    CHECK(ui_field_pill_count(&f) == 1, "field: unknown word -> just + ADD");
+    CHECK(strcmp(ui_field_text(&f), "") == 0,
+          "field: the digits are not committed on their own");
+
+    /* HOLD # on that unknown word: the digits are not letters, so the
+     * spelling starts empty rather than with "9999" in the buffer. */
+    ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 4000);
+    CHECK(ui_field_spelling(&f) && ui_field_word(&f)[0] == '\0',
+          "field: hold # on an unknown word starts spelling from empty");
+}
+
+static void test_field_multitap(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* ABC123: 7 four times is s — cycling in place, not four letters. */
+    field_key(&f, HAL_KEY_HASH, 1000);   /* tap: T9 -> ABC */
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC, "field: # switches to ABC");
+    uint32_t t = 1100;
+    for (int i = 0; i < 4; i++) {
+        field_key(&f, HAL_KEY_DIGIT_7, t);
+        t += 100;
+    }
+    CHECK(strcmp(ui_field_word(&f), "s") == 0, "field: ABC 7777 is s");
+    /* A pause longer than the window starts a new letter on the same key. */
+    field_key(&f, HAL_KEY_DIGIT_7, t + UI_FIELD_MT_TIMEOUT_MS + 100);
+    CHECK(strcmp(ui_field_word(&f), "sp") == 0,
+          "field: a pause starts a new letter (s then p)");
+    field_key(&f, HAL_KEY_DIGIT_0, 9000);
+    CHECK(strcmp(ui_field_text(&f), "sp ") == 0, "field: ABC space commits");
+
+    /* Back to T9, then hold # on a word: spell it, commit, learn. */
+    field_key(&f, HAL_KEY_HASH, 9500);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9, "field: # switches back to T9");
+    ui_field_clear(&f);
+    field_type(&f, "4663", 10000);
+    /* HOLD (not tap): the long press is what arms spelling. */
+    ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 10500);
+    CHECK(ui_field_spelling(&f), "field: hold # arms spelling for this word");
+    CHECK(strcmp(ui_field_word(&f), "good") == 0,
+          "field: the candidate's letters are kept to edit");
+    CHECK(ui_field_ncand(&f) == 0, "field: the ribbon steps aside while spelling");
+    for (int i = 0; i < 4; i++) {
+        field_key(&f, HAL_KEY_BACK, 11000 + (uint32_t)i * 100);
+    }
+    CHECK(ui_field_word(&f)[0] == '\0' && ui_field_spelling(&f),
+          "field: clearing the letters stays armed for spelling");
+
+    /* shosh: 7777 44 666 7777 44 */
+    const struct { hal_key_t k; int n; } seq[] = {
+        { HAL_KEY_DIGIT_7, 4 }, { HAL_KEY_DIGIT_4, 2 }, { HAL_KEY_DIGIT_6, 3 },
+        { HAL_KEY_DIGIT_7, 4 }, { HAL_KEY_DIGIT_4, 2 },
+    };
+    uint32_t now = 12000;
+    for (size_t i = 0; i < sizeof seq / sizeof seq[0]; i++) {
+        for (int j = 0; j < seq[i].n; j++) {
+            field_key(&f, seq[i].k, now);
+            now += 100;
+        }
+    }
+    CHECK(strcmp(ui_field_word(&f), "shosh") == 0,
+          "field: spelling types the letters the keypad carries");
+    field_key(&f, HAL_KEY_DIGIT_0, now);
+    CHECK(strcmp(ui_field_text(&f), "shosh ") == 0,
+          "field: the space commits the spelled word");
+    CHECK(!ui_field_spelling(&f), "field: the space ends the spelling session");
+    bool learned = false;
+    for (int i = 0; i < t9_user_count(&e); i++) {
+        learned = learned || strcmp(e.user[i].word, "shosh") == 0;
+    }
+    CHECK(learned, "field: the spelled word was learned");
+}
+
+static void test_field_punct(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+
+    field_type(&f, "4663", 1000);   /* no engine: the raw digits are the word */
+    field_key(&f, HAL_KEY_DIGIT_0, 2000);
+    CHECK(strcmp(ui_field_text(&f), "4663 ") == 0,
+          "field: space after an unknown word commits its digits");
+
+    /* `1` pulls the auto-space back, attaches the mark, re-adds the space. */
+    field_key(&f, HAL_KEY_DIGIT_1, 3000);
+    CHECK(strcmp(ui_field_text(&f), "4663. ") == 0,
+          "field: 1 inserts the mark after the word");
+    /* Repeated `1` cycles in place. */
+    field_key(&f, HAL_KEY_DIGIT_1, 3100);
+    CHECK(strcmp(ui_field_text(&f), "4663, ") == 0, "field: 1 cycles the mark");
+    field_key(&f, HAL_KEY_DIGIT_1, 3200);
+    CHECK(strcmp(ui_field_text(&f), "4663? ") == 0, "field: 1 cycles again");
+    /* Any other key resets the cycle. */
+    field_key(&f, HAL_KEY_DIGIT_2, 3300);
+    CHECK(strcmp(ui_field_text(&f), "4663? ") == 0,
+          "field: a digit does not disturb committed text");
+    field_key(&f, HAL_KEY_DIGIT_0, 3400);
+    field_key(&f, HAL_KEY_DIGIT_1, 3500);
+    CHECK(strcmp(ui_field_text(&f), "4663? 2. ") == 0,
+          "field: after a new word, 1 starts at the first mark again");
+}
+
 static void test_sms_pdu_deliver(void)
 {
     sms_deliver_t d;
@@ -1664,6 +1903,11 @@ int main(void)
     test_t9_overlay();
     test_t9_language();
     test_t9_hebrew();
+    test_t9_digit_letters();
+    test_field_t9();
+    test_field_prefix_and_add();
+    test_field_multitap();
+    test_field_punct();
     test_sms_pdu_deliver();
     test_sms_pdu_encode();
 

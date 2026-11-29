@@ -108,6 +108,47 @@ t9_lang_t t9_language(const t9_t *t9)
     return t9 ? t9->lang : T9_LANG_LATIN;
 }
 
+int t9_digit_letters(t9_lang_t lang, char digit, char *out, size_t out_len)
+{
+    /* Latin: the standard abc/def/ghi/jkl/mno/pqrs/tuv/wxyz groups. */
+    static const char *const latin[10] = {
+        "", "", "abc", "def", "ghi", "jkl", "mno", "pqrs", "tuv", "wxyz",
+    };
+    /* Hebrew: the SAME groups the key table in hebrew_digit() assigns, with
+     * the five finals folded onto their base letter (so 5 is yod-kaf-lamed,
+     * 6 mem-nun-samekh, 7 ayin-pe-tsadi). */
+    static const char *const hebrew[10] = {
+        "", "",
+        "\xD7\x90\xD7\x91\xD7\x92",                        /* 2 alef bet gimel */
+        "\xD7\x93\xD7\x94\xD7\x95",                        /* 3 dalet he vav   */
+        "\xD7\x96\xD7\x97\xD7\x98",                        /* 4 zayin het tet */
+        "\xD7\x99\xD7\x9B\xD7\x9C",                        /* 5 yod kaf lamed */
+        "\xD7\x9E\xD7\xA0\xD7\xA1",                        /* 6 mem nun samekh */
+        "\xD7\xA2\xD7\xA4\xD7\xA6",                        /* 7 ayin pe tsadi */
+        "\xD7\xA7\xD7\xA8\xD7\xA9",                        /* 8 qof resh shin */
+        "\xD7\xAA",                                          /* 9 tav           */
+    };
+    if (!out || out_len == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (digit < '0' || digit > '9') {
+        return 0;
+    }
+    const char *s = (lang == T9_LANG_HEBREW) ? hebrew[digit - '0']
+                                             : latin[digit - '0'];
+    size_t n = strlen(s);
+    if (n >= out_len) {
+        n = out_len - 1;
+        while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) {
+            n--;
+        }
+    }
+    memcpy(out, s, n);
+    out[n] = '\0';
+    return (int)n;
+}
+
 bool t9_key_from_word(const t9_t *t9, const char *word, char *out, size_t out_len)
 {
     if (!t9 || !word || !out || out_len == 0) {

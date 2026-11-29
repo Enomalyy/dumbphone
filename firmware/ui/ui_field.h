@@ -1,0 +1,141 @@
+/*
+ * ui_field.h — the shared text editor and its T9 candidate ribbon (#34 P1b).
+ *
+ * ONE editor for every place the phone types: the compose row (#25), the
+ * search box (#29) and the dial field (#22) embed this instead of growing
+ * their own. It owns the buffer, the caret, the keyboard modes, the candidate
+ * ribbon and the key/touch binding; it owns no page, no navigation and no
+ * dictation. `ui_fieldlab.c` is its harness surface (the `--screen field`
+ * scene); real pages embed it through ui_field_build().
+ *
+ * Authority: docs/t9-keyboard-design.md §5. The behaviours that must not
+ * drift:
+ *   - Slot 1 is the best EXACT-length match. The engine already sorts the
+ *     exact group first (model/t9.c's cand_cmp), so no longer prefix
+ *     completion can ever become Slot 1 while an exact match exists.
+ *   - Trailing slots may be prefix completions of the typed digits; they are
+ *     DRAWN DIMMED and commit the whole word plus a space in one tap.
+ *   - `0` commits the active word (Slot 1 unless the user moved the
+ *     highlight with `*`/arrows) and appends its space.
+ *   - `1` cycles smart punctuation (. , ? ! ' -) in place, pulling a trailing
+ *     auto-space back before the mark and re-adding it after.
+ *   - `*` / D-pad L/R move the highlight; OK commits the highlighted pill.
+ *   - `#` toggles T9 ⇄ ABC123. HOLD `#` moves just the CURRENT word into
+ *     multi-tap spelling; the space commits it, learns it into the overlay
+ *     and returns to T9.
+ *   - Backspace re-opens the last word: after "good " it deletes the space
+ *     and re-hydrates the T9 state (4663) with the ribbon back on screen.
+ *
+ * Pure enough to test: with no view built (root == NULL) every key path runs
+ * and nothing touches LVGL. `just test-host` drives exactly that.
+ */
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "lvgl.h"
+
+#include "hal/hal_input.h"
+#include "model/t9.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define UI_FIELD_TEXT_MAX  240   /* bytes of committed text (UTF-8)      */
+#define UI_FIELD_PILLS       4   /* ribbon slots (design note §10 q2: 3
+                                  * on a 320-px panel — 4 fits at 73 px,
+                                  * all >= 42 px tall)                  */
+#define UI_FIELD_CAND       12   /* candidates kept per query (ribbon +  */
+                                 /* the exact-group count Slot 1 needs)  */
+#define UI_FIELD_MT_TIMEOUT_MS 1000 /* multi-tap: a pause this long starts a
+                                     * new letter on the same key (the only
+                                     * way "ll" is typable)                */
+
+typedef enum {
+    UI_FIELD_MODE_T9 = 0,    /* one press per letter, candidates       */
+    UI_FIELD_MODE_ABC,       /* multi-tap: the digit key cycles letters */
+} ui_field_mode_t;
+
+typedef struct ui_field {
+    /* Committed text: what the user already accepted. */
+    char text[UI_FIELD_TEXT_MAX + 1];
+    int  len;
+
+    ui_field_mode_t mode;    /* how NEW words are typed                */
+
+    /* Caller-owned engine and base dictionary. Either may be NULL. */
+    t9_t            *engine;
+    const t9_dict_t *dict;
+
+    /* The word being composed (never in `text` until committed). */
+    char      digits[T9_QUERY_MAX + 1];  /* T9 digits pressed          */
+    int       ndigits;
+    char      word[T9_CAND_WORD];        /* letters shown for it       */
+    bool      spell;         /* this word is spelled by multi-tap      */
+    hal_key_t mt_key;        /* last multi-tap key (in-place cycling)  */
+    uint32_t  mt_last_ms;    /* when that key last fired (timeout)     */
+
+    t9_cand_t cand[UI_FIELD_CAND];
+    int       ncand;
+    int       exact_n;       /* candidates with the typed length       */
+    int       hi;            /* highlighted candidate (Slot 1 default) */
+
+    int  punct_idx;          /* '1' cycle position, -1 = not cycling   */
+
+    /* The view (all NULL until ui_field_build()). */
+    lv_obj_t *root;
+    lv_obj_t *box;
+    lv_obj_t *line;
+    lv_obj_t *caret;
+    lv_obj_t *ribbon;
+    lv_obj_t *pill[UI_FIELD_PILLS];
+    lv_obj_t *pill_lbl[UI_FIELD_PILLS];
+} ui_field_t;
+
+/* Bind the engine/dictionary and clear the buffer. Call before build. */
+void ui_field_init(ui_field_t *f, t9_t *engine, const t9_dict_t *dict);
+
+/* Clear text and composing state (the mode and the bindings stay). */
+void ui_field_clear(ui_field_t *f);
+
+/* Build the view under `parent` at (x, y), `w` pixels wide. Idempotent for a
+ * second call only in the sense that it does nothing if already built. */
+void ui_field_build(ui_field_t *f, lv_obj_t *parent, int x, int y, int w);
+
+/* One physical key. `held_ms` is the measured press duration (hold-# is
+ * multi-tap) and `now_ms` the monotonic clock at release (multi-tap's
+ * same-key timeout; pass 0 in tests that do not model time). Returns true
+ * when the field consumed the key; false lets the shell do what it normally
+ * does (BACK on an empty field leaves the page, END goes home, shoulders
+ * stay the page's). */
+bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
+                  uint32_t now_ms);
+
+/* The editable text (committed + composing), for the caller's send/save. */
+const char *ui_field_text(const ui_field_t *f);
+
+/* Accessors for the harness page and the host tests. */
+ui_field_mode_t ui_field_mode(const ui_field_t *f);
+bool            ui_field_spelling(const ui_field_t *f);
+int             ui_field_ndigits(const ui_field_t *f);
+int             ui_field_ncand(const ui_field_t *f);
+int             ui_field_exact_count(const ui_field_t *f);
+int             ui_field_highlight(const ui_field_t *f);
+const char     *ui_field_word(const ui_field_t *f);
+/* Pills actually drawn (candidates + a trailing "+ ADD" when unknown). */
+int             ui_field_pill_count(const ui_field_t *f);
+
+/* Redraw after the caller changed state through ui_field_key() (the key
+ * handler is display-free; the view is synced here). No-op before build. */
+void ui_field_refresh(ui_field_t *f);
+
+/* Theme / font / geometry changes: restyle in place, or re-lay out after the
+ * content area moved (spec §14.9). Both are no-ops before build. */
+void ui_field_restyle(ui_field_t *f);
+void ui_field_relayout(ui_field_t *f);
+
+#ifdef __cplusplus
+}
+#endif

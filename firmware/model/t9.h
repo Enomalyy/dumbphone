@@ -97,6 +97,14 @@ t9_lang_t t9_language(const t9_t *t9);
  * produce. `out` must hold T9_DICT_KEY_MAX + 1 bytes. */
 bool t9_key_from_word(const t9_t *t9, const char *word, char *out, size_t out_len);
 
+/* The inverse direction, for multi-tap: the letters one digit key cycles
+ * through in `lang`, as a UTF-8 string — "abc" for '2', "pqrs" for '7';
+ * Hebrew uses the key table's groups with finals folded onto their base
+ * letter (2 -> alef bet gimel). Returns the bytes written (0 for '0', '1',
+ * '*', '#' and unknown digits); `out` is always NUL-terminated when
+ * out_len > 0. */
+int t9_digit_letters(t9_lang_t lang, char digit, char *out, size_t out_len);
+
 /* Candidates for a digit string ('2'..'9', 1..T9_QUERY_MAX digits). Returns
  * the number written to `out` (0..max), best first. Invalid input returns 0.
  *

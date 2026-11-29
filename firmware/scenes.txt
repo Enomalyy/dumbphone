@@ -134,6 +134,27 @@ options-exec            panel --screen chat --key shoulder-l --key ok
 # default -> GRID -> MOVING).
 settings-menu-moving    panel --screen display --key down --key down --key ok --key ok
 
+# ---- the T9 field (#34 P1b): docs/t9-keyboard-design.md §5 ---------------
+# Empty editor: the text line and its caret; no ribbon until a digit is typed.
+field                   panel --screen field
+# 4663: exact collisions; slot 1 (good) is the exact group's best, so no
+# longer completion can ever take it.
+field-typing            panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3
+# 466 has no exact match: the pills are prefix completions (drawn dimmed) and
+# the ribbon ends with + ADD.
+field-prefix            panel --screen field --key digit-4 --key digit-6 --key digit-6
+# No candidate at all: the raw digits stay editable and + ADD is the only pill.
+field-add               panel --screen field --key digit-9 --key digit-9 --key digit-9 --key digit-9
+# HOLD # moves just this word into multi-tap: the ribbon steps aside, the mode
+# reads SPELL, and the space commits the word into the overlay.
+field-hold              panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key hash --hold 600
+# Backspace after a committed word deletes the space and re-hydrates 4663 (§5.3).
+field-back              panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-0 --key back
+# `1` pulls the auto-space back, attaches the mark and re-adds the space.
+field-punct             panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key digit-0 --key digit-1
+# ABC123: `#` switches the keyboard; each digit cycles its letters in place.
+field-abc               panel --screen field --key hash --key digit-4 2 --key digit-3 2 --key digit-5 3 --key digit-7
+
 # ---- composed window frames (bezel + panel; the only check on the compose
 #      path — host/src/hal_sdl_display.c and host/src/bezel.c) --------------
 window-chat                     window --screen chat --press none --scale 1
