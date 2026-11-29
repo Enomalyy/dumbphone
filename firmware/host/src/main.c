@@ -201,8 +201,10 @@ typedef struct {
 /* Named-key steps per scene. 8 covered every list-page scene (open a page,
  * move, activate twice); a typed sentence in the T9 field (#34 P1b) needs
  * more, so the cap is 16 and an overflow is now an ERROR, never a silent
- * drop — a scene that lands one key short is a lie in the golden frame. */
-#define KEY_SEQ_MAX 16
+ * drop — a scene that lands one key short is a lie in the golden frame.
+ * The #48 growth scenes need a longer typed message, hence 64: four times
+ * the old cap, still a hard error rather than a silent drop. */
+#define KEY_SEQ_MAX 128
 static key_seq_t g_key_seq[KEY_SEQ_MAX];
 static int       g_key_seq_n = 0;
 

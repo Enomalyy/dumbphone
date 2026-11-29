@@ -45,6 +45,9 @@ static void ensure_init(void)
         return;
     }
     ui_field_init(&g_field, ui_typing_engine(), ui_typing_dict());
+    /* The demo keeps the pre-#48 blind cycle — its golden scenes pin it.
+     * The compose row and search box use the #48 picker. */
+    ui_field_set_picker_enabled(&g_field, false);
     g_inited = true;
 }
 

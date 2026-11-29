@@ -587,6 +587,7 @@ void ui_compose_build(lv_obj_t *parent, int w)
     /* The shared editor: the phone's ONE engine and base dictionary. */
     ui_field_init(&g_field, ui_typing_engine(), ui_typing_dict());
     ui_field_set_placeholder(&g_field, "Type a message");
+    ui_field_set_picker_enabled(&g_field, true);   /* #48 picker in the bar */
 
     int field_w = w - 2 * CMP_INSET_X - (CMP_BTN + CMP_BTN_GAP);
     if (field_w < 60) {

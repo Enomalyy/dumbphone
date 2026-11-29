@@ -148,6 +148,139 @@ static void utf8_next_in(const char *set, const char *ch, char *out,
 }
 
 /* ------------------------------------------------------------------ */
+/* #48 — the caret and the grown box                                   */
+/* ------------------------------------------------------------------ */
+
+/* Coarse wrap estimate for the state machine: how many lines the buffer
+ * takes. The view measures the box exactly; this only caps the height.
+ * Public so the view can re-derive the count before measuring. */
+void ui_field_update_rows(ui_field_t *f)
+{
+    int n = f->len + (int)strlen(f->word);
+    if (n <= 0) {
+        f->rows = 1;
+        return;
+    }
+    int lines = (n + UI_FIELD_CHARS_PER_LINE - 1) / UI_FIELD_CHARS_PER_LINE;
+    if (lines < 1) {
+        lines = 1;
+    }
+    if (lines > UI_FIELD_MAX_ROWS) {
+        lines = UI_FIELD_MAX_ROWS;
+    }
+    f->rows = lines;
+}
+
+/* Clamp the caret into the committed text. */
+static void caret_clamp(ui_field_t *f)
+{
+    if (f->caret_idx < 0) {
+        f->caret_idx = 0;
+    }
+    if (f->caret_idx > f->len) {
+        f->caret_idx = f->len;
+    }
+    /* Caret must sit on a codepoint boundary. */
+    if (f->caret_idx < f->len && ((unsigned char)f->text[f->caret_idx] & 0xC0) == 0x80) {
+        f->caret_idx = utf8_prev(f->text, f->caret_idx);
+    }
+}
+
+/* Insert `s` at the caret. Bounded by UI_FIELD_TEXT_MAX; never splits a
+ * sequence. Advances the caret past the inserted text. */
+static void splice_insert(ui_field_t *f, const char *s, int slen)
+{
+    caret_clamp(f);
+    int after = f->len - f->caret_idx;     /* bytes of text to the right */
+    int room = UI_FIELD_TEXT_MAX - f->caret_idx - after;
+    if (room < 0) {
+        room = 0;
+    }
+    if (slen > room) {
+        slen = room;
+        while (slen > 0 && ((unsigned char)s[slen] & 0xC0) == 0x80) {
+            slen--;
+        }
+    }
+    if (slen <= 0) {
+        return;
+    }
+    int tail_len = f->len - f->caret_idx;
+    char tail[UI_FIELD_TEXT_MAX + 1];
+    if (tail_len > 0) {
+        memcpy(tail, f->text + f->caret_idx, (size_t)tail_len);
+    }
+    int new_len = f->caret_idx + slen + tail_len;
+    memcpy(f->text + f->caret_idx, s, (size_t)slen);
+    if (tail_len > 0) {
+        memcpy(f->text + f->caret_idx + slen, tail, (size_t)tail_len);
+    }
+    f->len = new_len;
+    f->text[f->len] = '\0';
+    f->caret_idx = f->caret_idx + slen;
+    ui_field_update_rows(f);
+}
+
+/* Move the caret one codepoint (or one estimated line) left/right. */
+static void caret_left(ui_field_t *f)
+{
+    caret_clamp(f);
+    if (f->caret_idx > 0) {
+        f->caret_idx = utf8_prev(f->text, f->caret_idx);
+    }
+}
+static void caret_right(ui_field_t *f)
+{
+    caret_clamp(f);
+    if (f->caret_idx >= f->len) {
+        return;
+    }
+    int i = f->caret_idx;
+    while ((unsigned char)f->text[i] && ((unsigned char)f->text[i] & 0xC0) == 0x80) {
+        i++;
+    }
+    i++;   /* one past this codepoint */
+    if (i > f->len) {
+        i = f->len;
+    }
+    f->caret_idx = i;
+}
+static void caret_line(ui_field_t *f, int step)
+{
+    caret_clamp(f);
+    int lines = (f->len + UI_FIELD_CHARS_PER_LINE - 1) / UI_FIELD_CHARS_PER_LINE;
+    if (lines < 1) {
+        lines = 1;
+    }
+    int cur = f->caret_idx / UI_FIELD_CHARS_PER_LINE;
+    int target = cur + step;
+    if (target < 0) {
+        target = 0;
+    }
+    if (target >= lines) {
+        target = lines - 1;
+    }
+    f->caret_idx = target * UI_FIELD_CHARS_PER_LINE;
+    if (f->caret_idx > f->len) {
+        f->caret_idx = f->len;
+    }
+    /* Land on a codepoint boundary. */
+    while (f->caret_idx > 0 && ((unsigned char)f->text[f->caret_idx] & 0xC0) == 0x80) {
+        f->caret_idx--;
+    }
+}
+
+/* Insert a single space at the caret (no doubling). */
+static void insert_space(ui_field_t *f)
+{
+    caret_clamp(f);
+    if (f->caret_idx > 0 && f->text[f->caret_idx - 1] == ' ') {
+        return;
+    }
+    splice_insert(f, " ", 1);
+}
+
+/* ------------------------------------------------------------------ */
 /* Composing state                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -170,6 +303,9 @@ static void word_reset(ui_field_t *f)
     f->total = 0;
     f->exact_n = 0;
     f->hi = 0;
+    f->picker = false;
+    f->picker_hi = 0;
+    ui_field_update_rows(f);
 }
 
 /* Re-query the engine for the current digits and point `word` at the
@@ -215,13 +351,9 @@ static void query(ui_field_t *f)
 static void commit_word(ui_field_t *f, bool with_space)
 {
     bool had = f->word[0] != '\0';
+    caret_clamp(f);
     if (had) {
-        int room = UI_FIELD_TEXT_MAX - f->len;
-        int need = (int)strlen(f->word) + (with_space ? 1 : 0);
-        if (need <= room) {
-            strcpy(f->text + f->len, f->word);
-            f->len += (int)strlen(f->word);
-        }
+        splice_insert(f, f->word, (int)strlen(f->word));
         if (f->spell || f->mode == UI_FIELD_MODE_ABC) {
             if (f->engine) {
                 /* §5.2: a word the user spelled by hand is saved. */
@@ -242,25 +374,17 @@ static void commit_word(ui_field_t *f, bool with_space)
                 t9_accept(f->engine, f->word);
             }
         }
-    }
-    if (with_space && f->len > 0 && f->text[f->len - 1] != ' ' &&
-        f->len < UI_FIELD_TEXT_MAX) {
-        f->text[f->len++] = ' ';          /* the word's trailing space */
-        f->text[f->len] = '\0';
+        if (with_space && f->len > 0 && f->text[f->len - 1] != ' ' &&
+            f->caret_idx < UI_FIELD_TEXT_MAX) {
+            splice_insert(f, " ", 1);   /* the word's trailing space */
+        }
     }
     word_reset(f);
     f->punct_idx = -1;
+    caret_clamp(f);
 }
 
-static void insert_space(ui_field_t *f)
-{
-    if (f->len == 0 || f->text[f->len - 1] != ' ') {
-        if (f->len < UI_FIELD_TEXT_MAX) {
-            f->text[f->len++] = ' ';
-            f->text[f->len] = '\0';
-        }
-    }
-}
+
 
 /* ------------------------------------------------------------------ */
 /* The ribbon's contents (the view draws these)                        */
@@ -295,7 +419,8 @@ int ui_field_pill_count(const ui_field_t *f)
 
 bool ui_field_ribbon_shown(const ui_field_t *f)
 {
-    return f && f->focused && ui_field_pill_count(f) > 0;
+    return f && f->focused &&
+           (f->picker || ui_field_pill_count(f) > 0);
 }
 
 bool ui_field_pill_is_add(const ui_field_t *f, int i)
@@ -307,10 +432,13 @@ bool ui_field_pill_is_add(const ui_field_t *f, int i)
 /* Key semantics                                                       */
 /* ------------------------------------------------------------------ */
 
+/* The lab field's pre-#48 blind cycle: `1` always cycles the mark forward,
+ * never showing any option. This is what the demo field (#34 P1b) keeps — the
+ * compose row and search box use the #48 picker (ui_field_set_picker_enabled). */
 static void punct_insert(ui_field_t *f)
 {
     if (f->word[0]) {
-        commit_word(f, false);   /* "hello" + 1 = "hello? ": settle first */
+        commit_word(f, false);
     }
     /* Pull a trailing auto-space back before the mark (§5.3). */
     int at = f->len;
@@ -331,6 +459,33 @@ static void punct_insert(ui_field_t *f)
     f->text[at + 1] = ' ';
     f->text[newlen] = '\0';
     f->len = newlen;
+    f->punct_idx = idx;
+}
+
+/* #48: insert one punctuation mark at the caret, with the same single
+ * trailing space the old cycle produced. Commits a half-typed word first
+ * (the picker can't open inside one). `exact` = the caller picked the mark
+ * from the picker (no cycle-replace); the caller is responsible for
+ * closing the picker. */
+static void punct_insert_mark(ui_field_t *f, int idx)
+{
+    if (f->word[0]) {
+        commit_word(f, false);   /* settle the word first */
+    }
+    caret_clamp(f);
+    /* Pull a trailing auto-space back before the mark (§5.3). */
+    if (f->caret_idx > 0 && f->text[f->caret_idx - 1] == ' ') {
+        f->len = f->caret_idx - 1 + (f->len - f->caret_idx);   /* drop the space */
+        /* shift the tail over the deleted space */
+        int tail = f->len;   /* == len - 1 (one byte shorter) */
+        memmove(f->text + f->caret_idx - 1, f->text + f->caret_idx,
+                (size_t)(f->len - (f->caret_idx - 1)));
+        f->len = tail;
+        f->text[f->len] = '\0';
+        f->caret_idx = f->caret_idx - 1;
+    }
+    splice_insert(f, &PUNCT[idx], 1);
+    splice_insert(f, " ", 1);
     f->punct_idx = idx;
 }
 
@@ -424,6 +579,7 @@ static void move_highlight(ui_field_t *f, int step)
 static bool backspace(ui_field_t *f)
 {
     f->punct_idx = -1;
+    caret_clamp(f);
 
     if (f->word[0]) {
         int n = utf8_len(f->word);
@@ -454,11 +610,25 @@ static bool backspace(ui_field_t *f)
                 word_reset(f);
             }
         }
+        ui_field_update_rows(f);
         return true;
     }
 
-    if (f->len == 0) {
-        return false;               /* empty field: let the shell go back */
+    if (f->len == 0 || f->caret_idx == 0) {
+        return false;               /* empty field / caret at start: back */
+    }
+
+    /* Mid-text caret: delete just the character before it. */
+    if (f->caret_idx < f->len) {
+        int start = utf8_prev(f->text, f->caret_idx);
+        int new_len = f->len - (f->caret_idx - start);
+        memmove(f->text + start, f->text + f->caret_idx,
+                (size_t)(f->len - f->caret_idx));
+        f->len = new_len;
+        f->text[f->len] = '\0';
+        f->caret_idx = start;
+        ui_field_update_rows(f);
+        return true;
     }
 
     /* Trailing auto-space + a T9-encodable word: re-hydrate it. */
@@ -497,11 +667,14 @@ static bool backspace(ui_field_t *f)
                     }
                 }
                 rehydrated = true;
+                f->caret_idx = start;
             }
         }
         if (!rehydrated) {
             f->len = end;                       /* just drop the space */
             f->text[end] = '\0';
+            f->caret_idx = end;
+            ui_field_update_rows(f);
             return true;
         }
     }
@@ -510,7 +683,9 @@ static bool backspace(ui_field_t *f)
         int start = utf8_prev(f->text, f->len);
         f->len = start;
         f->text[start] = '\0';
+        f->caret_idx = start;
     }
+    ui_field_update_rows(f);
     return true;
 }
 
@@ -520,11 +695,12 @@ static bool backspace(ui_field_t *f)
  * are still CONSUMED so a page's keymap never sees them as actions. */
 static bool num_digit(ui_field_t *f, hal_key_t key)
 {
-    if (f->len >= UI_FIELD_NUM_MAX) {
+    if (f->mode == UI_FIELD_MODE_NUM && f->len >= UI_FIELD_NUM_MAX) {
         return true;   /* a number cannot grow past UI_FIELD_NUM_MAX */
     }
-    f->text[f->len++] = (char)('0' + (key - HAL_KEY_DIGIT_0));
-    f->text[f->len] = '\0';
+    caret_clamp(f);
+    char d = (char)('0' + (key - HAL_KEY_DIGIT_0));
+    splice_insert(f, &d, 1);
     f->punct_idx = -1;
     return true;
 }
@@ -553,10 +729,18 @@ static bool num_key(ui_field_t *f, hal_key_t key, uint32_t held_ms)
         }
         return true;               /* consumed either way */
     case HAL_KEY_BACK:
-        if (f->len == 0) {
+        caret_clamp(f);
+        if (f->len == 0 || f->caret_idx == 0) {
             return false;          /* empty number: let the page leave */
         }
-        f->text[--f->len] = '\0';  /* ASCII digits: one byte, one digit */
+        int start = utf8_prev(f->text, f->caret_idx);
+        int new_len = f->len - (f->caret_idx - start);
+        memmove(f->text + start, f->text + f->caret_idx,
+                (size_t)(f->len - f->caret_idx));
+        f->len = new_len;
+        f->text[f->len] = '\0';
+        f->caret_idx = start;
+        ui_field_update_rows(f);
         return true;
     default:
         return false;              /* OK / arrows / END: the page's */
@@ -636,6 +820,44 @@ void ui_field_spell_current(ui_field_t *f)
     f->punct_idx = -1;
 }
 
+/* Punctuation table is the SOURCE OF TRUTH for the picker too (#48). */
+const char UI_FIELD_PUNCT[7] = ".,?!'-";
+
+int  ui_field_rows(const ui_field_t *f)     { return f ? f->rows : 1; }
+int  ui_field_caret(const ui_field_t *f)    { return f ? f->caret_idx : 0; }
+void ui_field_set_picker_enabled(ui_field_t *f, bool on)
+{
+    if (!f) {
+        return;
+    }
+    f->picker_enabled = on;
+    if (!on) {
+        f->picker = false;
+        f->picker_hi = 0;
+    }
+}
+
+void ui_field_picker_tap(ui_field_t *f, int idx)
+{
+    if (!f || idx < 0 || idx >= PUNCT_N) {
+        return;
+    }
+    f->picker = false;
+    punct_insert_mark(f, idx);
+    f->picker_hi = 0;
+}
+
+bool ui_field_picker_open(const ui_field_t *f) { return f ? f->picker : false; }
+int  ui_field_picker_hi(const ui_field_t *f) { return f ? f->picker_hi : 0; }
+void ui_field_set_caret(ui_field_t *f, int caret)
+{
+    if (!f) {
+        return;
+    }
+    f->caret_idx = caret;
+    caret_clamp(f);
+}
+
 /* ------------------------------------------------------------------ */
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
@@ -652,6 +874,13 @@ void ui_field_init(ui_field_t *f, t9_t *engine, const t9_dict_t *dict)
     f->mt_key = HAL_KEY__COUNT;
     f->punct_idx = -1;
     f->focused = true;   /* a field that IS the page owns the keys */
+    f->caret_idx = 0;
+    f->rows = 1;
+    f->picker = false;
+    f->picker_hi = 0;
+    /* #48: the picker is the field's `1` behavior by default. The lab page
+     * (#34 P1b demo) opts out to keep its blind cycle — see ui_fieldlab.c. */
+    f->picker_enabled = true;
 }
 
 void ui_field_set_focus(ui_field_t *f, bool focused)
@@ -688,7 +917,11 @@ void ui_field_clear(ui_field_t *f)
     }
     f->text[0] = '\0';
     f->len = 0;
+    f->caret_idx = 0;
+    f->rows = 1;
     f->punct_idx = -1;
+    f->picker = false;
+    f->picker_hi = 0;
     word_reset(f);
 }
 
@@ -746,23 +979,11 @@ void ui_field_insert(ui_field_t *f, const char *s)
     if (f->word[0]) {
         commit_word(f, false);
     }
-    if (f->len > 0 && f->text[f->len - 1] != ' ') {
-        insert_space(f);
+    caret_clamp(f);
+    if (f->caret_idx > 0 && f->text[f->caret_idx - 1] != ' ') {
+        insert_space(f);   /* space before the new text */
     }
-    int room = UI_FIELD_TEXT_MAX - f->len;
-    if (room <= 0) {
-        return;
-    }
-    size_t k = strlen(s);
-    if ((int)k > room) {
-        k = (size_t)room;
-        while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) {
-            k--;
-        }
-    }
-    memcpy(f->text + f->len, s, k);
-    f->len += (int)k;
-    f->text[f->len] = '\0';
+    splice_insert(f, s, (int)strlen(s));
 }
 
 ui_field_mode_t ui_field_mode(const ui_field_t *f)
@@ -790,8 +1011,54 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
     }
     bool consumed = true;
 
-    if (f->mode == UI_FIELD_MODE_NUM || f->mode == UI_FIELD_MODE_123) {
+    if (f->mode == UI_FIELD_MODE_NUM) {
+        return num_key(f, key, held_ms);   /* the dial: no caret movement (#48) */
+    }
+    if (f->mode == UI_FIELD_MODE_123) {
+        /* #48: caret keys work here too — 123 is a text mode, not a dial. */
+        if (key == HAL_KEY_LEFT) {
+            caret_left(f);
+            return true;
+        }
+        if (key == HAL_KEY_RIGHT) {
+            caret_right(f);
+            return true;
+        }
+        if (key == HAL_KEY_UP) {
+            caret_line(f, -1);
+            return true;
+        }
+        if (key == HAL_KEY_DOWN) {
+            caret_line(f, 1);
+            return true;
+        }
         return num_key(f, key, held_ms);
+    }
+
+    /* #48: the punctuation picker owns LEFT/RIGHT/OK while open. */
+    if (f->picker) {
+        if (key == HAL_KEY_LEFT) {
+            f->picker_hi = (f->picker_hi + PUNCT_N - 1) % PUNCT_N;
+            return consumed;
+        }
+        if (key == HAL_KEY_RIGHT) {
+            f->picker_hi = (f->picker_hi + 1) % PUNCT_N;
+            return consumed;
+        }
+        if (key == HAL_KEY_OK) {
+            int idx = f->picker_hi;
+            f->picker = false;
+            punct_insert_mark(f, idx);
+            return consumed;
+        }
+        if (key != HAL_KEY_DIGIT_1) {
+            f->picker = false;   /* any other key closes the picker */
+        }
+        /* A repeat `1` cycles the highlight — it never inserts twice. */
+        if (key == HAL_KEY_DIGIT_1) {
+            f->picker_hi = (f->picker_hi + 1) % PUNCT_N;
+            return consumed;
+        }
     }
 
     switch (key) {
@@ -814,12 +1081,23 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
         }
         break;
 
-    case HAL_KEY_DIGIT_1:               /* smart punctuation (§5.3) */
-        punct_insert(f);
+    case HAL_KEY_DIGIT_1:
+        if (f->picker_enabled) {
+            /* Open the punctuation picker (#48). */
+            if (f->word[0]) {
+                commit_word(f, false);
+            }
+            f->picker = true;
+            f->picker_hi = 0;
+        } else {
+            punct_insert(f);   /* the lab field's blind cycle (pre-#48) */
+        }
         break;
 
     case HAL_KEY_STAR:                  /* classic Next key (§6) */
-        move_highlight(f, 1);
+        if (f->word[0]) {
+            move_highlight(f, 1);
+        }
         break;
 
     case HAL_KEY_HASH:
@@ -838,16 +1116,41 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
         break;
 
     case HAL_KEY_OK:
+        if (f->picker) {
+            int idx = f->picker_hi;
+            f->picker = false;
+            punct_insert_mark(f, idx);
+            break;
+        }
         if (f->word[0]) {
             commit_word(f, true);   /* the highlighted pill (§5.1) */
         }
         break;                      /* nothing composing: nothing to accept */
 
     case HAL_KEY_LEFT:
-        move_highlight(f, -1);
+        if (f->word[0]) {
+            move_highlight(f, -1);
+        } else {
+            caret_left(f);
+        }
         break;
     case HAL_KEY_RIGHT:
-        move_highlight(f, 1);
+        if (f->word[0]) {
+            move_highlight(f, 1);
+        } else {
+            caret_right(f);
+        }
+        break;
+
+    case HAL_KEY_UP:
+        if (!f->word[0]) {
+            caret_line(f, -1);
+        }
+        break;
+    case HAL_KEY_DOWN:
+        if (!f->word[0]) {
+            caret_line(f, 1);
+        }
         break;
 
     case HAL_KEY_BACK:

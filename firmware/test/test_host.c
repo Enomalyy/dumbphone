@@ -2315,23 +2315,41 @@ static void test_field_punct(void)
     CHECK(strcmp(ui_field_text(&f), "4663 ") == 0,
           "field: space after an unknown word commits its digits");
 
-    /* `1` pulls the auto-space back, attaches the mark, re-adds the space. */
+    /* `1` opens the punctuation picker (six options). */
     field_key(&f, HAL_KEY_DIGIT_1, 3000);
+    CHECK(ui_field_picker_open(&f), "field: 1 opens the punctuation picker");
+    CHECK(f.ncand == 0, "field: the picker is not a candidate list");
+    /* OK inserts exactly the highlighted mark (first one: '.'). */
+    field_key(&f, HAL_KEY_OK, 3100);
+    CHECK(!ui_field_picker_open(&f), "field: OK closes the picker");
     CHECK(strcmp(ui_field_text(&f), "4663. ") == 0,
-          "field: 1 inserts the mark after the word");
-    /* Repeated `1` cycles in place. */
-    field_key(&f, HAL_KEY_DIGIT_1, 3100);
-    CHECK(strcmp(ui_field_text(&f), "4663, ") == 0, "field: 1 cycles the mark");
+          "field: OK inserts the highlighted mark");
+
+    /* A repeat `1` with the picker open cycles the highlight without
+     * inserting twice. */
     field_key(&f, HAL_KEY_DIGIT_1, 3200);
-    CHECK(strcmp(ui_field_text(&f), "4663? ") == 0, "field: 1 cycles again");
-    /* Any other key resets the cycle. */
-    field_key(&f, HAL_KEY_DIGIT_2, 3300);
-    CHECK(strcmp(ui_field_text(&f), "4663? ") == 0,
-          "field: a digit does not disturb committed text");
-    field_key(&f, HAL_KEY_DIGIT_0, 3400);
-    field_key(&f, HAL_KEY_DIGIT_1, 3500);
-    CHECK(strcmp(ui_field_text(&f), "4663? 2. ") == 0,
-          "field: after a new word, 1 starts at the first mark again");
+    CHECK(ui_field_picker_open(&f), "field: 1 opens the picker again");
+    CHECK(ui_field_picker_hi(&f) == 0, "field: picker highlight starts at the first mark");
+    field_key(&f, HAL_KEY_DIGIT_1, 3300);
+    CHECK(ui_field_picker_hi(&f) == 1,
+          "field: a repeat 1 cycles the highlight, not the insert");
+    CHECK(strcmp(ui_field_text(&f), "4663. ") == 0,
+          "field: no mark inserted while cycling");
+
+    /* RIGHT then OK inserts the third mark ('?') — picker marks never
+     * replace an earlier mark (the cycle is gone). */
+    field_key(&f, HAL_KEY_RIGHT, 3400);
+    CHECK(ui_field_picker_hi(&f) == 2, "field: RIGHT moves the picker highlight");
+    field_key(&f, HAL_KEY_OK, 3500);
+    CHECK(!ui_field_picker_open(&f), "field: OK closes the picker after the move");
+    CHECK(strcmp(ui_field_text(&f), "4663.? ") == 0,
+          "field: OK inserts the highlighted mark");
+
+    /* Any other key closes the picker and acts normally. */
+    field_key(&f, HAL_KEY_DIGIT_1, 3600);
+    CHECK(ui_field_picker_open(&f), "field: 1 opens the picker again");
+    field_key(&f, HAL_KEY_DIGIT_2, 3700);
+    CHECK(!ui_field_picker_open(&f), "field: another key closes the picker");
 }
 
 
@@ -2915,6 +2933,103 @@ static void test_search(void)
 /* the name's T9 key.                                                  */
 /* ------------------------------------------------------------------ */
 
+/* #48: the box grows a line at a time and stops at the cap. */
+static void test_field_rows_cap(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+
+    /* One line: a short message. */
+    ui_field_insert(&f, "hello");
+    CHECK(ui_field_rows(&f) == 1, "field-rows: short text is one line");
+
+    /* Four lines at the fixed chars-per-line estimate: no cap yet. */
+    char buf[300];
+    int n = 0;
+    while (n < 4 * UI_FIELD_CHARS_PER_LINE - 2 && n < (int)sizeof buf - 1) {
+        buf[n++] = 'a';
+    }
+    buf[n] = '\0';
+    ui_field_clear(&f);
+    ui_field_insert(&f, buf);
+    CHECK(ui_field_rows(&f) == 4, "field-rows: 4 lines, no cap yet");
+
+    /* Over the cap: rows stops at UI_FIELD_MAX_ROWS. */
+    int n2 = 0;
+    while (n2 < UI_FIELD_TEXT_MAX) {
+        buf[n2] = 'b';
+        n2++;
+    }
+    buf[n2] = '\0';
+    ui_field_clear(&f);
+    ui_field_insert(&f, buf);
+    CHECK(ui_field_rows(&f) == UI_FIELD_MAX_ROWS, "field-rows: rows stop at the cap");
+}
+
+/* #48: with no word composing, LEFT/RIGHT move the caret and a digit then
+ * inserts at the caret; while a word composes, LEFT/RIGHT keep selecting
+ * the candidate and leave the caret alone. */
+static void test_field_caret_insert(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    /* Literal mode: the digit inserts itself, no T9 composing word. */
+    ui_field_set_mode(&f, UI_FIELD_MODE_123);
+
+    /* Commit text directly: "ab" with the caret between a and b. */
+    memcpy(f.text, "ab", 3);
+    f.len = 2;
+    f.caret_idx = 1;
+    f.rows = 1;
+    ui_field_set_caret(&f, 1);
+
+    /* LEFT alone: caret 1 -> 0 (nothing to the left). */
+    field_key(&f, HAL_KEY_LEFT, 100);
+    CHECK(ui_field_caret(&f) == 0, "field-caret: LEFT to the start");
+    /* A digit inserts at the caret (not at the end). */
+    field_key(&f, HAL_KEY_DIGIT_7, 200);
+    CHECK(strcmp(ui_field_text(&f), "7ab") == 0,
+          "field-caret: a digit inserts at the caret");
+    CHECK(ui_field_caret(&f) == 1, "field-caret: caret advanced past the digit");
+
+    /* RIGHT: caret moves to the end of "7ab". */
+    field_key(&f, HAL_KEY_RIGHT, 300);
+    field_key(&f, HAL_KEY_RIGHT, 310);
+    field_key(&f, HAL_KEY_RIGHT, 320);
+    CHECK(ui_field_caret(&f) == 3, "field-caret: RIGHT at the end does nothing");
+
+    /* While a word composes, LEFT/RIGHT never move the caret. */
+    ui_field_t f2;
+    ui_field_init(&f2, NULL, NULL);
+    memcpy(f2.text, "xy", 3);
+    f2.len = 2;
+    f2.caret_idx = 2;
+    f2.rows = 1;
+    CHECK(field_key(&f2, HAL_KEY_DIGIT_9, 100), "field-caret: 9 opens a composing word");
+    CHECK(strcmp(ui_field_word(&f2), "9") == 0,
+          "field-caret: the word composes from raw digits");
+    int caret_before = ui_field_caret(&f2);
+    CHECK(field_key(&f2, HAL_KEY_LEFT, 200), "field-caret: LEFT while composing is consumed");
+    CHECK(ui_field_caret(&f2) == caret_before,
+          "field-caret: LEFT while composing does NOT move the caret");
+}
+
+/* #48: the punctuation picker is six options; a second 1 with the picker
+ * open cycles the highlight instead of inserting. */
+static void test_field_picker_cycle(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    field_key(&f, HAL_KEY_DIGIT_1, 100);
+    CHECK(ui_field_picker_open(&f), "field-picker: 1 opens the picker");
+    for (int i = 0; i < UI_FIELD_PUNCT_N; i++) {
+        CHECK(f.picker_hi == (i % UI_FIELD_PUNCT_N),
+              "field-picker: highlight wraps through the table");
+        field_key(&f, HAL_KEY_DIGIT_1, 200 + (uint32_t)i);
+    }
+    CHECK(ui_field_text(&f)[0] == '\0', "field-picker: no mark inserted while cycling");
+}
+
 static void test_field_numeric(void)
 {
     t9_t e;
@@ -3043,6 +3158,9 @@ int main(void)
     test_key_repeat();
     test_model_chats();
     test_search();
+    test_field_rows_cap();
+    test_field_caret_insert();
+    test_field_picker_cycle();
     test_field_numeric();
     test_dial_matches();
     test_message_ts();

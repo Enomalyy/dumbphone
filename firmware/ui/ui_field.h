@@ -48,6 +48,13 @@ extern "C" {
 #endif
 
 #define UI_FIELD_TEXT_MAX  240   /* bytes of committed text (UTF-8)      */
+/* #48: the box grows a line at a time and stops at this cap ("halfway up
+ * the screen" at 320x480); the line-height step and the chars-per-line
+ * heuristic live here so the state machine can size the box without LVGL. */
+#define UI_FIELD_PUNCT_N    6   /* punctuation options in the picker (#48) */
+#define UI_FIELD_MAX_ROWS   5
+#define UI_FIELD_LINE_H     20   /* px per wrapped line                   */
+#define UI_FIELD_CHARS_PER_LINE 26 /* coarse wrap estimate for the d-pad  */
 #define UI_FIELD_PILLS       4   /* ribbon slots (design note §10 q2: 3
                                   * on a 320-px panel — 4 fits at 73 px,
                                   * all >= 42 px tall)                  */
@@ -110,6 +117,19 @@ typedef struct ui_field {
 
     int  punct_idx;          /* '1' cycle position, -1 = not cycling   */
 
+    /* #48: the caret — a byte index into committed text. Everything inserts
+     * here; the caret defaults to the end of the committed text. */
+    int  caret_idx;
+    /* #48: line count for the grown box (estimated from the buffer, capped
+     * at UI_FIELD_MAX_ROWS; the view measures the boxes exactly). */
+    int  rows;
+    /* #48: the punctuation picker (`1`) — open, and the highlighted cap. */
+    bool picker;
+    int  picker_hi;
+    /* #48: is the picker the field's `1` behavior? The compose row (and the
+     * search box) opt in; the lab/demo field keeps the blind cycle. */
+    bool picker_enabled;
+
     /* Focus (#29): a page with more than one target draws the caret only
      * while the field holds the keys, and reserves only the height the
      * ribbon actually takes. Defaults keep the lab page's look. */
@@ -132,6 +152,13 @@ typedef struct ui_field {
     lv_obj_t *pill[UI_FIELD_PILLS];
     lv_obj_t *pill_lbl[UI_FIELD_PILLS];
     lv_obj_t *ind;   /* the n/N indicator strip (#44) */
+
+    /* The scratch label used to measure the caret's wrapped position (#48). */
+    lv_obj_t *scratch;
+
+    /* #48: the punctuation picker caps (six, built hidden). */
+    lv_obj_t *cap[UI_FIELD_PUNCT_N];
+    lv_obj_t *cap_lbl[UI_FIELD_PUNCT_N];
 } ui_field_t;
 
 /* Bind the engine/dictionary and clear the buffer. Call before build. */
@@ -192,6 +219,8 @@ void ui_field_insert(ui_field_t *f, const char *s);
 /* Accessors for the harness page and the host tests. */
 ui_field_mode_t ui_field_mode(const ui_field_t *f);
 bool            ui_field_spelling(const ui_field_t *f);
+void ui_field_set_picker_enabled(ui_field_t *f, bool on);
+
 int             ui_field_ndigits(const ui_field_t *f);
 int             ui_field_ncand(const ui_field_t *f);
 int             ui_field_exact_count(const ui_field_t *f);
@@ -230,6 +259,23 @@ void ui_field_set_tap_cb(ui_field_t *f, ui_field_tap_cb cb, void *user);
  * caller owns the string (a literal); NULL clears it. */
 void ui_field_set_placeholder(ui_field_t *f, const char *text);
 
+/* #48: the field's current line count (capped at UI_FIELD_MAX_ROWS).
+ * The view calls ui_field_update_rows() before reading it. */
+int ui_field_rows(const ui_field_t *f);
+
+/* #48: re-derive the line estimate from the buffer (call before reading
+ * ui_field_rows()/ui_field_height() after any edit). */
+void ui_field_update_rows(ui_field_t *f);
+/* #48: the caret (a byte index into committed text) and its clamp. */
+int  ui_field_caret(const ui_field_t *f);
+void ui_field_set_caret(ui_field_t *f, int caret);
+/* #48: the punctuation picker state. */
+bool ui_field_picker_open(const ui_field_t *f);
+int  ui_field_picker_hi(const ui_field_t *f);
+/* Tap a picker cap (#48): closes the picker and inserts the mark in place. */
+void ui_field_picker_tap(ui_field_t *f, int idx);
+/* The punctuation table is the picker's source of truth; callers mirror it. */
+extern const char UI_FIELD_PUNCT[];
 /* Theme / font / geometry changes: restyle in place, or re-lay out after the
  * content area moved (spec §14.9). Both are no-ops before build. */
 void ui_field_restyle(ui_field_t *f);

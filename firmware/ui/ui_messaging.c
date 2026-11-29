@@ -461,6 +461,7 @@ static void build_search(void)
     /* The phone's one engine (ui_typing): a word learned in the lab page is
      * a candidate here, and the language choice is shared. */
     ui_field_init(&g_search, ui_typing_engine(), ui_typing_dict());
+    ui_field_set_picker_enabled(&g_search, true);   /* #48 picker (free) */
     ui_field_build(&g_search, ui_list_root(g_chat), SEARCH_INSET_X,
                    ui_list_head_y(g_chat), UI_PANEL_W - 2 * SEARCH_INSET_X);
     ui_field_set_tap_cb(&g_search, on_search_tap, NULL);

@@ -11,6 +11,8 @@
 #include "ui_field_internal.h"
 
 #include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
 
 #include "ui_text.h"
 #include "ui_theme.h"
@@ -27,15 +29,53 @@
 
 /* Metrics (design note §5.1: pills are 42-48 px tall and generous). */
 #define FIELD_PAD_X     10
-#define FIELD_BOX_H     44
+#define FIELD_BOX_H     44   /* the one-line footprint; grown boxes are
+                                FIELD_BOX_H + (rows-1) * UI_FIELD_LINE_H */
 #define FIELD_GAP_Y     8
 #define PILL_H          44
 #define PILL_INSET_X    8
 #define PILL_GAP        4
 #define CARET_W         2
 #define CARET_H         18
+#define CARET_X_GAP     2
 
 #define ADD_LABEL       "+ ADD"
+
+static void field_sync(ui_field_t *f);
+static void on_cap_tap(lv_event_t *e);
+/* #48: the ribbon shows the six picker caps instead of the candidate pills. */
+static void paint_picker(ui_field_t *f)
+{
+    int w = lv_obj_get_width(f->ribbon);
+    int n = UI_FIELD_PUNCT_N;
+    int inner = w - 2 * PILL_INSET_X;
+    int cap_w = (inner - (n - 1) * PILL_GAP) / n;
+    for (int i = 0; i < n; i++) {
+        lv_obj_remove_flag(f->cap[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_size(f->cap[i], cap_w, PILL_H);
+        lv_obj_set_pos(f->cap[i], PILL_INSET_X + i * (cap_w + PILL_GAP), 0);
+        lv_obj_set_style_bg_color(f->cap[i],
+                                  i == f->picker_hi ? C_HIGHLIGHT : C_SURFACE, 0);
+        lv_obj_set_style_bg_opa(f->cap[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(f->cap[i],
+                                      i == f->picker_hi ? C_ACCENT_ALT : C_BORDER, 0);
+        lv_obj_set_style_border_width(f->cap[i], 2, 0);
+        char buf[4];
+        buf[0] = UI_FIELD_PUNCT[i];   /* single-byte marks today */
+        buf[1] = '\0';
+        ui_text_set(f->cap_lbl[i], buf);
+        lv_obj_set_width(f->cap_lbl[i], cap_w - 4);
+        lv_obj_center(f->cap_lbl[i]);
+        lv_obj_set_style_text_color(f->cap_lbl[i],
+                                    i == f->picker_hi ? C_ON_HI : C_TEXT, 0);
+        lv_obj_remove_flag(f->cap_lbl[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    /* Hide the candidate pills and the indicator strip. */
+    for (int i = 0; i < UI_FIELD_PILLS; i++) {
+        lv_obj_add_flag(f->pill[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_add_flag(f->ind, LV_OBJ_FLAG_HIDDEN);
+}
 
 static void pill_apply(ui_field_t *f, int i, const char *label, bool shown,
                        bool sel, lv_color_t fg)
@@ -56,10 +96,121 @@ static void pill_apply(ui_field_t *f, int i, const char *label, bool shown,
     lv_obj_set_style_text_color(f->pill_lbl[i], sel ? C_ON_HI : fg, 0);
 }
 
+/* #48: measure the wrapped position of the caret. Walks the committed text
+ * (plus the composing word) once, recording the x and the line index of the
+ * caret byte. Returns the caret's line index; *x is the caret's x offset. */
+static int caret_line_and_x(ui_field_t *f, int32_t *x, const char *text, int caret_byte)
+{
+    if (!f->scratch) {
+        f->scratch = lv_label_create(f->root);
+        lv_obj_set_style_text_font(f->scratch, ui_font_body_l(), 0);
+        lv_label_set_long_mode(f->scratch, LV_LABEL_LONG_CLIP);
+        /* width left auto so a single-char probe measures its real width */
+        /* visible but fully transparent: we only need its measured width */
+        lv_obj_set_style_text_opa(f->scratch, LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_clear_flag(f->scratch, LV_OBJ_FLAG_CLICKABLE);
+    }
+    int max_w = lv_obj_get_width(f->root) - 2 * FIELD_PAD_X;
+    const char *s = text;
+    int line = 0;
+    int x_line = FIELD_PAD_X;
+    int i = 0;
+    int caret_line = 0;
+    int caret_x = FIELD_PAD_X;
+    while (s[i]) {
+        size_t k = 1;
+        while ((unsigned char)s[i + k] && ((unsigned char)s[i + k] & 0xC0) == 0x80) {
+            k++;
+        }
+        char one[8];
+        memcpy(one, s + i, k);
+        one[k] = '\0';
+        lv_label_set_text(f->scratch, one);
+        lv_obj_update_layout(f->scratch);
+        int w = lv_obj_get_width(f->scratch);
+        if (i == caret_byte) {
+            caret_line = line;
+            caret_x = x_line;
+        }
+        if (x_line + w > max_w && w <= max_w) {
+            line++;
+            x_line = FIELD_PAD_X + w;
+        } else {
+            x_line += w;
+        }
+        i += (int)k;
+    }
+    if (caret_byte >= (int)strlen(text)) {
+        caret_line = line;
+        caret_x = x_line;
+    }
+    if (x) {
+        *x = caret_x;
+    }
+    return caret_line;
+}
+
 static void field_sync(ui_field_t *f)
 {
     if (!f->root) {
         return;
+    }
+
+    /* #48: the box grows with the text, capped at five rows — measured,
+     * not estimated, so a tall line never clips. The line count is derived
+     * from the measured label height, so a fresh edit never looks one row. */
+    ui_field_update_rows(f);
+    int inner = lv_obj_get_width(f->box) - 2 * FIELD_PAD_X;
+    int rows = 1;
+    int content_h = 0;
+    int box_h = 0;
+    if (f->text[0] || f->word[0]) {
+        char buf2[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
+        snprintf(buf2, sizeof buf2, "%s%s", f->text, f->word);
+        lv_point_t sz;
+        lv_text_get_size(&sz, buf2, ui_font_body_l(), 0, 0, inner, 0);
+        content_h = sz.y;
+        int measured_rows = (content_h > 0) ? content_h / 24 : 1;   /* 24px per line */
+        if (measured_rows < 1) {
+            measured_rows = 1;
+        }
+        rows = measured_rows;
+        /* A one-line box keeps the pre-wrap footprint exactly; a grown
+         * box fits the measured content, capped at five rows. */
+        box_h = (rows < 2) ? FIELD_BOX_H : 24 + content_h;
+        int cap = FIELD_BOX_H + (UI_FIELD_MAX_ROWS - 1) * UI_FIELD_LINE_H;
+        if (box_h > cap) {
+            box_h = cap;
+        }
+    } else {
+        box_h = FIELD_BOX_H;
+    }
+    if (rows < 1) {
+        rows = 1;
+    }
+    if (box_h <= 0) {
+        box_h = FIELD_BOX_H;
+    }
+    lv_obj_set_height(f->box, box_h);
+    lv_obj_set_pos(f->line, FIELD_PAD_X, 12);
+    if (rows > 1) {
+        /* Grown box: measured content, fully laid out — the box is the
+         * scroll clip, not the label, so the text never clips. */
+        lv_obj_set_size(f->line, inner, content_h);
+        lv_label_set_long_mode(f->line, LV_LABEL_LONG_WRAP);
+    } else {
+        /* Auto sizing keeps the one-line path byte-identical to the
+         * pre-wrap layout. */
+        lv_obj_remove_style(f->line, NULL, LV_STYLE_WIDTH | LV_STYLE_HEIGHT);
+        lv_label_set_long_mode(f->line, LV_LABEL_LONG_CLIP);
+    }
+    lv_obj_set_height(f->root, 0);   /* recomputed below */
+
+    /* #48: scrollable once the content can outgrow the box. */
+    if (rows > 1 && (24 + content_h) > box_h) {
+        lv_obj_add_flag(f->box, LV_OBJ_FLAG_SCROLLABLE);
+    } else {
+        lv_obj_remove_flag(f->box, LV_OBJ_FLAG_SCROLLABLE);
     }
 
     /* The placeholder: shown only while the line is empty (committed text
@@ -79,15 +230,25 @@ static void field_sync(ui_field_t *f)
         lv_obj_add_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
     }
     lv_obj_set_height(f->root, ui_field_height(f));
+    lv_obj_set_pos(f->ribbon, 0, box_h + FIELD_GAP_Y);
     if (ui_field_ribbon_shown(f)) {
         lv_obj_remove_flag(f->ribbon, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(f->ribbon, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* The text line: committed text, then the word being composed. */
+    /* The text line: committed text, then the word being composed. The
+     * caret sits at the end of the composition while one is open; only when
+     * nothing is composing does it live in the committed text. */
     char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
-    snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
+    int caret_byte;
+    if (f->word[0]) {
+        snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
+        caret_byte = (int)strlen(buf);
+    } else {
+        snprintf(buf, sizeof buf, "%s", f->text);
+        caret_byte = f->caret_idx;
+    }
     ui_text_set(f->line, buf);
     lv_obj_update_layout(f->line);
 
@@ -98,12 +259,62 @@ static void field_sync(ui_field_t *f)
         lv_obj_add_flag(f->hint, LV_OBJ_FLAG_HIDDEN);
     }
 
-    int text_w = lv_obj_get_width(f->line);
-    int cx = (ui_text_base_dir(buf) == LV_BASE_DIR_RTL)
-                 ? FIELD_PAD_X - CARET_W - 2   /* logical end is the left */
-                 : FIELD_PAD_X + text_w + 2;
-    lv_obj_set_pos(f->caret, cx, (FIELD_BOX_H - CARET_H) / 2);
+    /* The caret: its x and line come from the wrapped text, not from a
+     * flat width — except a single-line box, which keeps the pre-wrap
+     * flat-width math so its frames stay pixel-identical. */
+    bool rtl = ui_text_base_dir(buf) == LV_BASE_DIR_RTL;
+    int caret_line = 0;
+    if (rows == 1 && !rtl) {
+        int text_w = lv_obj_get_width(f->line);
+        int cx = FIELD_PAD_X + text_w + CARET_X_GAP;
+        lv_obj_set_pos(f->caret, cx, (FIELD_BOX_H - CARET_H) / 2);
+    } else {
+        int32_t caret_x_px = 0;
+        caret_line = caret_line_and_x(f, &caret_x_px, buf, caret_byte);
+        int line_h = (rows > 0 && content_h > 0) ? content_h / rows : UI_FIELD_LINE_H;
+        int caret_y = 12 + caret_line * line_h + (line_h - CARET_H) / 2;
+        int caret_x = caret_x_px;
+        if (rtl) {
+            /* RTL: the caret sits to the left of the logical end */
+            int inner_w = lv_obj_get_width(f->line);
+            caret_x = inner_w - (caret_x_px - FIELD_PAD_X) - FIELD_PAD_X - CARET_W - 2;
+        }
+        lv_obj_set_pos(f->caret, caret_x, caret_y);
+    }
 
+    /* Keep the caret inside the visible part of a capped box. */
+    if (rows > 1 && (24 + content_h) > box_h) {
+        int line_h = (rows > 0 && content_h > 0) ? content_h / rows : UI_FIELD_LINE_H;
+        int caret_top = 12 + caret_line * line_h;
+        int content_full = 24 + content_h;
+        int view_h = box_h;
+        int target = caret_top - view_h + line_h + 12;
+        if (target < 0) {
+            target = 0;
+        }
+        int max_target = content_full - view_h;
+        if (max_target < 0) {
+            max_target = 0;
+        }
+        if (target > max_target) {
+            target = max_target;
+        }
+        lv_obj_scroll_to(f->box, 0, target, 0);
+    }
+
+    /* The ribbon: when the punctuation picker is open, the caps replace
+     * the candidate pills. */
+    if (f->picker) {
+        paint_picker(f);
+        lv_obj_set_height(f->root, ui_field_height(f));
+        return;
+    }
+
+    /* Caps hidden (picker closed). */
+    for (int i = 0; i < UI_FIELD_PUNCT_N; i++) {
+        lv_obj_add_flag(f->cap[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(f->cap_lbl[i], LV_OBJ_FLAG_HIDDEN);
+    }
     /* The ribbon: a window of UI_FIELD_PILLS candidates starting at the page
      * containing the highlight. When the set spills past one page and the
      * highlight is on a later page, the ribbon drops the 4th pill to a tiny
@@ -166,13 +377,107 @@ static void on_line_tap(lv_event_t *e)
         return;
     }
     ui_field_t *f = (ui_field_t *)lv_event_get_user_data(e);
-    if (f && f->tap_cb) {
+    if (!f) {
+        return;
+    }
+    /* #48: tap-to-place-caret. Map the tap x to the nearest codepoint
+     * boundary (the caret byte index). */
+    lv_indev_t *indev = lv_event_get_indev(e);
+    lv_point_t p;
+    lv_indev_get_point(indev, &p);
+    lv_area_t local;
+    lv_obj_get_coords(f->box, &local);
+    int rel_x = p.x - local.x1;
+
+    char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
+    snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
+    size_t n = strlen(buf);
+
+    if (!f->scratch) {
+        f->scratch = lv_label_create(f->root);
+        lv_obj_set_style_text_font(f->scratch, ui_font_body_l(), 0);
+        lv_label_set_long_mode(f->scratch, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(f->scratch, lv_obj_get_width(f->root) - 2 * FIELD_PAD_X);
+        /* visible but fully transparent: we only need its measured width */
+        lv_obj_set_style_text_opa(f->scratch, LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_clear_flag(f->scratch, LV_OBJ_FLAG_CLICKABLE);
+    }
+    int max_w = lv_obj_get_width(f->scratch);
+
+    /* Pass 1: per-boundary pixel x, and a boundary index -> byte map. */
+    int bytes[512];
+    int xps[512];
+    int nb = 0;
+    bytes[nb] = 0;
+    xps[nb] = FIELD_PAD_X;
+    nb++;
+    int x_line = FIELD_PAD_X;
+    int i = 0;
+    while (i < (int)n) {
+        int k = 1;
+        while ((unsigned char)buf[i + k] && ((unsigned char)buf[i + k] & 0xC0) == 0x80) {
+            k++;
+        }
+        char one[8];
+        memcpy(one, buf + i, k);
+        one[k] = '\0';
+        lv_label_set_text(f->scratch, one);
+        lv_obj_update_layout(f->scratch);
+        int w = lv_obj_get_width(f->scratch);
+        if (x_line + w > max_w && w <= max_w) {
+            x_line = FIELD_PAD_X + w;
+        } else {
+            x_line += w;
+        }
+        i += k;
+        if (nb < 512) {
+            bytes[nb] = i;
+            xps[nb] = x_line;
+            nb++;
+        }
+    }
+
+    /* Pass 2: nearest boundary. */
+    int best_b = 0;
+    int best_d = INT32_MAX;
+    for (int j = 0; j < nb; j++) {
+        int d = abs(xps[j] - rel_x);
+        if (d < best_d) {
+            best_d = d;
+            best_b = j;
+        }
+    }
+    ui_field_set_caret(f, bytes[best_b]);
+    field_sync(f);
+    if (f->tap_cb) {
         f->tap_cb(f, f->tap_user);
     }
 }
-
 /* Tapping a pill commits it and its space (§5.1); tapping "+ ADD" takes the
  * word over for spelling (§5.2's touch entry). */
+/* #48: tapping a picker cap inserts that mark in place. */
+static void on_cap_tap(lv_event_t *e)
+{
+    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+        return;
+    }
+    lv_obj_t *cap = lv_event_get_current_target(e);
+    ui_field_t *f = (ui_field_t *)lv_event_get_user_data(e);
+    if (!f) {
+        return;
+    }
+    for (int i = 0; i < UI_FIELD_PUNCT_N; i++) {
+        if (f->cap[i] == cap) {
+            ui_field_picker_tap(f, i);
+            field_sync(f);
+            if (f->tap_cb) {
+                f->tap_cb(f, f->tap_user);
+            }
+            return;
+        }
+    }
+}
+
 static void on_pill_tap(lv_event_t *e)
 {
     if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
@@ -259,6 +564,27 @@ void ui_field_build(ui_field_t *f, lv_obj_t *parent, int x, int y, int w)
     lv_obj_set_pos(f->ribbon, 0, FIELD_BOX_H + FIELD_GAP_Y);
     lv_obj_remove_flag(f->ribbon, LV_OBJ_FLAG_SCROLLABLE);
 
+    /* The picker caps (#48): six tappable punctuation caps across the
+     * ribbon rect, built hidden. */
+    for (int i = 0; i < UI_FIELD_PUNCT_N; i++) {
+        lv_obj_t *cap = lv_obj_create(f->ribbon);
+        lv_obj_set_style_radius(cap, 0, 0);
+        lv_obj_set_style_pad_all(cap, 0, 0);
+        lv_obj_remove_flag(cap, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(cap, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_event_cb(cap, on_cap_tap, LV_EVENT_RELEASED, f);
+        f->cap[i] = cap;
+
+        lv_obj_t *cl = lv_label_create(cap);
+        lv_obj_set_style_text_font(cl, ui_font_body_m(), 0);
+        lv_obj_set_style_pad_all(cl, 0, 0);
+        lv_label_set_long_mode(cl, LV_LABEL_LONG_CLIP);
+        lv_obj_set_style_text_align(cl, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_remove_flag(cl, LV_OBJ_FLAG_CLICKABLE);
+        ui_text_set(cl, " ");
+        f->cap_lbl[i] = cl;
+    }
+
     int inner = w - 2 * PILL_INSET_X;
     int pill_w = (inner - (UI_FIELD_PILLS - 1) * PILL_GAP) / UI_FIELD_PILLS;
     for (int i = 0; i < UI_FIELD_PILLS; i++) {
@@ -294,10 +620,52 @@ void ui_field_build(ui_field_t *f, lv_obj_t *parent, int x, int y, int w)
     field_sync(f);
 }
 
+/* #48: the grown box height is measured, not estimated — the text may wrap
+ * taller or narrower than the coarse char-count estimate. Capped to five
+ * rows; the view never exceeds that. The single-line and compact footprints
+ * stay byte-identical to the pre-wrap build. */
+static int field_box_height(const ui_field_t *f)
+{
+    if (!f || !f->root) {
+        return FIELD_BOX_H;
+    }
+    char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
+    snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
+    int max_w = lv_obj_get_width(f->root) - 2 * FIELD_PAD_X;
+    if (max_w < 1) {
+        max_w = 1;
+    }
+    lv_point_t sz = {0, 0};
+    lv_text_get_size(&sz, buf, ui_font_body_l(), 0, 0, max_w, 0);
+    int content_h = sz.y;
+    int rows = (content_h > 0) ? content_h / 24 : 1;   /* 24px per line */
+    if (rows < 1) {
+        rows = 1;
+    }
+    /* A one-line box keeps the pre-wrap footprint exactly; a grown box
+     * fits the actual wrapped content (capped at five rows). */
+    int box = (rows < 2) ? FIELD_BOX_H : 24 + content_h;
+    int cap = FIELD_BOX_H + (UI_FIELD_MAX_ROWS - 1) * UI_FIELD_LINE_H;
+    if (box > cap) {
+        box = cap;
+    }
+    if (box < FIELD_BOX_H) {
+        box = FIELD_BOX_H;
+    }
+    return box;
+}
+
 int ui_field_height(const ui_field_t *f)
 {
-    return ui_field_ribbon_shown(f) ? FIELD_BOX_H + FIELD_GAP_Y + PILL_H
-                                    : FIELD_BOX_H;
+    if (!f) {
+        return FIELD_BOX_H;
+    }
+    /* The view measures the box; keep the estimate fresh first. A const
+     * view pointer is logically read-only, but ui_field_update_rows only
+     * rewrites the derived row count, which is harmless to refresh here. */
+    ui_field_update_rows((ui_field_t *)f);
+    int box = field_box_height(f);
+    return ui_field_ribbon_shown(f) ? box + FIELD_GAP_Y + PILL_H : box;
 }
 
 void ui_field_move(ui_field_t *f, int x, int y)
