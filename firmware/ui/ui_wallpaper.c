@@ -440,6 +440,7 @@ static void gen_city(uint8_t *grid, int W, int H, double t);
 static void gen_ember(uint8_t *grid, int W, int H, double t);
 static void gen_cinders(uint8_t *grid, int W, int H, double t);
 static void gen_servershed(uint8_t *grid, int W, int H, double t);
+static void gen_battlestation(uint8_t *grid, int W, int H, double t);
 static void aur_ridge(double xx, const double peaks[][4], int n, double freq,
                       double (*fn)(double), double *out_y, double *out_x0, double *out_y0)
 {
@@ -569,6 +570,8 @@ uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed)
         gen_cinders(grid, 80, 120, t);
     } else if (type == UI_WP_SERVERSHED) {
         gen_servershed(grid, 80, 120, t);
+    } else if (type == UI_WP_BATTLESTATION) {
+        gen_battlestation(grid, 80, 120, t);
     } else {
         return 0;
     }
@@ -667,6 +670,7 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
     bool full_ember = (wt == UI_WP_EMBER) && full_ok;
     bool full_cinders = (wt == UI_WP_CINDERS) && full_ok;
     bool full_servershed = (wt == UI_WP_SERVERSHED) && full_ok;
+    bool full_battlestation = (wt == UI_WP_BATTLESTATION) && full_ok;
     bool full_aurora = (wt == UI_WP_ARABIAN_NIGHTS) && full_ok;
     if (full_city) {
         gen_city(full_grid, gx, gy, (double)now / 1000.0);
@@ -676,6 +680,8 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
         gen_cinders(full_grid, gx, gy, (double)now / 1000.0);
     } else if (full_servershed) {
         gen_servershed(full_grid, gx, gy, (double)now / 1000.0);
+    } else if (full_battlestation) {
+        gen_battlestation(full_grid, gx, gy, (double)now / 1000.0);
     } else if (full_aurora) {
         gen_aurora(full_grid, gx, gy, (double)now / 1000.0);
     }
@@ -695,7 +701,7 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
                 c = osc_cell(gx, gy, quiet, x, y, seed, now);
             } else if (wt == UI_WP_PET) {
                 c = pet_cell(gx, gy, quiet, x, y, seed, now);
-            } else if (wt == UI_WP_CITY || wt == UI_WP_EMBER || wt == UI_WP_CINDERS || wt == UI_WP_SERVERSHED || wt == UI_WP_ARABIAN_NIGHTS) {
+            } else if (wt == UI_WP_CITY || wt == UI_WP_EMBER || wt == UI_WP_CINDERS || wt == UI_WP_SERVERSHED || wt == UI_WP_ARABIAN_NIGHTS || wt == UI_WP_BATTLESTATION) {
                 if (full_ok) {
                     c = (full_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
                         : (full_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
@@ -736,6 +742,7 @@ static const char *name_for(ui_wp_type_t t)
     case UI_WP_EMBER: return "EMBER";
     case UI_WP_CINDERS: return "CINDERS";
     case UI_WP_SERVERSHED: return "SERVERSHED";
+    case UI_WP_BATTLESTATION: return "BATTLESTATION";
     case UI_WP_ARABIAN_NIGHTS: return "ARABIAN NIGHTS";
     default:             return "NONE";
     }
@@ -769,7 +776,7 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
     uint32_t seed = seed_day();
 
     ui_wp_type_t wt2 = ui_wallpaper_get();
-    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET || wt2 == UI_WP_ARABIAN_NIGHTS || wt2 == UI_WP_CITY || wt2 == UI_WP_EMBER || wt2 == UI_WP_SERVERSHED) {
+    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET || wt2 == UI_WP_ARABIAN_NIGHTS || wt2 == UI_WP_CITY || wt2 == UI_WP_EMBER || wt2 == UI_WP_SERVERSHED || wt2 == UI_WP_BATTLESTATION) {
         /* Full-canvas redraw on any tick: clouds drift every 2 s, stars
          * toggle every 6 s, so a frame of cells can never be known-identical
          * ahead of time. The changed region is the whole canvas — honest. */
@@ -1421,6 +1428,337 @@ static void gen_servershed(uint8_t *grid, int W, int H, double t)
         }
     }
 }
+
+
+/* ---------------------------------------------------------------------- */
+/* BATTLESTATION — retro_lab.py port (#54)                              */
+/* ---------------------------------------------------------------------- */
+
+static const char BT_DOG[13][17] = {
+    "...11111111....",
+    "..1122222211...",
+    ".121222222121..",
+    ".121202220121..",
+    ".121202220121..",
+    ".111222122111..",
+    "...12222221....",
+    "..1222222221...",
+    "..1222222221...",
+    "..12222222211..",
+    "..1221222121...",
+    "..1221222121...",
+    "...11111111....",
+};
+static const char BT_QMARK[5][4] = {
+    "333",
+    "..3",
+    ".33",
+    "...",
+    ".3.",
+};
+static const char BT_HEART[4][6] = {
+    "33.33",
+    "33333",
+    ".333.",
+    "..3..",
+};
+
+static uint32_t bt_h(uint32_t n)
+{
+    /* Python _h(): all uint32, mod 2^32. */
+    n = ((n ^ 61u) ^ (n >> 16)) * 9u & 0xFFFFFFFFu;
+    n = (n ^ (n >> 4)) * 0x27D4EB2Du & 0xFFFFFFFFu;
+    return n ^ (n >> 15);
+}
+
+static int bt_floordiv(int a, int b)
+{
+    int q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) q--;
+    return q;
+}
+
+static void bt_rect(uint8_t *grid, int W, int H, int x0, int y0, int x1, int y1,
+                    uint8_t edge, uint8_t body)
+{
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            if (x >= 0 && x < W && y >= 0 && y < H)
+                grid[y * W + x] = (x == x0 || x == x1 || y == y0 || y == y1) ? edge : body;
+        }
+    }
+}
+
+static void gen_battlestation(uint8_t *grid, int W, int H, double t)
+{
+    int ms = (int)(t * 1000.0);
+    if (t < 0.0) ms--;
+    for (int y = 0; y < H; y++) {
+        uint8_t fill = (y >= 101) ? 1 : 0;
+        for (int x = 0; x < W; x++) grid[y * W + x] = fill;
+    }
+    if (W < 80 || H < 120) return;
+
+    /* Room frame: quiet top band (0..17), ceiling header (18..20), wall (18..98) with seams,
+     * 2 px index-0 shadow (99..100), flat index-1 floor (101..119) with a 1 px floor seam. */
+    for (int x = 0; x < W; x++) {
+        grid[18 * W + x] = grid[20 * W + x] = grid[98 * W + x] = 1;
+    }
+    for (int k = 0; k < 5; k++) {
+        int sx = (k == 0) ? 0 : (k == 1) ? 20 : (k == 2) ? 40 : (k == 3) ? 60 : 79;
+        grid[19 * W + sx] = 1;
+    }
+    for (int y = 21; y < 98; y++) {
+        grid[y * W + 0] = grid[y * W + 79] = 1;
+    }
+    for (int k = 0; k < 2; k++) {
+        int sx = k == 0 ? 24 : 45;
+        for (int y = 24; y < 98; y++) grid[y * W + sx] = 1;
+    }
+    for (int x = 1; x < 79; x++) grid[108 * W + x] = 0;
+
+    /* 1. CEILING: horizontal pipe along the wall, left duct block, 3 sagging cable runs, hanging lamp. */
+    for (int x = 1; x < 79; x++) {
+        grid[21 * W + x] = grid[23 * W + x] = 1;
+        grid[22 * W + x] = 2;
+    }
+    for (int k = 0; k < 4; k++) {
+        int jx = (k == 0) ? 16 : (k == 1) ? 32 : (k == 2) ? 48 : 64;
+        grid[21 * W + jx] = grid[22 * W + jx] = grid[23 * W + jx] = 1;
+    }
+    bt_rect(grid, W, H, 2, 19, 13, 26, 1, 2);
+    bt_rect(grid, W, H, 4, 21, 9, 24, 1, 0);
+
+    for (int x = 13; x < 43; x++) {
+        int cy = 24 + bt_floordiv(4 * (225 - (x - 28) * (x - 28)) + 112, 225);
+        grid[cy * W + x] = 1;
+    }
+    for (int x = 26; x < 67; x++) {
+        int cy = 24 + bt_floordiv(5 * (400 - (x - 46) * (x - 46)) + 200, 400);
+        grid[cy * W + x] = 1;
+    }
+    for (int x = 52; x < 77; x++) {
+        int cy = 24 + bt_floordiv(3 * (144 - (x - 64) * (x - 64)) + 72, 144);
+        grid[cy * W + x] = 1;
+    }
+
+    /* Hanging lamp (x 37..43, y 24..31): index-2 cone + flickering index-3 bulb. */
+    grid[24 * W + 40] = grid[25 * W + 40] = 1;
+    grid[26 * W + 39] = grid[26 * W + 41] = 1;
+    grid[26 * W + 40] = 2;
+    grid[27 * W + 38] = grid[27 * W + 42] = 1;
+    grid[27 * W + 39] = grid[27 * W + 40] = grid[27 * W + 41] = 2;
+    grid[28 * W + 37] = grid[28 * W + 43] = 1;
+    grid[28 * W + 38] = grid[28 * W + 39] = grid[28 * W + 40] = grid[28 * W + 41] = grid[28 * W + 42] = 2;
+    for (int x = 37; x < 44; x++) grid[29 * W + x] = 1;
+    int l_per = 2900 + (int)(bt_h(801u) % 2101u);
+    int l_dim = ((ms + (int)(bt_h(802u) % (uint32_t)l_per)) % l_per) < 150;
+    if (l_dim) {
+        grid[30 * W + 39] = 2; grid[30 * W + 40] = 3; grid[30 * W + 41] = 2;
+    } else {
+        grid[30 * W + 39] = grid[30 * W + 40] = grid[30 * W + 41] = 3;
+    }
+    grid[31 * W + 40] = l_dim ? 2 : 3;
+
+    /* 2. WIRES to the desk. */
+    for (int y = 24; y < 39; y++) grid[y * W + 28] = 1;
+    for (int y = 39; y < 58; y++) grid[y * W + 29] = 1;
+    for (int y = 24; y < 46; y++) grid[y * W + 33] = 1;
+    for (int y = 46; y < 58; y++) grid[y * W + 32] = 1;
+    bt_rect(grid, W, H, 28, 41, 30, 43, 1, 2);
+    grid[49 * W + 32] = 2;
+
+    /* Left shelf (x 6..18, y 40..42) with 3 small boxes of different heights lit by CRT glow. */
+    bt_rect(grid, W, H, 6, 40, 18, 42, 1, 2);
+    grid[43 * W + 8] = grid[44 * W + 8] = grid[43 * W + 16] = grid[44 * W + 16] = 1;
+    static const int BT_BOXES[3][4] = {
+        {7, 34, 10, 40}, {11, 36, 14, 40}, {15, 32, 17, 40}
+    };
+    for (int i = 0; i < 3; i++) {
+        int bx0 = BT_BOXES[i][0], by0 = BT_BOXES[i][1], bx1 = BT_BOXES[i][2], by1 = BT_BOXES[i][3];
+        int b_per = 3600 + (int)(bt_h((uint32_t)(501 + i * 11)) % 3601u);
+        int b_u = (ms + (int)(bt_h((uint32_t)(521 + i * 17)) % (uint32_t)b_per)) % b_per;
+        int shade = (b_u < b_per / 2) ? 2 : 1;
+        bt_rect(grid, W, H, bx0, by0, bx1, by1, 1, (uint8_t)shade);
+    }
+
+    /* 3. LEFT SIDE: staircase (5 steps). */
+    static const int BT_STEPS[5][2] = {
+        {19, 82}, {17, 79}, {15, 76}, {13, 73}, {11, 70}
+    };
+    for (int s = 0; s < 5; s++) {
+        int sx1 = BT_STEPS[s][0], sy0 = BT_STEPS[s][1];
+        bt_rect(grid, W, H, 1, sy0, sx1, sy0 + 3, 1, 0);
+    }
+
+    /* Floating "?" and small heart at x 62..70 / y 34..44, index 3. */
+    for (int dy = 0; dy < 5; dy++) {
+        for (int dx = 0; dx < 3; dx++) {
+            if (BT_QMARK[dy][dx] != '.') grid[(34 + dy) * W + (62 + dx)] = 3;
+        }
+    }
+    for (int dy = 0; dy < 4; dy++) {
+        for (int dx = 0; dx < 5; dx++) {
+            if (BT_HEART[dy][dx] != '.') grid[(41 + dy) * W + (66 + dx)] = 3;
+        }
+    }
+
+    /* 4. RIGHT SIDE: wall board/poster, wall shelf with amp/microwave box + terrarium plant. */
+    bt_rect(grid, W, H, 47, 31, 59, 41, 1, 2);
+    for (int x = 49; x < 55; x++) grid[34 * W + x] = 1;
+    for (int x = 49; x < 57; x++) grid[38 * W + x] = 1;
+    static const int BT_KNOBS[3][2] = {
+        {50, 36}, {54, 35}, {57, 36}
+    };
+    for (int k = 0; k < 3; k++) {
+        int mx = BT_KNOBS[k][0], my = BT_KNOBS[k][1];
+        int m_per = 2300 + (int)(bt_h((uint32_t)(831 + k * 19)) % 2701u);
+        int m_on = ((ms + (int)(bt_h((uint32_t)(851 + k * 23)) % (uint32_t)m_per)) % m_per) < (m_per * 3 / 4);
+        grid[my * W + mx] = m_on ? 3 : 1;
+    }
+
+    bt_rect(grid, W, H, 50, 58, 77, 60, 1, 2);
+    grid[61 * W + 53] = grid[62 * W + 53] = grid[61 * W + 74] = grid[62 * W + 74] = 1;
+
+    /* Small amp/microwave box with two knobs (x 51..61, y 50..58). */
+    bt_rect(grid, W, H, 51, 50, 61, 58, 1, 2);
+    bt_rect(grid, W, H, 53, 52, 57, 56, 1, 0);
+    grid[52 * W + 59] = 3;
+    grid[55 * W + 59] = 1;
+
+    /* Legible plant in a terrarium box (x 64..76, y 51..58) with swaying leaves above the box rim. */
+    bt_rect(grid, W, H, 64, 51, 76, 58, 1, 0);
+    for (int x = 65; x < 76; x++) grid[57 * W + x] = 2;
+    for (int x = 65; x < 76; x++) grid[56 * W + x] = 1;
+    int sway_per = 4400 + (int)(bt_h(881u) % 3201u);
+    int sway = ((ms + (int)(bt_h(882u) % (uint32_t)sway_per)) % sway_per) >= (sway_per / 2) ? 1 : 0;
+    static const int BT_LEAVES_BOD[13][2] = {
+        {67,55},{67,54},{68,53},{70,55},{70,54},{70,53},{70,52},{73,55},{73,54},{72,53}
+    };
+    for (int i = 0; i < 10; i++) grid[BT_LEAVES_BOD[i][1] * W + BT_LEAVES_BOD[i][0]] = 2;
+    for (int k = 0; k < 3; k++) {
+        int lx = (k == 0) ? 68 : (k == 1) ? 70 : 72;
+        grid[51 * W + lx] = 2;
+    }
+    for (int k = 0; k < 7; k++) {
+        int lx = (k == 0) ? 66 : (k == 1) ? 67 : (k == 2) ? 68 : (k == 3) ? 70 : (k == 4) ? 72 : (k == 5) ? 73 : 74;
+        grid[50 * W + lx] = 2;
+    }
+    for (int k = 0; k < 6; k++) {
+        int lx = (k == 0) ? 65 + sway : (k == 1) ? 66 + sway : (k == 2) ? 67 : (k == 3) ? 70 : (k == 4) ? 73 : 74 + sway;
+        grid[49 * W + lx] = 2;
+    }
+    for (int k = 0; k < 5; k++) {
+        int lx = (k == 0) ? 67 + sway : (k == 1) ? 69 + sway : (k == 2) ? 70 + sway : (k == 3) ? 71 + sway : 73 + sway;
+        grid[48 * W + lx] = 2;
+    }
+    for (int k = 0; k < 3; k++) {
+        int lx = (k == 0) ? 69 + sway : (k == 1) ? 70 + sway : 71 + sway;
+        grid[47 * W + lx] = 2;
+    }
+    grid[46 * W + (70 + sway)] = 2;
+    grid[48 * W + (66 + sway)] = grid[49 * W + 70] = grid[48 * W + (74 + sway)] = 1;
+
+    /* Desk: surface x 6..74, y 86..88, with two legs at x 10..12 and x 68..70 down to 100. */
+    bt_rect(grid, W, H, 10, 88, 12, 100, 1, 2);
+    bt_rect(grid, W, H, 68, 88, 70, 100, 1, 2);
+    bt_rect(grid, W, H, 6, 86, 74, 88, 1, 2);
+
+    /* Stacked terminal (box with a small screen) at the foot of the staircase (x 14..24, y 89..100). */
+    bt_rect(grid, W, H, 14, 96, 24, 100, 1, 2);
+    for (int x = 16; x < 21; x++) grid[98 * W + x] = 1;
+    grid[98 * W + 22] = 3;
+    bt_rect(grid, W, H, 15, 89, 23, 96, 1, 2);
+    bt_rect(grid, W, H, 17, 91, 21, 94, 1, 0);
+    grid[92 * W + 18] = 2;
+
+    /* CRT monitor: x 20..44, y 58..84, screen inset x 23..41 / y 61..79, 3 px base neck, 2 index-3 knobs. */
+    bt_rect(grid, W, H, 28, 82, 36, 85, 1, 2);
+    for (int x = 26; x < 39; x++) grid[85 * W + x] = 1;
+    bt_rect(grid, W, H, 20, 58, 44, 82, 1, 2);
+    bt_rect(grid, W, H, 22, 60, 42, 80, 1, 0);
+    grid[81 * W + 38] = grid[81 * W + 41] = 3;
+
+    /* CRT flicker: 4 scanline bands at index 1 shifting down 1 px on 0.7..1.3 s periods + 1 glint every ~2 s. */
+    int crt_shift = 0;
+    for (int i = 0; i < 4; i++) {
+        int base_y = (i == 0) ? 63 : (i == 1) ? 67 : (i == 2) ? 71 : 75;
+        int s_per = 700 + (int)(bt_h((uint32_t)(101 + i * 13)) % 601u);
+        int dy = ((ms + (int)(bt_h((uint32_t)(151 + i * 19)) % (uint32_t)s_per)) % s_per) >= (s_per / 2) ? 1 : 0;
+        if (i == 0) crt_shift = dy;
+        int sy = base_y + dy;
+        for (int x = 24; x < 41; x++) grid[sy * W + x] = 1;
+    }
+    int g_per = 1850 + (int)(bt_h(301u) % 301u);
+    int g_step = (ms + (int)(bt_h(302u) % (uint32_t)g_per)) / g_per;
+    int gx = 24 + (int)(bt_h((uint32_t)(g_step * 17 + 303)) % 17u);
+    int gy = 62 + (int)(bt_h((uint32_t)(g_step * 31 + 304)) % 17u);
+    grid[gy * W + gx] = 3;
+
+    /* Tower PC: x 50..64, y 66..88 — front face, 1 px vent grille (3 short lines), pulsing index-3 power dot. */
+    bt_rect(grid, W, H, 50, 66, 64, 86, 1, 2);
+    bt_rect(grid, W, H, 52, 68, 62, 72, 1, 0);
+    for (int x = 54; x < 61; x++) grid[70 * W + x] = 1;
+    for (int k = 0; k < 3; k++) {
+        int vy = (k == 0) ? 79 : (k == 1) ? 81 : 83;
+        for (int vx = 53; vx < 60; vx++) grid[vy * W + vx] = 1;
+    }
+    int p_per = 3000 + (int)(bt_h(401u) % 3001u);
+    int p_on = ((ms + (int)(bt_h(402u) % (uint32_t)p_per)) % p_per) < (p_per * 2 / 3);
+    grid[75 * W + 61] = p_on ? 3 : 1;
+
+    /* 5. FLOOR: small mat/rug (index-2 outline, index-0 fill) under the dog with CRT-shifted edge shadow. */
+    bt_rect(grid, W, H, 40, 102, 62, 106, 2, 0);
+    grid[103 * W + 39] = grid[105 * W + 39] = grid[103 * W + 63] = grid[105 * W + 63] = 2;
+    for (int sx = 41 + crt_shift; sx < 46 + crt_shift; sx++) grid[105 * W + sx] = 1;
+    for (int sx = 57 + crt_shift; sx < 61 + crt_shift; sx++) grid[105 * W + sx] = 1;
+
+    /* 6. Dog: x 44..58, y 92..104 — rounded body, 2 ear flaps, 2 dot eyes, 1 px tail. */
+    int blink_per = 4000 + (int)(bt_h(601u) % 5001u);
+    int blink = ((ms + (int)(bt_h(602u) % (uint32_t)blink_per)) % blink_per) < 250;
+    int ear_per = 7000 + (int)(bt_h(603u) % 6001u);
+    int twitch = ((ms + (int)(bt_h(604u) % (uint32_t)ear_per)) % ear_per) < 350;
+    int wag_up = ((ms + (int)(bt_h(605u) % 1500u)) % 1500) < 750;
+
+    for (int dy = 0; dy < 13; dy++) {
+        for (int dx = 0; dx < 15; dx++) {
+            char ch = BT_DOG[dy][dx];
+            if (ch == '.') continue;
+            int v = (int)(ch - '0');
+            if (blink && (dy == 3 || dy == 4) && (dx == 5 || dx == 9)) v = 2;
+            grid[(92 + dy) * W + (44 + dx)] = (uint8_t)v;
+        }
+    }
+    if (twitch) {
+        grid[93 * W + 45] = grid[93 * W + 46] = 1;
+        grid[94 * W + 45] = 2;
+        grid[97 * W + 45] = 0;
+    }
+    grid[(wag_up ? 99 : 100) * W + 57] = 1;
+
+    /* 5 dust motes drifting inside the room, each with its own hash-derived speed and wrap. */
+    static const int BT_MOTES[5][4] = {
+        {18, 30, 9, 22},
+        {35, 34, 10, 20},
+        {4, 46, 14, 20},
+        {46, 43, 12, 12},
+        {66, 63, 10, 20},
+    };
+    for (int i = 0; i < 5; i++) {
+        int x0 = BT_MOTES[i][0], y0 = BT_MOTES[i][1], w = BT_MOTES[i][2], h = BT_MOTES[i][3];
+        int m_per = 900 + (int)(bt_h((uint32_t)(701 + i * 23)) % 1101u);
+        int m_step = (ms + (int)(bt_h((uint32_t)(731 + i * 29)) % (uint32_t)m_per)) / m_per;
+        int mx = x0 + (int)((bt_h((uint32_t)(i * 13 + 5)) + (uint32_t)(m_step / 3)) % (uint32_t)w);
+        /* Python: ((_h(i*19+9) - m_step) % h) — signed remainder normalised to [0, h) */
+        int64_t rem64 = (int64_t)bt_h((uint32_t)(i * 19 + 9)) - (int64_t)m_step;
+        rem64 = ((rem64 % (int64_t)h) + (int64_t)h) % (int64_t)h;
+        int my = y0 + (int)rem64;
+        if (mx >= 0 && mx < W && my >= 0 && my < H && grid[my * W + mx] == 0) {
+            grid[my * W + mx] = 2;
+        }
+    }
+}
+
 
 /* ---------------------------------------------------------------------- */
 /* CITY — horizon_city.py port (#54)                                   */
