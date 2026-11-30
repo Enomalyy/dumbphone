@@ -127,6 +127,11 @@ void ui_shell_set_transport(const char *name);
 /* The page on top of the navigation stack (the screen on display). */
 ui_screen_id_t ui_shell_screen(void);
 
+/* Live cached font faces (test_mem_budget_and_font_lru): the 8-slot LRU
+ * never holds more than the cap, and the count is the observable the
+ * Phase 0 gate asserts on. */
+int ui_shell_font_cache_live(void);
+
 /* True while the HOME wallpaper tick timer is armed. */
 bool ui_shell_wallpaper_timer_armed(void);
 

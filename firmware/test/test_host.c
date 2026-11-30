@@ -31,6 +31,7 @@
 #include "model/messages.h"
 #include "model/search.h"
 #include "model/settings.h"
+#include "model/dp_mem_budget.h"
 #include "model/sms_pdu.h"
 #include "model/store.h"
 #include "model/sync.h"
@@ -5232,6 +5233,59 @@ static void test_storage_device_sd(void);
 static void test_storage_device_full(void);
 static void test_storage_device_sd_sparse(void);
 
+
+#if !__has_feature(address_sanitizer)
+/* Phase 0 gate (roadmap §4, Work Item 7/Gate): cycle all 23 screens and
+ * every face x size Settings offers, then assert the three memory invariants:
+ * ui_shell_font_cache_live() <= 8, the LVGL heap peak <= 512 KB
+ * (DP_MEM_SUBSYS_LVGL) and internal-SRAM live bytes <= 200 KB. Full-app
+ * boot, so like the other view tests it runs in the plain build only. */
+static void test_mem_budget_and_font_lru(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+
+    /* Cycle all 23 screens in order. */
+    for (int i = 0; i < UI_SCREEN_COUNT; i++) {
+        ui_shell_request_screen((ui_screen_id_t)i);
+        ui_shell_run_iteration();
+    }
+
+    /* Settings: every face x every size each role offers (spec §14.12).
+     * Sizes mirror the rings ui_theme.c ships; the test would pass with a
+     * narrower set, so a drift in either file is visible, not hidden. */
+    static const uint8_t role_sizes[UI_FONT_ROLE_COUNT][3] = {
+        { 24, 32 },          /* header  */
+        { 24, 20, 28 },      /* text    */
+        { 16, 20 },          /* subtext */
+    };
+    static const int role_size_n[UI_FONT_ROLE_COUNT] = { 2, 3, 2 };
+    for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
+        for (int f = 0; f < UI_FACE_COUNT; f++) {
+            for (int s = 0; s < role_size_n[r]; s++) {
+                model_settings_set_font(r, (uint8_t)f, role_sizes[r][s]);
+                ui_appearance_apply();
+            }
+        }
+    }
+
+    CHECK(ui_shell_font_cache_live() <= 8,
+          "mem-budget: font cache <= 8 live instances across the full cycle");
+    CHECK(dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL) <= 524288,
+          "mem-budget: LVGL peak <= 512 KB across the full cycle");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) <= 204800,
+          "mem-budget: internal SRAM live <= 200 KB after the full cycle");
+
+    /* Restore the factory world for later tests. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
+#endif
+
 int main(void)
 {
     test_wallpaper_aurora_parity();
@@ -5269,6 +5323,7 @@ int main(void)
     test_shell_quick_dismiss_rearms_wallpaper();
     test_home_hint_role_and_zorder();
     test_wallpaper_selector();
+    test_mem_budget_and_font_lru();
 #endif
     test_field_numeric();
     test_dial_matches();
