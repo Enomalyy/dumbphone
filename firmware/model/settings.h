@@ -117,6 +117,7 @@ typedef struct {
     bool    msg_read_receipts;       /* #30: WhatsApp read receipts */
     bool    msg_notify_preview;      /* #30: notification popup previews */
     bool    msg_media_wifi;          /* #30: auto-download media on WiFi */
+    bool    msg_keep_media;           /* #30: keep downloaded media in the cache */
     model_font_pref_t fonts[MODEL_SETTINGS_FONT_ROLES];
     model_shortcut_t shortcut[MODEL_SETTINGS_SHORTCUT_N];
     uint8_t wallpaper;                   /* model_wallpaper_t (0 = NONE) */
@@ -171,6 +172,7 @@ void model_settings_set_softkeys(bool shown);
 void model_settings_set_msg_read_receipts(bool on);
 void model_settings_set_msg_notify_preview(bool on);
 void model_settings_set_msg_media_wifi(bool on);
+void model_settings_set_msg_keep_media(bool on);
 void model_settings_set_font(int role, uint8_t face, uint8_t px);
 
 /** Assign a shortcut slot (issue #23). Out-of-range slots, kinds, page
