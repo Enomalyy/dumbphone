@@ -337,6 +337,35 @@ static int icon_x_nudge(lv_font_t *f, const char *glyph, int clamp)
     return nudge;
 }
 
+/* §14.5 / #26: how wide one strip cell is, and whether the strip moves.
+ *
+ * These two are the whole of the strip's geometry decision, and both the
+ * static tray and the moving carousel go through them — a page never picks a
+ * scroller of its own. An icon tray always fits (its cells are 28 px), so it
+ * keeps PANEL_W/n columns. A TEXT strip keeps its cells legible: it is never
+ * squeezed below UI_STRIP_TEXT_CELL_MIN_W, and when the cells no longer fit
+ * at that width the strip becomes the menu's moving carousel rather than
+ * shrinking every name into a stub (stage 4a: "we have to carousel through
+ * the options, via the same exact code which is running the menu carousel"). */
+static int strip_cell_w(const list_page_t *p)
+{
+    int n = p->m->n_cats > 0 ? p->m->n_cats : 1;
+    int w = PANEL_W / n;
+    if (p->m->cat_style == CAT_STYLE_TEXT && w < UI_STRIP_TEXT_CELL_MIN_W) {
+        w = UI_STRIP_TEXT_CELL_MIN_W;
+    }
+    return w;
+}
+
+static bool strip_carousel(const list_page_t *p)
+{
+    if (p->m->cat_style == CAT_STYLE_TEXT && p->m->n_cats > 0 &&
+        PANEL_W / p->m->n_cats < UI_STRIP_TEXT_CELL_MIN_W) {
+        return true;   /* the cells cannot fit legibly: cycle through them */
+    }
+    return ui_settings_menu_style() == MENU_STYLE_MOVING;
+}
+
 /* §14.5: size + position ONE tray cell. The highlighted cell sits slightly
  * larger than its neighbours — same centre point, bigger box, bigger icon
  * face (tokens in ui_theme.h). layout_strip() is the only caller: nothing
@@ -350,8 +379,7 @@ static void place_cell(list_page_t *p, int idx, int cx)
     if (m->cat_style == CAT_STYLE_TEXT) {
         /* Rectangular text cell: wider than tall, fills the column with a
          * small inset; the selected cell gets a 4 px extra height. */
-        int cell_w = PANEL_W / m->n_cats;
-        w = cell_w - 6;
+        w = strip_cell_w(p) - 6;
         h = sel ? UI_TRAY_CELL_HI_H + 4 : UI_TRAY_CELL_H + 4;
     }
     lv_obj_set_size(p->cells[idx], w, h);
@@ -430,8 +458,8 @@ static void layout_strip(list_page_t *p)
         return;
     }
     int n = m->n_cats;
-    int cell_w = PANEL_W / n;
-    bool moving = ui_settings_menu_style() == MENU_STYLE_MOVING;
+    int cell_w = strip_cell_w(p);
+    bool moving = strip_carousel(p);
     for (int i = 0; i < n; i++) {
         int cx;
         if (moving) {
@@ -892,13 +920,13 @@ void ui_list_set_category(list_page_t *p, uint8_t cat)
      * two frames of garnish on top of the immediate state change. The
      * direction is the shortest way round the wrap, so a jump from the
      * last category to the first slides one column, not n-1. */
-    if (cat != old && ui_settings_menu_style() == MENU_STYLE_MOVING) {
+    if (cat != old && strip_carousel(p)) {
         int n = m->n_cats;
         int d = (cat - old + n) % n;
         if (d > n / 2) {
             d -= n;
         }
-        p->strip_px = strip_step_px(d, PANEL_W / n);
+        p->strip_px = strip_step_px(d, strip_cell_w(p));
         p->strip_anim_start = lv_tick_get();
         if (!p->strip_tmr) {
             p->strip_tmr = lv_timer_create(strip_settle_cb, 16, p);

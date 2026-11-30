@@ -101,6 +101,12 @@ extern "C" {
 #define UI_TRAY_CELL_HI_H  30
 #define UI_TITLE_Y         28   /* centered category title row          */
 #define UI_ROWS_Y          54   /* rows start (page HAS a strip)        */
+/* A TEXT strip (the chat list's groups, issue #26) never shrinks a cell below
+ * a third of the panel: below that a name reads as a two- or three-letter stub
+ * ("BOO…"), so the strip becomes the menu's moving carousel instead and cycles
+ * through the cells at this width. Three cells always fit across the panel, so
+ * a strip of three is still static; the fourth starts the carousel. */
+#define UI_STRIP_TEXT_CELL_MIN_W  (UI_PANEL_W / 3)
 
 /* Grid layout (LAYOUT_GRID): the classic 3-wide app grid, one cell per item
  * in reading order. Both layouts render the same `items` data. */
@@ -127,6 +133,21 @@ extern "C" {
 #define UI_HOME_MOTIF_Y     150   /* wallpaper phone glyph, centred    */
 #define UI_HOME_HINT_BOTTOM  46   /* key affordance line, from the bottom
                                    * edge (identity at 320x480: 418-46) */
+
+/* Wallpaper selector (stage 3, ui_wallpaper_select.c): the name plate and the
+ * two arrow chips that float over HOME's live render. The row sits just under
+ * HOME's widget cards, so the preview covers no part of HOME's own layout —
+ * the overlay only takes wallpaper that is behind it. */
+#define UI_WPSEL_OVERLAY_Y  (UI_HOME_WIDGET_Y + UI_HOME_WIDGET_H + 6)  /* 78 */
+#define UI_WPSEL_INSET        6   /* chip/plate inset from the panel edge  */
+#define UI_WPSEL_ARROW_W     30   /* a tappable side chip: 30 x 28        */
+#define UI_WPSEL_ARROW_H     28
+/* The chips sit on the panel's left and right EDGES at the wallpaper's
+ * vertical middle — a carousel's affordance — so the name plate above them
+ * owns the full width and no design name has to be dotted. */
+#define UI_WPSEL_ARROW_Y   ((UI_CONTENT_H - UI_WPSEL_ARROW_H) / 2)
+#define UI_WPSEL_NAME_PAD_X  10   /* name plate's inner padding            */
+#define UI_WPSEL_NAME_PAD_Y   3
 
 /* Quick-actions sheet (issue #24, ui_quick.c): a full-panel overlay the
  * `0` key and the top-edge swipe open. Geometry is derived from the panel at

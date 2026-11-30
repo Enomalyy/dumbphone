@@ -1,7 +1,8 @@
 /*
- * hal_input.h — input events (touch from GT911, plus physical keys).
- * Declarations only; backends come later (SDL2 events on host, GT911 over I2C
- * on target).
+ * hal_input.h — input events (capacitive touch from the FT6336U, plus the
+ * board's physical buttons). Declarations only; backends live in host/src
+ * (SDL2 events) and hal/esp32s3 (FT6336 over I2C, BOOT/PWR buttons). The
+ * pin/register map is in ../../docs/board-bringup.md.
  */
 #pragma once
 
@@ -20,7 +21,8 @@ typedef enum {
     HAL_KEY_VOLUME_DOWN,
     HAL_KEY_MENU,        /* soft-right key: opens the app menu */
 
-    /* Classic T9 keypad (the hardware keys of Prototype #1). */
+    /* Classic T9 keypad (the hardware keys of Prototype #1, not on the
+     * Waveshare module — every pin in the S3 backend is unassigned). */
     HAL_KEY_UP,
     HAL_KEY_DOWN,
     HAL_KEY_LEFT,

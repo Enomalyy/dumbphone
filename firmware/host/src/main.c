@@ -60,6 +60,8 @@
 #endif
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
+#include "hal/hal_storage.h"
+#include "model/chat_groups.h"
 #include "model/chat_model.h"
 #include "model/settings.h"
 #include "model/store.h"
@@ -298,6 +300,30 @@ static uint64_t parse_size(const char *s)
     return (uint64_t)(v * (double)mult);
 }
 
+/* --groups <file>: install a chat-group store (the exact format
+ * model_groups_save() writes) into the user partition before the model loads
+ * it, so the run starts from the file THROUGH the real persistence path. The
+ * golden scenes pin the strip's groups with it the way --data pins the chats;
+ * the device itself gets its groups from that same store. */
+static void install_groups_store(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "[main] --groups: cannot read %s\n", path);
+        return;
+    }
+    static char buf[4096];
+    size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    if (n == 0 || n >= sizeof buf) {
+        fprintf(stderr, "[main] --groups: %s is empty or too big\n", path);
+        return;
+    }
+    if (hal_storage_write_file(HAL_STORAGE_USER, MODEL_GROUPS_STORE_FILE, buf, n) != 0) {
+        fprintf(stderr, "[main] --groups: cannot install %s\n", path);
+    }
+}
+
 int main(int argc, char **argv)
 {
     /* Line-buffer stdout so diagnostic lines appear in real time even when
@@ -321,6 +347,8 @@ int main(int argc, char **argv)
     const char *wallpaper_name = NULL;    /* none|arabian-nights|city|ember|cinders|servershed|battlestation (#54) */
     const char *wallpaper_seed = NULL;    /* golden pin: numeric seed       */
     const char *font_prefs = NULL;    /* "role:face[:px][,role:face[:px]]" */
+    const char *flavour_text = NULL;   /* the HOME key-affordance line      */
+    const char *groups_path = NULL;    /* a chat-group store to install (4a) */
     const char *data_path = NULL;
     uint64_t flash_size = 0;
     uint64_t sd_size = 0;
@@ -328,7 +356,7 @@ int main(int argc, char **argv)
     uint32_t sd_latency_ms = 2;
     const char *storage_dir = NULL;     /* explicit chat source file   */
     bool force_caret_off = false;
-    const char *transport_name = "fixture";  /* "fixture" | "waha" | "none" */
+    const char *transport_name = "fixture";  /* "fixture" | "waha" | "relay" | "none" */
     const char *send_test_chat = NULL;  /* --send-test <chat_id> <text> */
     const char *send_test_text = NULL;
     const char *geom = NULL;          /* "WxH" panel geometry          */
@@ -420,6 +448,10 @@ int main(int argc, char **argv)
             wallpaper_seed = argv[++i];
         } else if (!strcmp(argv[i], "--font") && i + 1 < argc) {
             font_prefs = argv[++i];
+        } else if (!strcmp(argv[i], "--flavour") && i + 1 < argc) {
+            flavour_text = argv[++i];
+        } else if (!strcmp(argv[i], "--groups") && i + 1 < argc) {
+            groups_path = argv[++i];
         } else if (!strcmp(argv[i], "--data") && i + 1 < argc) {
             data_path = argv[++i];
         } else if (!strcmp(argv[i], "--flash-size") && i + 1 < argc) {
@@ -464,8 +496,9 @@ int main(int argc, char **argv)
                     "[--swipe up|down|left|right [dist] [y0] ...] [--tap x y ...] "
                     "[--hold <ms>] [--settle N] "
                     "[--menu-style carousel|grid] [--wallpaper none|arabian-nights|city|ember|cinders|servershed|battlestation] "
-            "[--wallpaper-seed N] "
-                    "[--data <chats.json>] [--transport fixture|waha] "
+            "[--wallpaper-seed N] [--flavour <text>] "
+                    "[--groups <chat_groups file>] "
+                    "[--data <chats.json>] [--transport fixture|waha|relay] "
                     "[--send-test <chat_id> <text>] "
                     "[--geom WxH] [--scale N] [--frames N] "
                     "[--no-server] [--server-bind IP] [--server-port N] "
@@ -522,6 +555,14 @@ int main(int argc, char **argv)
      * stand when there is no saved state. Must run before the deterministic
      * shot overrides below, so --theme/--font/--menu-style win for shots. */
     model_settings_load();
+    /* The chat strip's groups (stage 4a): the same load-once rule as the
+     * settings. An empty store is an empty table, not an error. --groups
+     * installs a file as this store first, so a golden scene exercises the
+     * real persistence path (write, then load) instead of a private one. */
+    if (groups_path) {
+        install_groups_store(groups_path);
+    }
+    model_groups_load();
 
     /* The offline store (issue #38): replay the journal into the live model
      * BEFORE anything can render, so a device with no network boots to the
@@ -667,6 +708,13 @@ int main(int argc, char **argv)
         }
     }
 
+    /* The HOME key-affordance line: set before the UI thread starts so the
+     * home screen wears it at build (no restyle needed). Persisted through
+     * the same setter as the UI-driven path — the golden run is one process. */
+    if (flavour_text) {
+        model_settings_set_flavour_text(flavour_text);
+    }
+
     /* Shot mode freezes the clock at its seed value: any run that injects
      * input (swipes, holds, several keys) takes more than a second, and a
      * live clock would put the wall time into the golden frame and change
@@ -709,10 +757,15 @@ int main(int argc, char **argv)
 #else
         /* "none" is the offline device the store exists for (#38): no
          * transport at all, so the chat list can only come from the
-         * replayed journal. It is also the acceptance test's switch. */
+         * replayed journal. It is also the acceptance test's switch.
+         * "relay" is the desktop stub — it refuses honestly with
+         * TR_ERR_NOT_SUPPORTED (the real relay transport is web-only). */
         const int use_waha = strcmp(transport_name, "waha") == 0;
         const int use_none = strcmp(transport_name, "none") == 0;
-        tr_set_ops(use_none ? NULL : (use_waha ? &tr_waha_ops : &tr_fixture_ops));
+        const int use_relay = strcmp(transport_name, "relay") == 0;
+        tr_set_ops(use_none ? NULL
+                  : (use_waha ? &tr_waha_ops
+                     : (use_relay ? &tr_relay_host_ops : &tr_fixture_ops)));
 #endif
         tr_start(&tcfg);
         printf("[main] transport: %s\n", tr_status());

@@ -2,21 +2,25 @@
  * ui_messaging.c — Messaging: the unified WhatsApp chat list (spec §2).
  *
  * The chat list is a PAGE reached from the main menu's MESSAGING category —
- * not HOME. Owns: the page's menu_t + its contextual keymap, the category
- * cycling, the row PRESENTATION (text store, icons, "You:" prefixes), and
- * the search box (#29) that sits under the banner in the list renderer's
- * header band. The box is the shared ui_field (#34 P1b), not an editor of
- * its own: same caret, same T9/multi-tap, same ribbon; its binding is a
- * live filter instead of a send.
+ * not HOME. Its strip is the device's chat GROUPS (stage 4a,
+ * model/chat_groups.c), never one cell per chat: the catch-all cell ("All",
+ * every chat), the named groups in their order, and Archived as an ordinary
+ * cell. Selecting a cell fills the rows below with that cell's chats.
+ * Owns: the page's menu_t + its contextual keymap, the strip's cell set, the
+ * row PRESENTATION (text store, icons, "You:" prefixes), and the search box
+ * (#29) that sits under the banner in the list renderer's header band. The
+ * box is the shared ui_field (#34 P1b), not an editor of its own: same caret,
+ * same T9/multi-tap, same ribbon; its binding is a live filter instead of a
+ * send.
  * The data itself lives in the model layer (model/chat_model.c, spec
  * §16.4): the per-category slice builder resolves the target's chat source
  * into rows; this page maps each row to its menu_item_t. Exposes:
  * ui_messaging_build / ui_messaging_page / ui_messaging_keymap /
- * ui_messaging_cycle_cat / ui_messaging_unread_total (ui_messaging.h). It
- * also feeds HOME's UNREAD widget, which is the only other reader of that
- * total (issue #35 item 7). Must not touch: navigation state, the screen
- * stack, key routing — those live in ui_shell.c; appearance in ui_theme.h +
- * ui_menu.c.
+ * ui_messaging_cycle_cat / ui_messaging_cell_count / ui_messaging_unread_total
+ * (ui_messaging.h). It also feeds HOME's UNREAD widget, which is the only
+ * other reader of that total (issue #35 item 7). Must not touch: navigation
+ * state, the screen stack, key routing — those live in ui_shell.c; appearance
+ * in ui_theme.h + ui_menu.c.
  */
 
 #include <stdint.h>
@@ -26,6 +30,7 @@
 #include "lvgl.h"
 
 #include "hal/hal_mem.h"   /* DP_BIG_BSS: the row pools live in PSRAM on the chip */
+#include "model/chat_groups.h"   /* the strip's groups (stage 4a)                 */
 #include "model/chat_model.h"
 #include "model/contacts.h" /* the search also finds people (#29)             */
 #include "model/search.h"   /* the one name matcher (#29, and #22's dial)     */
@@ -41,43 +46,43 @@
 
 #define CHAT_POOL_CAT   (UI_CHAT_MAX + 1)   /* slice size (ALL + New Chat) */
 
-/* The strip is the WhatsApp groups (issue #26): one rectangular text cell
- * per group chat in the snapshot. The cells are rebuilt whenever the source
- * resolves. Only chats the source flags group=true are cells — SMS chats and
- * plain 1:1 conversations never get a cell (they stay in the list below). */
-static char g_group_names[MENU_MAX_CATS][UI_CHAT_NAME_LEN];
+/* The strip is the chat GROUPS (stage 4a, model/chat_groups.c), not one cell
+ * per chat: the model's catch-all ("All", the landing cell), the device's
+ * named groups in their order, and the Archived cell — an ordinary cell that
+ * reuses the chat model's archived count. The cells are resolved ONCE, at
+ * build: the renderer creates one LVGL cell per category, so a group set that
+ * changes later needs the page rebuilt (nothing on the device changes it yet;
+ * 4b's importer will own that). A cell's label is its name plus the number of
+ * chats it holds, so two folders are told apart at a glance; the renderer
+ * ellipsizes a name too long for the cell rather than clipping it. */
+static model_strip_cell_t g_cells[MENU_MAX_CATS];
+static int g_cell_n;
 static menu_cat_t g_group_cats[MENU_MAX_CATS];
-static int g_group_chat_idx[MENU_MAX_CATS];   /* chat index per cell     */
-static int g_group_n = 0;
+static char g_group_names[MENU_MAX_CATS][UI_CHAT_NAME_LEN];
 
-/* Where a group cell was tapped. The shell registers this: a tapped cell
- * opens that group's conversation (the recorded working assumption). */
-static void (*g_open_group_cb)(int chat_idx) = NULL;
+/* Is the snapshot the LIVE store's? Then an index is also its live index and
+ * the model can name the chat (group assignments are keyed by chat id when
+ * there is one, by name otherwise). */
+static bool g_src_live;
 
 static const ui_chat_list_t *g_src;      /* the resolved snapshot (in g_list_scratch) */
 
-/* Rebuild the group strip from the resolved snapshot. Called at build and
- * on every refresh. Cells beyond MENU_MAX_CATS are clamped (printed). */
-static void build_groups(void)
+/* Resolve the strip's cells from the model: the catch-all, the groups, then
+ * Archived. Runs at build only (see the note above). */
+static void build_cells(void)
 {
-    g_group_n = 0;
-    if (!g_src) {
-        return;
+    g_cell_n = model_groups_strip(g_src, g_src_live, g_cells, MENU_MAX_CATS);
+    for (int i = 0; i < g_cell_n; i++) {
+        snprintf(g_group_names[i], sizeof g_group_names[0], "%s %d",
+                 g_cells[i].name, g_cells[i].count);
+        g_group_cats[i] = (menu_cat_t){ g_group_names[i], NULL };
     }
-    for (int i = 0; i < g_src->count && g_group_n < MENU_MAX_CATS; i++) {
-        const ui_chat_t *c = &g_src->chats[i];
-        if (!c->group || !c->name[0]) {
-            continue;
-        }
-        snprintf(g_group_names[g_group_n], sizeof g_group_names[0], "%s", c->name);
-        g_group_cats[g_group_n] = (menu_cat_t){ g_group_names[g_group_n], NULL };
-        g_group_chat_idx[g_group_n] = i;
-        g_group_n++;
-    }
-    if (g_src->count > 0 && g_group_n == 0) {
-        /* A source with no group chats: no strip (title-only page) — the
-         * title still names the page. */
-    }
+}
+
+/* The strip cell at `idx`, or NULL outside the built cells. */
+static const model_strip_cell_t *cell_at(int idx)
+{
+    return (idx >= 0 && idx < g_cell_n) ? &g_cells[idx] : NULL;
 }
 
 /* Shared row text store: one entry per chat, shared by every category
@@ -199,12 +204,13 @@ static int add_chat_item(const ui_chat_t *c, int tidx)
 static void resolve_source(void)
 {
     g_src = NULL;
+    g_src_live = false;
     if (model_chats_snapshot(&g_list_scratch) == 0) {
         g_src = &g_list_scratch;
+        g_src_live = true;   /* the snapshot IS the live store: ids match */
     } else if (ui_chat_source_load(&g_list_scratch) == 0) {
         g_src = &g_list_scratch;
     }
-    build_groups();   /* the strip's cells come from the same snapshot */
     g_unread_total = model_chats_unread_total(g_src);   /* for HOME widget */
     /* Push it: HOME built its card from this value once and has no other
      * way to hear about a live message (issue #35 item 7). */
@@ -256,31 +262,43 @@ static bool a_chat_has_name(const char *name)
  * Action and summary rows (New Chat, Archived) step aside while filtering —
  * a filter shows results. A category with no hit gets the honest "No
  * matches" row, which is the issue's second acceptance frame. */
-static void fill_chat_items(void)
+static void fill_chat_items(int cell_idx)
 {
     g_chat_n = 0;
 
-    /* The rows are the ALL slice (issue #26): the strip is the groups, the
-     * rows are the chats — filtering lives in the search box, not the
-     * strip. The model owns the ALL slicing (ALL gets every chat plus a
-     * trailing New Chat row; ARCHIVED stays on the ALL slice as a summary
-     * row).
+    /* The rows are the selected strip CELL's chats (stage 4a): the catch-all
+     * cell is the whole list (the landing view never hides a chat), a named
+     * group is its members only, and Archived is the chat model's archived
+     * summary — the same rows the ARCHIVED category always built. The model
+     * owns the slicing (model_chats_slice, spec §16.4) and the membership
+     * rule (model_strip_cell_has); this page maps each row to its
+     * menu_item_t — text store, icons, "You:" prefixes are presentation.
      *
      * With a query active (#29) only hits survive: a chat whose name
      * matches, and in ALL the contacts the query names (people, even
      * without a chat). Action and summary rows (New Chat, Archived) step
      * aside while filtering — a filter shows results. An empty slice gets
      * the honest "No matches" row. */
-    int n = model_chats_slice(g_src, MODEL_CHAT_CAT_ALL, g_rows_scratch,
-                              CHAT_POOL_CAT);
+    const model_strip_cell_t *cell = cell_at(cell_idx);
+    const bool group_only = cell && cell->kind == MODEL_STRIP_GROUP;
+    model_chat_cat_t cat = (cell && cell->kind == MODEL_STRIP_ARCHIVED)
+                               ? MODEL_CHAT_CAT_ARCHIVED
+                               : MODEL_CHAT_CAT_ALL;
+
+    int n = model_chats_slice(g_src, cat, g_rows_scratch, CHAT_POOL_CAT);
     for (int i = 0; i < n; i++) {
         switch (g_rows_scratch[i].kind) {
         case MODEL_CHAT_ROW_CHAT: {
             const ui_chat_t *ch = g_rows_scratch[i].chat;
+            int tidx = (int)(ch - g_src->chats);   /* shared text slot */
+            if (group_only &&
+                !model_strip_cell_has(cell, model_group_of_chat(g_src, g_src_live,
+                                                               tidx))) {
+                break;   /* another group's chat */
+            }
             if (g_query_live && !model_search_match(ch->name, g_query)) {
                 break;
             }
-            int tidx = (int)(ch - g_src->chats);   /* shared text slot */
             snprintf(g_chat_text[tidx].name, sizeof g_chat_text[0].name,
                      "%s", ch->name);
             if (ch->mine && ch->last[0]) {
@@ -296,8 +314,8 @@ static void fill_chat_items(void)
             break;
         }
         case MODEL_CHAT_ROW_NEW_CHAT:
-            if (g_query_live) {
-                break;
+            if (g_query_live || (cell && cell->kind != MODEL_STRIP_CATCHALL)) {
+                break;   /* a new chat is not a member of a group */
             }
             snprintf(g_chat_text[SLOT_NEW_CHAT].name,
                      sizeof g_chat_text[0].name, "New Chat");
@@ -376,27 +394,30 @@ static void fill_chat_items(void)
     g_chat_m.sel = 0;   /* a filter changes what the rows ARE */
 }
 
-/* Point the chat list at group cell `cat`: move the highlight (the strip
- * is the groups; the rows do NOT re-slice — filtering lives in the search
- * box). Selection resets. */
+/* Point the chat page at strip cell `cat`: the rows become that cell's
+ * chats, the highlight moves (one code path for keys, swipes and taps).
+ * Selection resets — a different cell is a different list. */
 static void chat_set_cat(int cat)
 {
     if (cat < 0) {
         cat = 0;
     }
-    if (cat >= g_group_n) {
-        cat = g_group_n > 0 ? g_group_n - 1 : 0;
+    if (cat >= g_cell_n) {
+        cat = g_cell_n > 0 ? g_cell_n - 1 : 0;
     }
     g_chat_m.cat_sel = (uint8_t)cat;
-    ui_list_set_category(g_chat, (uint8_t)cat);
+    fill_chat_items(cat);   /* the rows belong to the cell being selected */
+    if (g_chat) {
+        ui_list_set_category(g_chat, (uint8_t)cat);
+    }
 }
 
 static void chat_cycle_cat(int dir)
 {
-    if (g_group_n == 0) {
+    if (g_cell_n == 0) {
         return;
     }
-    int c = (g_chat_m.cat_sel + dir + g_group_n) % g_group_n;
+    int c = (g_chat_m.cat_sel + dir + g_cell_n) % g_cell_n;
     chat_set_cat(c);
 }
 
@@ -408,20 +429,13 @@ static void chat_gesture(list_page_t *p, int dir)
     chat_cycle_cat(dir);
 }
 
-/* Tapping a group cell opens that group's conversation — the recorded
- * working assumption for the strip's select (issue #26, status note). The
- * highlight moves first so the tap is acknowledged before the screen
- * changes. No-op when the cell has no chat index. */
+/* Tapping a strip cell selects it — the same state change the d-pad L/R
+ * produces (§14.1: one code path, no second implementation). The rows below
+ * become that group's chats. */
 static void chat_cat_tap(list_page_t *p, int idx)
 {
     (void)p;
-    if (idx < 0 || idx >= g_group_n) {
-        return;
-    }
     chat_set_cat(idx);
-    if (g_open_group_cb) {
-        g_open_group_cb(g_group_chat_idx[idx]);
-    }
 }
 
 
@@ -458,17 +472,15 @@ static void search_query_sync(void)
     g_query_live = g_query[0] != '\0';
 }
 
-/* Re-filter the rows from the snapshot. The category is kept — typing must
- * not yank the user back to ALL — but the selection restarts on the first
- * hit (the list it pointed into just changed). */
+/* Re-filter the rows from the snapshot. The strip cell is kept — typing must
+ * not yank the user elsewhere — but the selection restarts on the first hit
+ * (the list it pointed into just changed). */
 static void apply_search(void)
 {
     if (!g_chat) {
         return;
     }
-    uint8_t cat = ui_list_cat(g_chat);
-    fill_chat_items();
-    chat_set_cat(cat);   /* re-apply the highlight (title/style only) */
+    chat_set_cat(ui_list_cat(g_chat));   /* refills that cell's rows */
 }
 
 /* Reserve exactly the band the box needs: the line alone normally, the line
@@ -623,9 +635,10 @@ void ui_messaging_relayout(void)
 list_page_t *ui_messaging_build(lv_obj_t *parent)
 {
     resolve_source();     /* read the chat source once                 */
-    g_chat_m.n_cats = (uint8_t)g_group_n;
-    g_chat_m.cat_sel = 0;
-    fill_chat_items();    /* slice it into the row pool                */
+    build_cells();        /* the strip's groups, from the model        */
+    g_chat_m.n_cats = (uint8_t)g_cell_n;
+    g_chat_m.cat_sel = 0;      /* land on the catch-all: every chat    */
+    fill_chat_items(0);   /* slice that cell into the row pool         */
     g_chat = ui_list_build(parent, &g_chat_m);
     ui_list_set_gesture_cb(g_chat, chat_gesture);   /* swipes cycle the strip */
     ui_list_set_cat_cb(g_chat, chat_cat_tap);       /* tappable strip (§14.1)   */
@@ -645,7 +658,13 @@ const keymap_t *ui_messaging_keymap(void)
 
 void ui_messaging_cycle_cat(int dir)
 {
-    chat_cycle_cat(dir);   /* moves the strip highlight only */
+    chat_cycle_cat(dir);   /* selects the cell AND its rows */
+}
+
+/* How many cells the strip has (fixed at build time). */
+int ui_messaging_cell_count(void)
+{
+    return g_chat ? g_cell_n : 0;
 }
 
 /* Re-resolve the rows after the live store changed (a transport event was
@@ -675,24 +694,4 @@ int ui_messaging_selected_chat(void)
         return -1;
     }
     return g_row_chat[row];
-}
-
-/* The chat index behind the strip's selected group cell, or -1 (unknown
- * cell / no groups). The shell's group-open callback registers itself in
- * ui_messaging_set_open_group_cb; tapping a cell fires it. */
-int ui_messaging_selected_group(void)
-{
-    if (!g_chat) {
-        return -1;
-    }
-    int cat = ui_list_cat(g_chat);
-    if (cat < 0 || cat >= g_group_n) {
-        return -1;
-    }
-    return g_group_chat_idx[cat];
-}
-
-void ui_messaging_set_open_group_cb(void (*cb)(int chat_idx))
-{
-    g_open_group_cb = cb;
 }

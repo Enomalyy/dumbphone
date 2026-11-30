@@ -22,6 +22,7 @@
 
 #include "hal/hal_gram.h"
 #include "hal/hal_storage.h"
+#include "model/chat_groups.h"
 #include "model/chat_model.h"
 #include "model/compose.h"
 #include "model/contacts.h"
@@ -38,16 +39,21 @@
 #include "ui/ui_capture.h"
 #include "ui/ui_compose.h"
 #include "ui/ui_shell.h"
+#include "ui/ui_home.h"
 #include "ui/ui_field.h"
 #include "ui/ui_theme.h"
 #include "ui/ui_geometry.h"
+#include "ui/ui_home.h"
 #include "ui/ui_input.h"
+#include "ui/ui_messaging.h"
 #include "ui/ui_quick.h"
 #include "ui/ui_sidebar.h"
 #include "ui/ui_shortcuts.h"
 #include "ui/ui_typing.h"
 #include "ui/ui_text.h"
 #include "ui/ui_wallpaper.h"
+#include "ui/ui_wallpaper_select.h"
+#include "ui/ui_flavourtext.h"
 
 static int n_pass = 0;
 static int n_fail = 0;
@@ -103,6 +109,27 @@ static void test_ui_wallpaper(void)
      * SERVERSHED -> BATTLESTATION -> NONE. */
     CHECK(ui_wallpaper_next(UI_WP_NONE) == UI_WP_ARABIAN_NIGHTS, "wallpaper: next NONE");
     CHECK(ui_wallpaper_next(UI_WP_BATTLESTATION) == UI_WP_NONE, "wallpaper: next battlestation wraps");
+
+    /* The selector's LEFT: the same ring walked backwards. */
+    CHECK(ui_wallpaper_prev(UI_WP_NONE) == UI_WP_BATTLESTATION,
+          "wallpaper: prev NONE wraps to battlestation");
+    CHECK(ui_wallpaper_prev(UI_WP_BATTLESTATION) == UI_WP_SERVERSHED,
+          "wallpaper: prev battlestation");
+    CHECK(ui_wallpaper_prev(UI_WP_ARABIAN_NIGHTS) == UI_WP_NONE,
+          "wallpaper: prev arabian nights -> none");
+    CHECK(ui_wallpaper_prev(3) == UI_WP_NONE,
+          "wallpaper: prev of a retired id reads as NONE");
+
+    /* The selector's preview seam (stage 3): the drawing path renders the
+     * candidate, the STORED choice never moves until OK applies it. */
+    ui_wallpaper_set(UI_WP_NONE);
+    ui_wallpaper_set_preview(UI_WP_CITY);
+    CHECK(ui_wallpaper_get() == UI_WP_CITY, "wallpaper: preview is what is drawn");
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_NONE,
+          "wallpaper: preview writes no setting");
+    ui_wallpaper_clear_preview();
+    CHECK(ui_wallpaper_get() == UI_WP_NONE,
+          "wallpaper: clearing the preview shows the stored choice again");
 
     ui_wallpaper_set_seed(1234);
     CHECK(ui_wallpaper_seed() == 1234u, "wallpaper: seed pin applied");
@@ -464,6 +491,147 @@ static void test_key_repeat(void)
 /* contract: order, membership, caps, synthetic rows, empty state.    */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* model/chat_groups — the chat list's strip groups (stage 4a).        */
+/* The strip is the device's chat GROUPS, not one cell per chat: the   */
+/* catch-all, the named groups in order, and Archived as an ordinary   */
+/* cell. These checks pin the table, the assignments (by id or name),  */
+/* the strip's cell count and counts, and the store round-trip.        */
+/* ------------------------------------------------------------------ */
+
+static void test_chat_groups(void)
+{
+    model_groups_reset();
+    CHECK(model_groups_count() == 0, "groups: a fresh table is empty");
+
+    int family = model_groups_add("Family");
+    int work   = model_groups_add("Work");
+    CHECK(family == 0 && work == 1, "groups: added in their stored order");
+    CHECK(strcmp(model_group_name(0), "Family") == 0, "groups: name stored");
+    CHECK(model_groups_add("Family") == family && model_groups_count() == 2,
+          "groups: a repeated name is idempotent");
+    CHECK(model_groups_add("") == -1, "groups: an empty name is refused");
+    for (int i = model_groups_count(); i < MODEL_GROUPS_MAX; i++) {
+        char filler[16];
+        snprintf(filler, sizeof filler, "fill%d", i);
+        CHECK(model_groups_add(filler) == i, "groups: filled to the cap");
+    }
+    CHECK(model_groups_add("one too many") == -1, "groups: the table is capped");
+
+    /* A snapshot: two Family chats, one Work chat, two unfiled, one of them
+     * SMS (the strip's groups must cover SMS chats too — stage 4's point). */
+    ui_chat_list_t list;
+    memset(&list, 0, sizeof list);
+    snprintf(list.chats[0].name, sizeof list.chats[0].name, "Family");
+    list.chats[0].unread = 3;
+    snprintf(list.chats[1].name, sizeof list.chats[1].name, "Grandma");
+    snprintf(list.chats[2].name, sizeof list.chats[2].name, "Dad");
+    list.chats[2].unread = 2;
+    snprintf(list.chats[3].name, sizeof list.chats[3].name, "Riley");
+    snprintf(list.chats[4].name, sizeof list.chats[4].name, "Dentist");
+    list.count = 5;
+    list.archived_count = 4;
+
+    model_groups_reset();
+    family = model_groups_add("Family");
+    work   = model_groups_add("Work");
+    CHECK(model_group_assign(NULL, "Family", family), "groups: assign by name");
+    CHECK(model_group_assign(NULL, "Grandma", family), "groups: a second member");
+    CHECK(model_group_assign(NULL, "Dad", family),
+          "groups: an SMS chat joins a group");
+    CHECK(model_group_assign(NULL, "Riley", work), "groups: assign to Work");
+    CHECK(model_group_of(NULL, "Family") == family, "groups: lookup by name");
+    CHECK(model_group_of("", "Dentist") == -1, "groups: an unassigned chat is -1");
+    CHECK(!model_group_assign(NULL, "Nobody", model_groups_count()),
+          "groups: an out-of-range group is refused");
+
+    /* The strip: catch-all first (the whole list — the landing view never
+     * hides a chat), then the groups in order, then Archived. */
+    model_strip_cell_t cells[MENU_MAX_CATS];
+    int n = model_groups_strip(&list, false, cells, MENU_MAX_CATS);
+    CHECK(n == 4, "strip: catch-all + 2 groups + Archived");
+    CHECK(cells[0].kind == MODEL_STRIP_CATCHALL && strcmp(cells[0].name, "All") == 0,
+          "strip: cell 0 is the catch-all");
+    CHECK(cells[0].count == 5, "strip: the catch-all holds every chat");
+    CHECK(cells[1].kind == MODEL_STRIP_GROUP &&
+          strcmp(cells[1].name, "Family") == 0 && cells[1].count == 3,
+          "strip: the Family cell counts its 3 assigned chats");
+    CHECK(cells[1].unread == 5, "strip: a cell carries its chats' unread");
+    CHECK(cells[2].kind == MODEL_STRIP_GROUP && cells[2].count == 1,
+          "strip: the Work cell counts its 1 chat");
+    CHECK(cells[3].kind == MODEL_STRIP_ARCHIVED && cells[3].count == 4,
+          "strip: Archived is its own cell, carrying the archived count");
+
+    /* Membership: a chat belongs to its own group only; the catch-all
+     * keeps every chat; the Archived cell holds none of the snapshot's. */
+    CHECK(model_group_of_chat(&list, false, 0) == family,
+          "strip: chat 0 resolves to Family");
+    CHECK(model_strip_cell_has(&cells[1], model_group_of_chat(&list, false, 0)),
+          "strip: an assigned chat appears under its group");
+    CHECK(!model_strip_cell_has(&cells[2], model_group_of_chat(&list, false, 0)),
+          "strip: it does not appear under another group");
+    CHECK(!model_strip_cell_has(&cells[1], model_group_of_chat(&list, false, 4)),
+          "strip: an unassigned chat is in no named group");
+    CHECK(model_strip_cell_has(&cells[0], model_group_of_chat(&list, false, 4)),
+          "strip: but the catch-all still shows it");
+    CHECK(!model_strip_cell_has(&cells[3], model_group_of_chat(&list, false, 0)),
+          "strip: the Archived cell holds no snapshot chat");
+
+    /* A live snapshot: the chat's ID is its key (the UI resolves a live
+     * snapshot's chats by id; a name-keyed assignment is still found by
+     * name, which is how a source without ids — the JSON fixture — works). */
+    model_group_assign("1203630000000000@g.us", "Book Club", work);
+    CHECK(model_group_of("1203630000000000@g.us", "") == work,
+          "groups: an id-keyed assignment resolves by id");
+    model_group_assign(NULL, "Book Club", work);
+    CHECK(model_group_of("", "Book Club") == work,
+          "groups: a name-keyed assignment resolves by name");
+
+    /* Clearing an assignment (persistently) works both ways. */
+    CHECK(model_group_assign(NULL, "Riley", -1), "groups: clearing is accepted");
+    CHECK(model_group_of(NULL, "Riley") == -1, "groups: the chat is unassigned");
+    CHECK(model_group_assign(NULL, "Riley", -1), "groups: clearing twice is harmless");
+
+    /* The store: names, order and both kinds of key survive a wipe, and a
+     * UTF-8 name is never split by the clamp. */
+    model_groups_reset();
+    model_groups_add("Family");
+    char heb[64] = "";
+    for (int i = 0; i < 20; i++) {          /* 20 x U+05D0 = 40 bytes */
+        strcat(heb, "\xd7\x90");
+    }
+    int heb_g = model_groups_add(heb);
+    CHECK(strlen(model_group_name(heb_g)) == MODEL_GROUP_NAME_LEN,
+          "groups: a long UTF-8 name is clamped to the cap");
+    CHECK((unsigned char)model_group_name(heb_g)[MODEL_GROUP_NAME_LEN - 2] == 0xD7 &&
+          (unsigned char)model_group_name(heb_g)[MODEL_GROUP_NAME_LEN - 1] == 0x90,
+          "groups: the clamp keeps whole UTF-8 sequences");
+    model_group_assign(NULL, "Family", 0);
+    model_group_assign("1203630000000000@g.us", NULL, 1);
+    CHECK(model_groups_save() == 0, "groups: save ok");
+    model_groups_reset();
+    CHECK(model_groups_count() == 0, "groups: reset cleared the table");
+    CHECK(model_groups_load() == 0, "groups: load ok");
+    CHECK(model_groups_count() == 2, "groups: both groups came back");
+    CHECK(strcmp(model_group_name(0), "Family") == 0, "groups: order kept");
+    CHECK(model_group_of(NULL, "Family") == 0, "groups: a name key round-tripped");
+    CHECK(model_group_of("1203630000000000@g.us", NULL) == 1,
+          "groups: an id key round-tripped");
+
+    model_group_assign(NULL, "Family", -1);
+    CHECK(model_groups_save() == 0, "groups: save after clearing");
+    model_groups_reset();
+    model_groups_load();
+    CHECK(model_group_of(NULL, "Family") == -1, "groups: the clear round-tripped");
+
+    /* An empty store reads back as an empty table, not garbage. */
+    model_groups_reset();
+    CHECK(model_groups_strip(NULL, false, cells, MENU_MAX_CATS) == 1,
+          "strip: no data still gets the catch-all cell");
+    CHECK(cells[0].count == 0 && strcmp(cells[0].name, "All") == 0,
+          "strip: the empty cell is honest");
+}
+
 static void test_model_chats(void)
 {
     ui_chat_list_t list = {
@@ -646,6 +814,87 @@ static void test_shortcuts_ui(void)
     hal_storage_remove(HAL_STORAGE_USER, "settings");
     model_settings_reset();
 }
+
+
+/* ------------------------------------------------------------------ */
+/* model settings — the HOME key-affordance line (the flavour text)    */
+/* ------------------------------------------------------------------ */
+
+/* Round-trip, clamp behavior, empty legal, default byte-preserved. */
+static void test_flavour_text(void)
+{
+    /* Factory: the exact shipped hint — the default must never drift. */
+    model_settings_reset();
+    CHECK(strcmp(model_settings()->flavour_text, "OK: MENU  ·  END: LOCK") == 0,
+          "flavour: factory default is the shipped hint");
+
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_reset();
+
+    /* Round-trip: set -> reset (wipe in-memory) -> load -> still there. */
+    model_settings_set_flavour_text("GOOD EVENING");
+    model_settings_save();
+    model_settings_reset();
+    model_settings_load();
+    CHECK(strcmp(model_settings()->flavour_text, "GOOD EVENING") == 0,
+          "flavour: round-trip through storage");
+
+    /* The length cap: a string past the cap is clamped to exactly it. */
+    char long_text[120];
+    memset(long_text, 'x', sizeof long_text - 1);
+    long_text[sizeof long_text - 1] = '\0';
+    model_settings_set_flavour_text(long_text);
+    CHECK(strlen(model_settings()->flavour_text) == MODEL_SETTINGS_FLAVOUR_MAX,
+          "flavour: clamped to the cap");
+
+    /* One line: anything past the first newline is dropped. */
+    model_settings_set_flavour_text("line1\nline2\rline3");
+    CHECK(strcmp(model_settings()->flavour_text, "line1") == 0,
+          "flavour: one line only");
+
+    /* The cap never splits a UTF-8 sequence. 'ש' is a 2-byte lead (0xD7 0xA9). */
+    char heavy[44];
+    int off = 0;
+    for (int i = 0; i < 20; i++) {
+        heavy[off++] = (char)0xD7;
+        heavy[off++] = (char)0xA9;
+    }
+    heavy[off] = '\0';   /* 40 bytes — exactly the cap */
+    model_settings_set_flavour_text(heavy);
+    CHECK(strlen(model_settings()->flavour_text) == MODEL_SETTINGS_FLAVOUR_MAX,
+          "flavour: 20 full 2-byte chars fit exactly");
+    int off2 = 0;
+    for (int i = 0; i < 21; i++) {
+        heavy[off2++] = (char)0xD7;
+        heavy[off2++] = (char)0xA9;
+    }
+    heavy[off2] = '\0';   /* 42 bytes — 20 kept, 21st dropped whole */
+    model_settings_set_flavour_text(heavy);
+    const char *stored = model_settings()->flavour_text;
+    CHECK(strlen(stored) == MODEL_SETTINGS_FLAVOUR_MAX &&
+          (unsigned char)stored[38] == 0xD7 &&
+          (unsigned char)stored[39] == 0xA9,
+          "flavour: cap never splits a sequence");
+
+    /* Empty is legal: HOME shows nothing. */
+    model_settings_set_flavour_text("");
+    CHECK(strcmp(model_settings()->flavour_text, "") == 0,
+          "flavour: empty is legal");
+    model_settings_save();
+    model_settings_reset();
+    model_settings_load();
+    CHECK(strcmp(model_settings()->flavour_text, "") == 0,
+          "flavour: empty round-trips");
+
+    /* Factory restored for the tests that follow. */
+    model_settings_set_flavour_text("OK: MENU  ·  END: LOCK");
+    model_settings_save();
+    model_settings_reset();
+    model_settings_load();
+    CHECK(strcmp(model_settings()->flavour_text, "OK: MENU  ·  END: LOCK") == 0,
+          "flavour: factory restored");
+}
+
 
 static void test_model_settings(void)
 {
@@ -4280,6 +4529,286 @@ static void test_shell_quick_dismiss_rearms_wallpaper(void)
     CHECK(!ui_shell_wallpaper_timer_armed(),
           "quick-dismiss: NONE leaves no loop behind");
 }
+
+/* stage1+stage3 merge: keep both */
+/* Stage 2 — the flavour editor page: the draft never writes the model,
+ * BACK cancels and the old value stands, OK commits.
+ * View-level (plain build only, like the other shell/view tests). */
+static void test_flavourtext_page(void)
+{
+    test_shell_ensure_init();
+
+    model_settings_reset();
+    model_settings_set_flavour_text("OLD");
+
+    ui_flavourtext_build(lv_screen_active());
+    ui_flavourtext_on_show();
+    ui_field_t *f = ui_flavourtext_field();
+    CHECK(f != NULL && strcmp(ui_field_text(f), "OLD") == 0,
+          "flavour-page: on_show seeds the draft from the model");
+
+    /* OK is the page's save action — the field never sees it. */
+    CHECK(!ui_flavourtext_key(HAL_KEY_OK, 0, 0),
+          "flavour-page: OK falls through to the shell");
+
+    /* Typing a draft is consumed by the field and never writes the model. */
+    CHECK(ui_flavourtext_key(HAL_KEY_DIGIT_2, 0, 1000),
+          "flavour-page: a draft is consumed by the field");
+    CHECK(strcmp(model_settings()->flavour_text, "OLD") == 0,
+          "flavour-page: the model never sees a draft");
+
+    /* BACK retreats the composing word, then the committed characters,
+     * and falls back to the shell once the box is empty. */
+    CHECK(ui_flavourtext_key(HAL_KEY_BACK, 0, 1200),
+          "flavour-page: BACK retreats the draft word");
+    CHECK(ui_flavourtext_key(HAL_KEY_BACK, 0, 1300),
+          "flavour-page: BACK deletes a character");
+    CHECK(ui_flavourtext_key(HAL_KEY_BACK, 0, 1400),
+          "flavour-page: BACK deletes another");
+    CHECK(ui_flavourtext_key(HAL_KEY_BACK, 0, 1500),
+          "flavour-page: BACK deletes the last character");
+    CHECK(!ui_flavourtext_key(HAL_KEY_BACK, 0, 1600),
+          "flavour-page: BACK on an empty box hands back to the shell");
+    CHECK(strcmp(model_settings()->flavour_text, "OLD") == 0,
+          "flavour-page: the old value stands after the cancel");
+
+    /* A changed draft commits — the persisted value is the draft. */
+    model_settings_set_flavour_text("OLD");
+    ui_flavourtext_on_show();
+    ui_flavourtext_key(HAL_KEY_DIGIT_2, 0, 2000);
+    char draft[128];
+    ui_field_take_text(f, draft, sizeof draft);   /* commits the draft word */
+    CHECK(strcmp(draft, "OLD") != 0,
+          "flavour-page: the draft grows");
+    CHECK(ui_flavourtext_commit(),
+          "flavour-page: OK commits a changed draft");
+    CHECK(strcmp(model_settings()->flavour_text, draft) == 0,
+          "flavour-page: the committed draft is persisted");
+
+    /* An unchanged draft saves nothing. */
+    model_settings_set_flavour_text("OLD");
+    ui_flavourtext_on_show();
+    CHECK(!ui_flavourtext_commit(),
+          "flavour-page: an unchanged draft is a no-op");
+
+    /* Factory restored for the tests that follow. */
+    model_settings_set_flavour_text("OK: MENU  ·  END: LOCK");
+}
+
+/* Stage 1 — the key-affordance hint on HOME: ACCENT colour (not TEXT_DIM),
+ * above the wallpaper canvas at all times. View-level (runs in the plain
+ * build, like the other shell/view tests in this file). */
+static void test_home_hint_role_and_zorder(void)
+{
+    test_shell_ensure_init();
+
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    lv_obj_t *root = ui_home_build(lv_screen_active());
+    CHECK(root != NULL, "home-hint: built");
+    lv_obj_t *hint = ui_home_hint();
+    CHECK(hint != NULL, "home-hint: exists");
+    CHECK(hint && lv_label_get_text(hint)
+                && strcmp(lv_label_get_text(hint), "OK: MENU  ·  END: LOCK") == 0,
+          "home-hint: string unchanged");
+    CHECK(hint && lv_color_eq(lv_obj_get_style_text_color(hint, 0), ui_color(UI_ROLE_ACCENT)),
+          "home-hint: ACCENT colour");
+
+    /* A wallpaper attached: the canvas must sit at the back and the hint
+     * strictly above it. */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_CITY);
+    ui_home_restyle();
+    lv_obj_t *canvas = ui_wallpaper_attach(root);   /* idempotent: same canvas */
+    CHECK(canvas != NULL, "home-hint: canvas attached");
+    CHECK(canvas && lv_obj_get_parent(canvas) == root, "home-hint: canvas in root");
+    int n = lv_obj_get_child_count(root);
+    int h_idx = -1, c_idx = -1;
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(root, i);
+        if (c == hint) h_idx = i;
+        if (c == canvas) c_idx = i;
+    }
+    CHECK(c_idx == 0, "home-hint: canvas pinned at the back");
+    CHECK(h_idx > 0 && h_idx > c_idx, "home-hint: hint above the canvas");
+    CHECK(lv_color_eq(lv_obj_get_style_text_color(hint, 0), ui_color(UI_ROLE_ACCENT)),
+          "home-hint: restyle keeps ACCENT");
+
+    /* Controller state: back to NONE, restyle must not leave a canvas alive
+     * behind the hint. */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    ui_home_restyle();
+    CHECK(ui_wallpaper_get() == UI_WP_NONE, "home-hint: NONE restored");
+    CHECK(lv_color_eq(lv_obj_get_style_text_color(hint, 0), ui_color(UI_ROLE_ACCENT)),
+          "home-hint: NONE keeps ACCENT");
+}
+
+/* Stage 3 — the wallpaper selector, driven the way the panel drives it: the
+ * harness's screen request, then LEFT/RIGHT/OK/BACK through the production
+ * key path (the page's registry keymap, its cycle callback and its on_show /
+ * on_hide). Asserts the three things the stage promises: cycling wraps both
+ * ways, BACK leaves the stored choice alone, OK persists it — and that the
+ * preview is drawn through the model-less seam, not by writing the setting. */
+static void test_wallpaper_selector(void)
+{
+    test_shell_ensure_init();
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+
+    ui_shell_request_screen(UI_SCREEN_WALLPAPER);
+    ui_shell_run_iteration();   /* the request lands: HOME -> the selector */
+    CHECK(ui_shell_screen() == UI_SCREEN_WALLPAPER,
+          "wallpaper-select: the page opens");
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_NONE,
+          "wallpaper-select: it opens on the stored design");
+    CHECK(ui_wallpaper_select_original() == UI_WP_NONE,
+          "wallpaper-select: the original is remembered");
+
+    /* RIGHT previews the next design — and writes nothing. */
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_ARABIAN_NIGHTS,
+          "wallpaper-select: RIGHT previews the next design");
+    CHECK(ui_wallpaper_get() == UI_WP_ARABIAN_NIGHTS,
+          "wallpaper-select: HOME's draw path renders the candidate");
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_NONE,
+          "wallpaper-select: the preview writes no setting");
+
+    /* LEFT steps back, and each direction wraps on the seven-design ring. */
+    ui_shell_test_key(HAL_KEY_LEFT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_NONE,
+          "wallpaper-select: LEFT previews the previous design");
+    ui_shell_test_key(HAL_KEY_LEFT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_BATTLESTATION,
+          "wallpaper-select: LEFT wraps NONE -> BATTLESTATION");
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_NONE,
+          "wallpaper-select: RIGHT wraps BATTLESTATION -> NONE");
+    for (int i = 0; i < 6; i++) {
+        ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    }
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_BATTLESTATION,
+          "wallpaper-select: six RIGHTs reach BATTLESTATION");
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_NONE,
+          "wallpaper-select: the seventh RIGHT wraps to NONE");
+
+    /* BACK: the page pops and the stored choice is untouched. */
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);   /* preview ARABIAN NIGHTS */
+    ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "wallpaper-select: BACK returns to HOME");
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_NONE,
+          "wallpaper-select: BACK persists nothing");
+    CHECK(ui_wallpaper_get() == UI_WP_NONE,
+          "wallpaper-select: BACK leaves no preview frame behind");
+    ui_shell_run_iteration();   /* a frame after BACK must not repaint it */
+    CHECK(ui_wallpaper_get() == UI_WP_NONE,
+          "wallpaper-select: the preview stays gone on the next frame");
+
+    /* OK: the candidate is written through the settings path and the page
+     * pops back to the screen it came from. */
+    ui_shell_request_screen(UI_SCREEN_WALLPAPER);
+    ui_shell_run_iteration();
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);   /* ARABIAN NIGHTS */
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);   /* CITY           */
+    ui_shell_test_key(HAL_KEY_OK, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "wallpaper-select: OK returns to HOME");
+    CHECK(model_settings()->wallpaper == UI_WP_CITY,
+          "wallpaper-select: OK persists the design");
+    CHECK(ui_wallpaper_get() == UI_WP_CITY,
+          "wallpaper-select: the applied design is what HOME wears");
+
+    /* Factory state for the tests that follow. */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    ui_home_restyle();
+}
+
+/* Stage 4a — the chat list's strip is the device's chat GROUPS, and it is
+ * driven the way the panel drives it (the shell's screen request, then d-pad
+ * L/R through the page's own keymap and cycle callback). Asserts the four
+ * things the stage promises: the cells are groups (not chats) with the
+ * catch-all first and Archived last, cycling wraps at both ends, a group cell
+ * filters the rows to its members, and the whole strip never exceeds the
+ * renderer's cell budget.
+ *
+ * The chats come from the committed groups fixture through the explicit
+ * source path (no live store), which is the fresh-clone demo state; the group
+ * table is seeded in memory, the same call a 4b import will make. */
+static void test_chat_strip_groups(void)
+{
+    /* The shell builds every page once, at ui_shell_init(): the chat page's
+     * strip is resolved at that moment, so the world is set up first. */
+    model_chats_live_reset();                       /* the fixture, not the store */
+    ui_chat_source_set_path("fixtures/chats.groups.json");
+
+    model_groups_reset();
+    CHECK(model_groups_add("Family") == 0, "strip-page: group 0");
+    CHECK(model_groups_add("Friends") == 1, "strip-page: group 1");
+    CHECK(model_groups_add("Book Club") == 2, "strip-page: group 2");
+    CHECK(model_groups_add("Neighbourhood") == 3, "strip-page: group 3");
+    CHECK(model_groups_add("Sports") == 4, "strip-page: group 4");
+    CHECK(model_groups_add("The Long Name Group That Truncates") == 5,
+          "strip-page: a long name is stored whole");
+    model_group_assign(NULL, "Family", 0);
+    model_group_assign(NULL, "Grandma", 0);
+    model_group_assign(NULL, "Dad", 0);            /* an SMS chat, too */
+    model_group_assign(NULL, "Alex", 1);
+    model_group_assign(NULL, "Sam", 1);
+    model_group_assign(NULL, "Book Club", 2);
+    model_group_assign(NULL, "Neighbourhood", 3);
+    model_group_assign(NULL, "Five-a-side", 4);
+    model_group_assign(NULL, "Long Name Group That Must Truncate With An Ellipsis", 5);
+
+    test_shell_ensure_init();
+
+    ui_shell_request_screen(UI_SCREEN_CHATLIST);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST, "strip-page: the chat page opens");
+
+    /* Six groups + the catch-all + Archived: every cell is a GROUP, and the
+     * whole set fits the renderer's budget with nothing clamped away. */
+    CHECK(ui_messaging_cell_count() == 8,
+          "strip-page: 6 groups + All + Archived = 8 cells, none dropped");
+    list_page_t *p = ui_messaging_page();
+    CHECK(p != NULL && ui_list_cat(p) == 0, "strip-page: lands on the catch-all");
+
+    /* A chat assigned to a group appears under it: the Family cell's rows
+     * are the three Family chats (the SMS one included). */
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_list_cat(p) == 1, "strip-page: RIGHT selects the Family cell");
+    CHECK(ui_messaging_selected_chat() >= 0, "strip-page: its rows are real chats");
+    const char *lbl = ui_list_selected_label(p);
+    CHECK(lbl && strcmp(lbl, "Family") == 0, "strip-page: row 0 of Family is Family");
+    ui_shell_test_key(HAL_KEY_DOWN, 0);
+    lbl = ui_list_selected_label(p);
+    CHECK(lbl && strcmp(lbl, "Grandma") == 0,
+          "strip-page: the whole group is listed, in list order");
+    ui_shell_test_key(HAL_KEY_DOWN, 0);
+    lbl = ui_list_selected_label(p);
+    CHECK(lbl && strcmp(lbl, "Dad") == 0,
+          "strip-page: an SMS chat in the group is listed too");
+    ui_shell_test_key(HAL_KEY_DOWN, 0);
+    CHECK(strcmp(ui_list_selected_label(p), "Dad") == 0,
+          "strip-page: the group's list ends after its members");
+
+    /* Cycling wraps at both ends: the last cell is Archived, and one more
+     * RIGHT is the catch-all again. */
+    ui_shell_test_key(HAL_KEY_LEFT, 0);
+    CHECK(ui_list_cat(p) == 0, "strip-page: LEFT steps back to the catch-all");
+    ui_shell_test_key(HAL_KEY_LEFT, 0);
+    CHECK(ui_list_cat(p) == 7, "strip-page: LEFT wraps the first cell to the last");
+    lbl = ui_list_selected_label(p);
+    CHECK(lbl && strcmp(lbl, "Archived") == 0,
+          "strip-page: Archived is an ordinary cell with its summary row");
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_list_cat(p) == 0, "strip-page: RIGHT wraps back to the catch-all");
+
+    /* The catch-all lists every chat again (the landing view hides none). */
+    CHECK(ui_messaging_selected_chat() == 0,
+          "strip-page: the catch-all starts at the first chat");
+
+    /* Leave the world as the later tests expect it. */
+    ui_chat_source_set_path(NULL);
+    model_groups_reset();
+}
 #endif
 
 
@@ -4616,6 +5145,8 @@ static void test_dial_matches(void)
 /* ------------------------------------------------------------------ */
 #include "../host/src/transport_waha.c"
 
+#include "../host/src/transport_relay_web.c"
+
 static void test_waha_json_escape(void)
 {
     /* Quote, backslash, newline, and a Hebrew codepoint — every escape
@@ -4694,6 +5225,8 @@ static void test_waha_norm_jid(void)
     CHECK(strcmp(out, "1203630000000000@g.us") == 0, "waha-jid: g.us is unchanged");
 }
 
+static void test_relay_web_transport(void);
+
 static void test_storage_device_cap(void);
 static void test_storage_device_sd(void);
 static void test_storage_device_full(void);
@@ -4713,6 +5246,7 @@ int main(void)
     test_ui_geometry();
     test_key_repeat();
     test_model_chats();
+    test_chat_groups();
     test_search();
     test_field_rows_cap();
     test_field_caret_insert();
@@ -4723,6 +5257,9 @@ int main(void)
     test_field_picker_commit();
     test_field_punct_and_picker_back();
 #if !__has_feature(address_sanitizer)
+    /* First: the shell builds every page once, and the chat strip reads its
+     * groups at that build (stage 4a). */
+    test_chat_strip_groups();
     test_compose_picker_ok();
     test_conv_capture_torn_down();
     test_field_view_utf8_and_ribbon();
@@ -4730,6 +5267,8 @@ int main(void)
     test_shell_back_and_menu_under_sidebar();
     test_shell_held_shortcut_under_sidebar();
     test_shell_quick_dismiss_rearms_wallpaper();
+    test_home_hint_role_and_zorder();
+    test_wallpaper_selector();
 #endif
     test_field_numeric();
     test_dial_matches();
@@ -4749,6 +5288,10 @@ int main(void)
     test_store_compact_past_half();
     test_ui_font_prefs();
     test_model_settings();
+    test_flavour_text();
+#if !__has_feature(address_sanitizer)
+    test_flavourtext_page();   /* drives the full shell under ASAN: skip */
+#endif
     test_ui_wallpaper();
     test_shortcuts_ui();
     test_t9_dict();
@@ -4777,6 +5320,7 @@ int main(void)
     test_waha_json_escape();
     test_waha_msg_id_parts();
     test_waha_norm_jid();
+    test_relay_web_transport();
     test_storage_device_cap();
     test_storage_device_sd();
     test_storage_device_full();
@@ -4788,6 +5332,161 @@ int main(void)
     }
     printf("PASS\n");
     return 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* transport_relay_web — auth/snapshot/delta/malformed/backoff          */
+/* (issue #51, protocol docs/relay-protocol.md). The file is included so   */
+/* its feed seam and static state are testable; it is not linked into    */
+/* this target otherwise.                                                */
+/* ---------------------------------------------------------------------- */
+
+static void rj_start_test(void)
+{
+    tr_config_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.url = "ws://127.0.0.1:8787";
+    cfg.api_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    cfg.poll_ms = 2000;
+    r_start(&cfg);
+}
+
+static void test_relay_web_transport(void)
+{
+    tr_event_t ev;
+
+    /* -- start pushes exactly one connecting status ------------------ */
+    rj_start_test();
+    CHECK(r_poll(&ev, 1) == 1, "relay: start queues one status event");
+    CHECK(ev.kind == TR_EV_STATUS &&
+          strstr(ev.status, "connecting") != NULL,
+          "relay: start event is the connecting status");
+
+    /* -- hello after connect: state LIVE, no event ------------------- */
+    CHECK(tr_relay_feed("{\"s\":1,\"hello\":{\"v\":1,\"t\":1800000000,\"s\":1}}",
+                        strlen("{\"s\":1,\"hello\":{\"v\":1,\"t\":1800000000,\"s\":1}}")) == 0,
+          "relay: hello is accepted");
+    CHECK(r_state == RR_ST_LIVE, "relay: hello flips to LIVE");
+    CHECK(r_poll(&ev, 1) == 0, "relay: hello pushes no event");
+
+    /* -- snapshot: chat + msg frames apply and advance the cursor ------ */
+    const char *snap_chat = "{\"s\":2,\"chat\":{\"c\":\"123@c.us\",\"n\":\"Mama\",\"g\":0,\"m\":0,\"l\":\"on my way\",\"d\":\"14:05\",\"u\":2,\"f\":0,\"p\":1,\"o\":0}}";
+    CHECK(tr_relay_feed(snap_chat, strlen(snap_chat)) == 0,
+          "relay: chat frame accepted");
+    const char *snap_msg = "{\"s\":3,\"msg\":{\"c\":\"123@c.us\",\"i\":\"3EBF1A2C\",\"f\":\"Mama\",\"b\":\"on my way\",\"t\":1800000000,\"F\":1,\"o\":0,\"a\":2}}";
+    CHECK(tr_relay_feed(snap_msg, strlen(snap_msg)) == 0,
+          "relay: msg frame accepted");
+    CHECK(r_poll(&ev, 1) == 1, "relay: chat event queued");
+    CHECK(ev.kind == TR_EV_CHAT && strcmp(ev.name, "Mama") == 0 &&
+          strcmp(ev.last, "on my way") == 0 && strcmp(ev.time, "14:05") == 0 &&
+          ev.unread == 2 && ev.favorite && strcmp(ev.chat_id, "123@c.us") == 0,
+          "relay: chat event is the snapshot state");
+    CHECK(r_poll(&ev, 1) == 1, "relay: msg event queued");
+    CHECK(ev.kind == TR_EV_MESSAGE &&
+          strcmp(ev.msg_id, "3EBF1A2C") == 0 &&
+          strcmp(ev.body, "on my way") == 0 &&
+          ev.ts == 1800000000u && ev.fresh && ev.ack == 2 &&
+          ev.name[0] == '\0', "relay: msg event carries the frame");
+    CHECK(r_cursor == 3, "relay: cursor advances to the msg frame");
+
+    /* -- delta: ack frame applies and advances the cursor -------------- */
+    const char *ack = "{\"s\":4,\"ack\":{\"c\":\"123@c.us\",\"i\":\"3EBF1A2C\",\"a\":3}}";
+    CHECK(tr_relay_feed(ack, strlen(ack)) == 0, "relay: ack accepted");
+    CHECK(r_poll(&ev, 1) == 1, "relay: ack event queued");
+    CHECK(ev.kind == TR_EV_ACK && strcmp(ev.msg_id, "3EBF1A2C") == 0 &&
+          strcmp(ev.chat_id, "123@c.us") == 0 && ev.ack == 3,
+          "relay: ack event is the ack");
+    CHECK(r_cursor == 4, "relay: cursor advances past the ack");
+
+    /* -- stale frame: dropped without state change --------------------- */
+    const char *stale = "{\"s\":2,\"chat\":{\"c\":\"stale\",\"n\":\"STALE\"}}";
+    CHECK(tr_relay_feed(stale, strlen(stale)) == 0,
+          "relay: stale frame accepted (dropped silently)");
+    CHECK(r_poll(&ev, 1) == 0, "relay: no event from a stale frame");
+    CHECK(r_cursor == 4, "relay: stale frame does not move the cursor");
+
+    /* -- malformed frame: dropped without state change ----------------- */
+    const char *malformed = "{not even close to json";
+    CHECK(tr_relay_feed(malformed, strlen(malformed)) == -1,
+          "relay: malformed frame is rejected");
+    CHECK(r_poll(&ev, 4) == 0, "relay: no event from a malformed frame");
+    CHECK(r_cursor == 4, "relay: malformed frame moves nothing");
+    CHECK(r_state == RR_ST_LIVE, "relay: malformed frame keeps LIVE");
+
+    /* oversize frame is rejected too */
+    {
+        char big[4097];
+        memset(big, 'x', sizeof big);
+        big[sizeof big - 1] = '\0';
+        CHECK(tr_relay_feed(big, sizeof big) == -1, "relay: oversize frame rejected");
+        CHECK(r_cursor == 4, "relay: oversize frame moves nothing");
+    }
+
+    /* -- send path: local id, one command slot ------------------------ */
+    char out_id[TR_MSG_ID_LEN];
+    CHECK(r_send("123@c.us", "hello world", out_id, sizeof out_id) == 0,
+          "relay: send queues");
+    CHECK(out_id[0] != '\0', "relay: send writes a local id");
+    char cmd[TR_RELAY_FRAME_CAP];
+    const char *json = tr_relay_take_command(cmd, sizeof cmd);
+    CHECK(json != NULL && strstr(json, "\"send\"") != NULL &&
+          strstr(json, "123@c.us") != NULL &&
+          strstr(json, "hello world") != NULL,
+          "relay: take_command yields the send frame");
+    CHECK(tr_relay_take_command(cmd, sizeof cmd) == NULL,
+          "relay: command slot clears after the pull");
+    CHECK(r_send("123@c.us", "again", out_id, sizeof out_id) == 0,
+          "relay: slot frees up");
+    CHECK(r_mark_read("123@c.us") == -1,
+          "relay: a full slot refuses another command");
+    char read_out[TR_RELAY_FRAME_CAP];
+    CHECK(tr_relay_take_command(read_out, sizeof read_out) != NULL,
+          "relay: the queued command is still there");
+    CHECK(tr_relay_take_command(read_out, sizeof read_out) == NULL,
+          "relay: the slot clears after the pull");
+
+    /* -- auth frame: token + cursor, bounded -------------------------- */
+    char aframe[160];
+    const char *af = tr_relay_auth_frame(aframe, sizeof aframe);
+    CHECK(af != NULL && strstr(aframe, "\"auth\"") != NULL &&
+          strstr(aframe, "0123456789abcdef") != NULL &&
+          strstr(aframe, "\"l\":4") != NULL,
+          "relay: auth frame carries token and cursor");
+
+    /* -- backoff: 1 s -> double -> 30 s cap --------------------------- */
+    rj_start_test();
+    r_poll(&ev, 1);   /* drain the connecting event */
+    CHECK(tr_relay_feed("{\"s\":1,\"hello\":{\"v\":1}}",
+                        strlen("{\"s\":1,\"hello\":{\"v\":1}}")) == 0,
+          "relay: hello flips to LIVE again");
+    tr_relay_note_drop(1000);
+    CHECK(r_state == RR_ST_RECONNECTING, "relay: drop -> RECONNECTING");
+    CHECK(r_deadline == 2000, "relay: first drop waits 1 s");
+    tr_relay_pump(1999);
+    CHECK(r_state == RR_ST_RECONNECTING,
+          "relay: pump before the deadline does not retry");
+    tr_relay_pump(2000);
+    CHECK(r_state == RR_ST_CONNECTING,
+          "relay: pump at the deadline retries");
+    CHECK(strstr(r_status_fn(), "connecting") != NULL,
+          "relay: retry status is connecting");
+    CHECK(r_backoff_ms == 2000, "relay: backoff doubled");
+    /* status event for the connecting retry */
+    CHECK(r_poll(&ev, 1) == 1 && ev.kind == TR_EV_STATUS,
+          "relay: connecting status is emitted on retry");
+
+    /* repeated drops must not exceed the 30 s cap */
+    tr_relay_note_drop(2000);
+    uint32_t applied_deadline = r_deadline;
+    for (int i = 0; i < 20; i++) {
+        tr_relay_note_drop(applied_deadline);
+        uint32_t wait = r_deadline - applied_deadline;
+        CHECK(wait <= 30000, "relay: backoff never exceeds the 30 s cap");
+        applied_deadline = r_deadline;
+        /* drain any status event the drop emitted */
+        while (r_poll(&ev, 1) > 0) { }
+    }
+    CHECK(r_backoff_ms == 30000, "relay: backoff pins at the cap");
 }
 
 /* === Virtual flash/SD device model (issue #50) ========================= */

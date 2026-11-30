@@ -40,6 +40,10 @@ static const model_settings_t g_factory = {
     .msg_sound     = true,
     .wallpaper  = MODEL_WALLPAPER_NONE,
     .wallpaper_animate = true,
+    /* The shipped key-affordance line. Default case renders byte-identically
+     * to the frames already committed: it is the same string the hint used
+     * to be hard-coded with. */
+    .flavour_text = "OK: MENU  ·  END: LOCK",
     /* The shipped font roles — Silkscreen 24 / VT323 24 / Pixelify 16,
      * ladder entry 0 in ui_theme.h (face ids follow ui_face_t order). */
     .fonts = {
@@ -78,6 +82,60 @@ void model_settings_reset(void)
 /* ------------------------------------------------------------------ */
 
 static void save(void);   /* persistence, below */
+
+/* Byte length of the UTF-8 sequence starting at s (2/3/4 bytes; an invalid
+ * lead byte is treated as 1 so nothing is ever truncated mid-sequence). */
+static int utf8_char_len(const unsigned char *s)
+{
+    unsigned char b = s[0];
+    if (b < 0x80) {
+        return 1;
+    }
+    if (b < 0xE0) {
+        return 2;
+    }
+    if (b < 0xF0) {
+        return 3;
+    }
+    return 4;
+}
+
+/* Clamp `in` to at most MODEL_SETTINGS_FLAVOUR_MAX bytes, one line (anything
+ * past the first newline is dropped), never splitting a UTF-8 sequence.
+ * Writes a NUL-terminated string to `out`; out must hold cap+1 bytes. */
+static void flavour_clamp(const char *in, char *out, size_t cap)
+{
+    size_t n = 0;
+    if (in) {
+        const unsigned char *src = (const unsigned char *)in;
+        size_t len = strlen(in);
+        size_t i = 0;
+        while (i < len && src[i] != '\n' && src[i] != '\r') {
+            int l = utf8_char_len(src + i);
+            if ((size_t)i + (size_t)l > len) {
+                break;   /* a sequence cut off by the end of the string */
+            }
+            if ((size_t)(n + l) > cap) {
+                break;   /* the whole sequence does not fit the cap */
+            }
+            memcpy(out + n, src + i, (size_t)l);
+            n += (size_t)l;
+            i += (size_t)l;
+        }
+    }
+    out[n] = '\0';
+}
+
+static void flavour_commit(const char *text)
+{
+    char buf[MODEL_SETTINGS_FLAVOUR_MAX + 1];
+    flavour_clamp(text, buf, MODEL_SETTINGS_FLAVOUR_MAX);
+    if (strcmp(g_settings.flavour_text, buf) == 0) {
+        return;
+    }
+    memcpy(g_settings.flavour_text, buf, sizeof buf);
+    save();
+}
 
 void model_settings_set_menu_style(uint8_t style)
 {
@@ -128,6 +186,11 @@ void model_settings_set_wallpaper_animate(bool on)
 {
     g_settings.wallpaper_animate = on;
     save();
+}
+
+void model_settings_set_flavour_text(const char *text)
+{
+    flavour_commit(text);
 }
 
 /* The backlight ladder, brightest first (issue #21). */
@@ -347,6 +410,7 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "msg_sound=%d\n", s->msg_sound ? 1 : 0);
     app(buf, sizeof buf, &off, "wallpaper=%u\n", s->wallpaper);
     app(buf, sizeof buf, &off, "wallpaper_animate=%d\n", s->wallpaper_animate ? 1 : 0);
+    app(buf, sizeof buf, &off, "flavour=%s\n", s->flavour_text);
     for (int r = 0; r < MODEL_SETTINGS_FONT_ROLES; r++) {
         const char *k = r == 0 ? "font_header" : r == 1 ? "font_text"
                         : "font_subtext";
@@ -447,6 +511,12 @@ int model_settings_load(void)
                 }
             } else if (strcmp(key, "wallpaper_animate") == 0) {
                 g_settings.wallpaper_animate = (atoi(val) != 0);
+            } else if (strcmp(key, "flavour") == 0) {
+                /* A corrupt file cannot install a wild string: clamp the
+                 * same way the setter does (the whole value is one line). */
+                char buf[MODEL_SETTINGS_FLAVOUR_MAX + 1];
+                flavour_clamp(val, buf, MODEL_SETTINGS_FLAVOUR_MAX);
+                memcpy(g_settings.flavour_text, buf, sizeof buf);
             } else if (strncmp(key, "font_", 5) == 0) {
                 uint8_t face, px;
                 int r = key[5] == 'h' ? 0 : key[5] == 't' ? 1 : 2;

@@ -51,6 +51,7 @@ const char *ui_keymap_label(action_t a)
     case ACT_GOTO_HOME:    return "HOME";
     case ACT_CALL_APP:     return "CALLS";
     case ACT_CALL:         return "CALL";
+    case ACT_APPLY:        return "APPLY";
     case ACT_UNLOCK:       return "UNLOCK";
     default:               return NULL;
     }

@@ -1,0 +1,1137 @@
+/*
+ * transport_relay_web.c — the relay transport (issue #51): the device half
+ * of the WSS protocol in dumbphone/docs/relay-protocol.md.
+ *
+ * No threads and no sockets on the UI path — this file is pure logic:
+ *   - tr_relay_pump(now_ms) is called once per rAF iteration (web_hooks.c):
+ *     it advances the reconnect deadline and emits the right status events.
+ *   - the JS adapter (web/index.html — not shipped here) feeds server frames
+ *     in with tr_relay_feed(frame, len) and pulls device->server frames
+ *     with tr_relay_take_command() / tr_relay_auth_frame(). In the browser
+ *     the WebSocket itself lives in the page, which is exactly how a static
+ *     GitHub Pages site can talk to a relay at all; in tests the same calls
+ *     are driven from C.
+ *   - inbound frames land in a bounded static ring, drained by tr_poll() —
+ *     the same shape the fixture uses, and no-op-shaped for ui_shell.
+ *
+ * Auth (§4/§7): the first frame on a fresh connection is
+ *   {"auth":{"v":1,"k":"<token>","l":"<cursor>"}}
+ * — tr_relay_auth_frame() builds it, carrying the cursor the caller has last
+ * applied. The relay answers with `hello`, after which chat/msg/ack/status/
+ * err frames arrive and get applied in `s` order; the cursor never advances
+ * while the connection is dead (§10).
+ *
+ * Reconnect (§10): tr_relay_note_drop() is called when the WebSocket drops.
+ * The backoff starts at 1 s and doubles to a 30 s cap, then the pump
+ * transitions CONNECTING/LIVE -> CONNECTING emitting a status event; the
+ * page is responsible for actually re-opening the socket.
+ *
+ * Bounded parsing: frames are hard-capped at 4 KiB, all fields live in
+ * bounded structs (the spec's §5 caps), the token/next-id frames are filled
+ * by snprintf into bounded buffers, and no dynamic allocation exists.
+ *
+ * Presence/media: ignored in v1 (the protocol defines them; the panel does
+ * not render them yet). They are counted and logged once, never applied.
+ *
+ * Desktop: sockets exist on the host (transport_waha.c does the same from
+ * C++/C), but wiring a WSS relay client into the desktop build is deliberately
+ * NOT done here — that path is an honest stub: tr_relay_host_ops refuses to
+ * start and reports TR_ERR_NOT_SUPPORTED. The full logic above is compiled
+ * into every build and is what the unit tests drive via the feed seam.
+ */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "model/transport.h"
+#include "host/include/transport_ops.h"
+
+/* ---------------------------------------------------------------- */
+/* Bounded state                                                     */
+/* ---------------------------------------------------------------- */
+
+#define TR_RELAY_Q_MAX        256u   /* events queued between pumps     */
+#define TR_RELAY_FRAME_CAP    4096u  /* max bytes accepted per frame    */
+#define TR_RELAY_BACKOFF_MS   1000u  /* first reconnect wait            */
+#define TR_RELAY_BACKOFF_CAP  30000u /* hard cap (§10)                  */
+#define TR_RELAY_TOKEN_MAX    64u    /* hex token (64 chars + NUL)      */
+
+enum {
+    RR_ST_IDLE        = 0,
+    RR_ST_CONNECTING  = 1,
+    RR_ST_LIVE        = 2,
+    RR_ST_RECONNECTING = 3,
+};
+
+enum {
+    RR_CMD_NONE = 0,
+    RR_CMD_SEND = 1,
+    RR_CMD_READ = 2,
+};
+
+static tr_event_t r_q[TR_RELAY_Q_MAX];
+static int        r_head = 0;
+static int        r_tail = 0;
+static int        r_n    = 0;
+static uint32_t   r_cursor = 0;      /* last applied frame s (§8)  */
+static uint32_t   r_backoff_ms = TR_RELAY_BACKOFF_MS;
+static uint32_t   r_deadline = 0;    /* RECONNECTING -> CONNECTING  */
+static uint8_t    r_state = RR_ST_IDLE;
+static char       r_status[TR_STATUS_LEN] = "relay: stopped";
+static char       r_url[128]  = "";
+static char       r_token[TR_RELAY_TOKEN_MAX + 1] = "";
+static unsigned   r_send_seq = 0;
+static int        r_ignored = 0;     /* pres/media/unknown, total   */
+static bool       r_pres_logged = false;
+static bool       r_media_logged = false;
+
+/* The one inbound device->server command slot (send or read). */
+static int  r_cmd_kind = RR_CMD_NONE;
+static char r_cmd_chat[TR_CHAT_ID_LEN] = "";
+static char r_cmd_body[UI_MSG_BODY_LEN] = "";
+
+/* ---------------------------------------------------------------- */
+/* Event queue (mirrors transport_fixture.c — never blocks the UI)   */
+/* ---------------------------------------------------------------- */
+
+static void r_q_push(const tr_event_t *ev)
+{
+    if (r_n >= (int)TR_RELAY_Q_MAX) {
+        return;   /* over-capacity: drop newest; the store keeps its state */
+    }
+    r_q[r_tail] = *ev;
+    r_tail = (r_tail + 1) % (int)TR_RELAY_Q_MAX;
+    r_n++;
+}
+
+static void r_push_status(const char *text)
+{
+    tr_event_t ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = TR_EV_STATUS;
+    snprintf(ev.status, sizeof ev.status, "%s", text);
+    r_q_push(&ev);
+}
+
+static void r_set_status(const char *text)
+{
+    snprintf(r_status, sizeof r_status, "%s", text);
+}
+
+/* ---------------------------------------------------------------- */
+/* Bounded JSON scanner — the only parser this file needs            */
+/* ---------------------------------------------------------------- */
+
+typedef struct {
+    const char *cur;
+    const char *end;
+} rj_js;
+
+static void rj_skip_ws(rj_js *j)
+{
+    while (j->cur < j->end) {
+        char c = *j->cur;
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
+            break;
+        }
+        j->cur++;
+    }
+}
+
+static bool rj_eat_char(rj_js *j, char c)
+{
+    rj_skip_ws(j);
+    if (j->cur < j->end && *j->cur == c) {
+        j->cur++;
+        return true;
+    }
+    return false;
+}
+
+static bool rj_literal_at(const rj_js *j, const char *lit)
+{
+    size_t n = strlen(lit);
+    return (size_t)(j->end - j->cur) >= n && memcmp(j->cur, lit, n) == 0;
+}
+
+static int rj_hexv(char c)
+{
+    if (c >= '0' && c <= '9') { return c - '0'; }
+    if (c >= 'a' && c <= 'f') { return c - 'a' + 10; }
+    if (c >= 'A' && c <= 'F') { return c - 'A' + 10; }
+    return -1;
+}
+
+/* Reads a JSON string into out (bounded, NUL-terminated). Extra content
+ * past cap is consumed but discarded. Returns false on malformed input. */
+static bool rj_string(rj_js *j, char *out, size_t cap)
+{
+    rj_skip_ws(j);
+    if (j->cur >= j->end || *j->cur != '"') {
+        return false;
+    }
+    j->cur++;
+    size_t n = 0;
+    bool closed = false;
+    while (j->cur < j->end) {
+        int ch = (unsigned char)*j->cur++;
+        if (ch == '"') {
+            closed = true;
+            break;
+        }
+        if (ch == '\\') {
+            if (j->cur >= j->end) {
+                return false;
+            }
+            int e = (unsigned char)*j->cur++;
+            switch (e) {
+            case 'n':  ch = '\n'; break;
+            case 't':  ch = '\t'; break;
+            case 'r':  ch = '\r'; break;
+            case 'b':  ch = '\b'; break;
+            case 'f':  ch = '\f'; break;
+            case 'u': {
+                if (j->cur + 4 > j->end) {
+                    return false;
+                }
+                unsigned cp = 0;
+                for (int k = 0; k < 4; k++) {
+                    int v = rj_hexv(*j->cur++);
+                    if (v < 0) {
+                        return false;
+                    }
+                    cp = cp * 16 + (unsigned)v;
+                }
+                ch = (cp < 0x7F) ? (int)cp : '?';
+                break;
+            }
+            default: ch = e; break;
+            }
+        }
+        if (cap > 0 && n + 1 < cap) {
+            out[n++] = (char)ch;
+        }
+    }
+    if (!closed) {
+        return false;
+    }
+    if (cap > 0) {
+        out[n] = '\0';
+    }
+    return true;
+}
+
+/* Bounded number: sign + digits (+ optional fraction, dropped). */
+static bool rj_number(rj_js *j, long long *out)
+{
+    rj_skip_ws(j);
+    bool neg = false;
+    if (j->cur < j->end && *j->cur == '-') {
+        neg = true;
+        j->cur++;
+    } else if (j->cur < j->end && *j->cur == '+') {
+        j->cur++;
+    }
+    long long v = 0;
+    bool any = false;
+    while (j->cur < j->end && *j->cur >= '0' && *j->cur <= '9') {
+        if (v < 9000000000LL) {
+            v = v * 10 + (long long)(*j->cur - '0');
+        }
+        j->cur++;
+        any = true;
+    }
+    if (!any) {
+        return false;
+    }
+    if (j->cur < j->end && *j->cur == '.') {
+        j->cur++;
+        while (j->cur < j->end && *j->cur >= '0' && *j->cur <= '9') {
+            j->cur++;
+        }
+    }
+    if (j->cur < j->end && (*j->cur == 'e' || *j->cur == 'E')) {
+        j->cur++;
+        if (j->cur < j->end && (*j->cur == '-' || *j->cur == '+')) {
+            j->cur++;
+        }
+        while (j->cur < j->end && *j->cur >= '0' && *j->cur <= '9') {
+            j->cur++;
+        }
+    }
+    *out = neg ? -v : v;
+    return true;
+}
+
+static bool rj_bool_or_num(rj_js *j, int *out)
+{
+    rj_skip_ws(j);
+    if (rj_literal_at(j, "true")) {
+        j->cur += 4;
+        *out = 1;
+        return true;
+    }
+    if (rj_literal_at(j, "false")) {
+        j->cur += 5;
+        *out = 0;
+        return true;
+    }
+    long long v;
+    if (!rj_number(j, &v)) {
+        return false;
+    }
+    *out = v != 0;
+    return true;
+}
+
+/* Skip an arbitrary JSON value (for keys we do not understand). */
+static bool rj_skip_value(rj_js *j, int depth)
+{
+    if (depth > 8) {
+        return false;
+    }
+    rj_skip_ws(j);
+    if (j->cur >= j->end) {
+        return false;
+    }
+    int ch = (unsigned char)*j->cur;
+    if (ch == '"') {
+        char tmp[2];
+        return rj_string(j, tmp, sizeof tmp);
+    }
+    if (ch == '{' || ch == '[') {
+        char close_ = (ch == '{') ? '}' : ']';
+        j->cur++;
+        rj_skip_ws(j);
+        if (j->cur < j->end && *j->cur == close_) {
+            j->cur++;
+            return true;
+        }
+        for (;;) {
+            if (ch == '{') {
+                char keytmp[2];
+                if (!rj_string(j, keytmp, sizeof keytmp)) {
+                    return false;
+                }
+                rj_skip_ws(j);
+                if (!rj_eat_char(j, ':')) {
+                    return false;
+                }
+            }
+            if (!rj_skip_value(j, depth + 1)) {
+                return false;
+            }
+            rj_skip_ws(j);
+            if (j->cur < j->end && *j->cur == ',') {
+                j->cur++;
+                continue;
+            }
+            if (j->cur < j->end && *j->cur == close_) {
+                j->cur++;
+                return true;
+            }
+            return false;
+        }
+    }
+    if (ch == '-' || (ch >= '0' && ch <= '9')) {
+        long long v;
+        return rj_number(j, &v);
+    }
+    if (rj_literal_at(j, "true")) {
+        j->cur += 4;
+        return true;
+    }
+    if (rj_literal_at(j, "false")) {
+        j->cur += 5;
+        return true;
+    }
+    if (rj_literal_at(j, "null")) {
+        j->cur += 4;
+        return true;
+    }
+    return false;
+}
+
+/* Object iterator: after the opening '{' the caller loops rj_obj_next(). */
+typedef struct {
+    bool first;
+    char key[16];
+} rj_objf;
+
+static int rj_obj_next(rj_objf *o, rj_js *j)
+{
+    rj_skip_ws(j);
+    if (j->cur < j->end && *j->cur == '}') {
+        j->cur++;
+        return 0;
+    }
+    if (!o->first) {
+        if (!rj_eat_char(j, ',')) {
+            return -1;
+        }
+        rj_skip_ws(j);
+        if (j->cur < j->end && *j->cur == '}') {
+            j->cur++;   /* trailing comma — tolerate */
+            return 0;
+        }
+    }
+    o->first = false;
+    if (!rj_string(j, o->key, sizeof o->key)) {
+        return -1;
+    }
+    rj_skip_ws(j);
+    if (!rj_eat_char(j, ':')) {
+        return -1;
+    }
+    return 1;
+}
+
+/* ---------------------------------------------------------------- */
+/* Frame model                                                       */
+/* ---------------------------------------------------------------- */
+
+enum {
+    RR_RK_NONE = 0,
+    RR_RK_CHAT,
+    RR_RK_MSG,
+    RR_RK_ACK,
+    RR_RK_STATUS,
+    RR_RK_ERR,
+    RR_RK_HELLO,
+    RR_RK_RESET,
+    RR_RK_PRES,
+    RR_RK_MEDIA,
+    RR_RK_OTHER,
+};
+
+typedef struct {
+    uint32_t s;
+    int kind;
+    char c[TR_CHAT_ID_LEN];
+    char n[UI_CHAT_NAME_LEN];
+    uint8_t group, sms;
+    char last[UI_CHAT_TEXT_LEN];
+    char time[8];
+    uint16_t unread;
+    uint8_t family, favorite, last_mine;
+    char msg_id[TR_MSG_ID_LEN];
+    char from[UI_MSG_FROM_LEN];
+    char body[UI_MSG_BODY_LEN];
+    uint32_t ts;
+    uint8_t fresh, mine, ack;
+    char text[TR_STATUS_LEN];
+} rj_frame;
+
+static bool rj_parse_chat(rj_js *j, rj_frame *f)
+{
+    rj_objf of = { true, "" };
+    for (;;) {
+        int r = rj_obj_next(&of, j);
+        if (r == 0) {
+            return true;
+        }
+        if (r < 0) {
+            return false;
+        }
+        if (strcmp(of.key, "c") == 0) {
+            if (!rj_string(j, f->c, sizeof f->c)) { return false; }
+        } else if (strcmp(of.key, "n") == 0) {
+            if (!rj_string(j, f->n, sizeof f->n)) { return false; }
+        } else if (strcmp(of.key, "g") == 0) {
+            int v;
+            if (!rj_bool_or_num(j, &v)) { return false; }
+            f->group = v;
+        } else if (strcmp(of.key, "m") == 0) {
+            int v;
+            if (!rj_bool_or_num(j, &v)) { return false; }
+            f->sms = v;
+        } else if (strcmp(of.key, "l") == 0) {
+            if (!rj_string(j, f->last, sizeof f->last)) { return false; }
+        } else if (strcmp(of.key, "d") == 0) {
+            if (!rj_string(j, f->time, sizeof f->time)) { return false; }
+        } else if (strcmp(of.key, "u") == 0) {
+            long long v;
+            if (!rj_number(j, &v)) { return false; }
+            f->unread = (uint16_t)(v > 0 ? (v < 65535 ? v : 65535) : 0);
+        } else if (strcmp(of.key, "f") == 0) {
+            int v;
+            if (!rj_bool_or_num(j, &v)) { return false; }
+            f->family = v;
+        } else if (strcmp(of.key, "p") == 0) {
+            int v;
+            if (!rj_bool_or_num(j, &v)) { return false; }
+            f->favorite = v;
+        } else if (strcmp(of.key, "o") == 0) {
+            int v;
+            if (!rj_bool_or_num(j, &v)) { return false; }
+            f->last_mine = v;
+        } else {
+            if (!rj_skip_value(j, 1)) { return false; }
+        }
+    }
+}
+
+static bool rj_parse_msg(rj_js *j, rj_frame *f)
+{
+    rj_objf of = { true, "" };
+    for (;;) {
+        int r = rj_obj_next(&of, j);
+        if (r == 0) {
+            return true;
+        }
+        if (r < 0) {
+            return false;
+        }
+        if (strcmp(of.key, "c") == 0) {
+            if (!rj_string(j, f->c, sizeof f->c)) { return false; }
+        } else if (strcmp(of.key, "i") == 0) {
+            if (!rj_string(j, f->msg_id, sizeof f->msg_id)) { return false; }
+        } else if (strcmp(of.key, "f") == 0) {
+            if (!rj_string(j, f->from, sizeof f->from)) { return false; }
+        } else if (strcmp(of.key, "b") == 0) {
+            if (!rj_string(j, f->body, sizeof f->body)) { return false; }
+        } else if (strcmp(of.key, "t") == 0) {
+            long long v;
+            if (!rj_number(j, &v)) { return false; }
+            f->ts = (uint32_t)(v > 0 ? (v < 4294967295LL ? v : 4294967295LL) : 0);
+        } else if (strcmp(of.key, "F") == 0) {
+            int v;
+            if (!rj_bool_or_num(j, &v)) { return false; }
+            f->fresh = v;
+        } else if (strcmp(of.key, "o") == 0) {
+            int v;
+            if (!rj_bool_or_num(j, &v)) { return false; }
+            f->mine = v;
+        } else if (strcmp(of.key, "a") == 0) {
+            long long v;
+            if (!rj_number(j, &v)) { return false; }
+            f->ack = (uint8_t)(v < 0 ? 0 : (v > 4 ? 4 : v));
+        } else {
+            if (!rj_skip_value(j, 1)) { return false; }
+        }
+    }
+}
+
+static bool rj_parse_ack(rj_js *j, rj_frame *f)
+{
+    rj_objf of = { true, "" };
+    for (;;) {
+        int r = rj_obj_next(&of, j);
+        if (r == 0) {
+            return true;
+        }
+        if (r < 0) {
+            return false;
+        }
+        if (strcmp(of.key, "c") == 0) {
+            if (!rj_string(j, f->c, sizeof f->c)) { return false; }
+        } else if (strcmp(of.key, "i") == 0) {
+            if (!rj_string(j, f->msg_id, sizeof f->msg_id)) { return false; }
+        } else if (strcmp(of.key, "a") == 0) {
+            long long v;
+            if (!rj_number(j, &v)) { return false; }
+            f->ack = (uint8_t)(v < 0 ? 0 : (v > 4 ? 4 : v));
+        } else {
+            if (!rj_skip_value(j, 1)) { return false; }
+        }
+    }
+}
+
+static bool rj_parse_text(rj_js *j, char *out, size_t cap)
+{
+    rj_objf of = { true, "" };
+    for (;;) {
+        int r = rj_obj_next(&of, j);
+        if (r == 0) {
+            return true;
+        }
+        if (r < 0) {
+            return false;
+        }
+        if (strcmp(of.key, "t") == 0 || strcmp(of.key, "r") == 0) {
+            if (!rj_string(j, out, cap)) { return false; }
+        } else {
+            if (!rj_skip_value(j, 1)) { return false; }
+        }
+    }
+}
+
+static bool rj_parse_nested(rj_js *j, int kind, rj_frame *f)
+{
+    if (!rj_eat_char(j, '{')) {
+        return false;
+    }
+    if (kind == RR_RK_CHAT) {
+        return rj_parse_chat(j, f);
+    }
+    if (kind == RR_RK_MSG) {
+        return rj_parse_msg(j, f);
+    }
+    if (kind == RR_RK_ACK) {
+        return rj_parse_ack(j, f);
+    }
+    /* status/err/reset: text */
+    if (kind == RR_RK_STATUS || kind == RR_RK_ERR || kind == RR_RK_RESET) {
+        return rj_parse_text(j, f->text, sizeof f->text);
+    }
+    /* hello/pres/media: ignore the whole object (v1 renders none of it) */
+    rj_skip_ws(j);
+    if (j->cur < j->end && *j->cur == '}') {
+        j->cur++;
+        return true;
+    }
+    for (;;) {
+        char tmp[2];
+        if (!rj_string(j, tmp, sizeof tmp)) {
+            return false;
+        }
+        rj_skip_ws(j);
+        if (!rj_eat_char(j, ':')) {
+            return false;
+        }
+        if (!rj_skip_value(j, 1)) {
+            return false;
+        }
+        rj_skip_ws(j);
+        if (j->cur < j->end && *j->cur == ',') {
+            j->cur++;
+            continue;
+        }
+        if (j->cur < j->end && *j->cur == '}') {
+            j->cur++;
+            return true;
+        }
+        return false;
+    }
+}
+
+static int rj_parse(const char *raw, size_t len, rj_frame *f)
+{
+    if (len > TR_RELAY_FRAME_CAP) {
+        return -1;
+    }
+    rj_js j = { raw, raw + len };
+    if (!rj_eat_char(&j, '{')) {
+        return -1;
+    }
+    memset(f, 0, sizeof *f);
+    rj_objf of = { true, "" };
+    for (;;) {
+        int r = rj_obj_next(&of, &j);
+        if (r == 0) {
+            break;
+        }
+        if (r < 0) {
+            return -1;
+        }
+        if (strcmp(of.key, "s") == 0) {
+            long long v;
+            if (!rj_number(&j, &v)) {
+                return -1;
+            }
+            if (v < 0 || v > 4294967295LL) {
+                return -1;
+            }
+            f->s = (uint32_t)v;
+        } else if (strcmp(of.key, "chat") == 0) {
+            f->kind = RR_RK_CHAT;
+            if (!rj_parse_nested(&j, RR_RK_CHAT, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "msg") == 0) {
+            f->kind = RR_RK_MSG;
+            if (!rj_parse_nested(&j, RR_RK_MSG, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "ack") == 0) {
+            f->kind = RR_RK_ACK;
+            if (!rj_parse_nested(&j, RR_RK_ACK, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "status") == 0) {
+            f->kind = RR_RK_STATUS;
+            if (!rj_parse_nested(&j, RR_RK_STATUS, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "err") == 0) {
+            f->kind = RR_RK_ERR;
+            if (!rj_parse_nested(&j, RR_RK_ERR, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "hello") == 0) {
+            f->kind = RR_RK_HELLO;
+            if (!rj_parse_nested(&j, RR_RK_HELLO, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "reset") == 0) {
+            f->kind = RR_RK_RESET;
+            if (!rj_parse_nested(&j, RR_RK_RESET, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "pres") == 0) {
+            f->kind = RR_RK_PRES;
+            if (!rj_parse_nested(&j, RR_RK_PRES, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "media") == 0) {
+            f->kind = RR_RK_MEDIA;
+            if (!rj_parse_nested(&j, RR_RK_MEDIA, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "sent") == 0 ||
+                   strcmp(of.key, "auth") == 0 ||
+                   strcmp(of.key, "read") == 0 ||
+                   strcmp(of.key, "v") == 0 ||
+                   strcmp(of.key, "t") == 0 ||
+                   strcmp(of.key, "u") == 0) {
+            /* device-origin frames / other keys: irrelevant, skip */
+            if (!rj_skip_value(&j, 1)) {
+                return -1;
+            }
+        } else {
+            if (!rj_skip_value(&j, 1)) {
+                return -1;
+            }
+        }
+    }
+    rj_skip_ws(&j);
+    if (j.cur != j.end) {
+        return -1;   /* trailing garbage after the top-level object */
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------- */
+/* Bounded JSON escape for the outbound (send) frame                  */
+/* ---------------------------------------------------------------- */
+
+static size_t rj_escape_into(const char *in, char *out, size_t cap)
+{
+    size_t n = 0;
+    if (cap <= 1) {
+        if (cap) {
+            out[0] = '\0';
+        }
+        return 0;
+    }
+    for (const char *p = in; *p; p++) {
+        const char *rep;
+        char hexa[7];
+        size_t rep_len;
+        switch (*p) {
+        case '"':  rep = "\\\"";  rep_len = 2; break;
+        case '\\': rep = "\\\\";  rep_len = 2; break;
+        case '\n': rep = "\\n";   rep_len = 2; break;
+        case '\r': rep = "\\r";   rep_len = 2; break;
+        case '\t': rep = "\\t";   rep_len = 2; break;
+        default:
+            if ((unsigned char)*p < 0x20) {
+                int m = snprintf(hexa, sizeof hexa, "\\u%04x", (unsigned char)*p);
+                rep = hexa;
+                rep_len = (m > 0) ? (size_t)m : 0;
+            } else {
+                if (n + 1 >= cap) {
+                    continue;
+                }
+                out[n++] = *p;
+                continue;
+            }
+            break;
+        }
+        for (size_t k = 0; k < rep_len; k++) {
+            if (n + 1 < cap) {
+                out[n++] = rep[k];
+            }
+        }
+    }
+    out[n] = '\0';
+    return n;
+}
+
+/* ---------------------------------------------------------------- */
+/* Public surface (feed / pump / note_drop / auth frame / commands)  */
+/* ---------------------------------------------------------------- */
+
+/* Build the auth frame: {"auth":{"v":1,"k":"<token>","l":<cursor>}} */
+const char *tr_relay_auth_frame(char *out, size_t cap)
+{
+    if (!out || cap < 8 || r_state == RR_ST_IDLE) {
+        return NULL;
+    }
+    const char *pre = "{\"auth\":{\"v\":1,\"k\":\"";
+    int pre_len = snprintf(out, cap, "%s", pre);
+    size_t n = (pre_len < 0 || (size_t)pre_len >= cap) ? cap - 1 : (size_t)pre_len;
+    const char *t = r_token;
+    size_t tl = strlen(t);
+    for (size_t i = 0; i < tl && n < cap - 1; i++) {
+        out[n++] = t[i];
+    }
+    int tail_len = snprintf(out + n, cap - n, "\",\"l\":%u}}",
+                            (unsigned)r_cursor);
+    (void)tail_len;
+    if (n >= cap) {
+        out[cap - 1] = '\0';
+    }
+    return out;
+}
+
+/* Pull the next device->server command ({"send":...} or {"read":...}).
+ * Clears the slot — returns NULL when nothing is queued. */
+const char *tr_relay_take_command(char *out, size_t cap)
+{
+    if (!out || cap == 0) {
+        return NULL;
+    }
+    if (r_cmd_kind == RR_CMD_NONE) {
+        return NULL;
+    }
+    size_t n = 0;
+    if (r_cmd_kind == RR_CMD_SEND) {
+        char esc[UI_MSG_BODY_LEN + 64];
+        rj_escape_into(r_cmd_body, esc, sizeof esc);
+        int w = snprintf(out, cap, "{\"send\":{\"c\":\"%s\",\"t\":\"%s\"}}",
+                         r_cmd_chat, esc);
+        n = (w < 0 || (size_t)w >= cap) ? cap - 1 : (size_t)w;
+    } else {
+        int w = snprintf(out, cap, "{\"read\":{\"c\":\"%s\"}}",
+                         r_cmd_chat);
+        n = (w < 0 || (size_t)w >= cap) ? cap - 1 : (size_t)w;
+    }
+    if (n >= cap) {
+        out[cap - 1] = '\0';
+    }
+    r_cmd_kind = RR_CMD_NONE;
+    r_cmd_chat[0] = '\0';
+    r_cmd_body[0] = '\0';
+    return out;
+}
+
+/* Feed one server->device frame. Returns 0 on success (including
+ * pres/media/reset/hello which carry no event), -1 on malformed frames. */
+int tr_relay_feed(const char *frame, size_t len)
+{
+    if (!frame || len == 0) {
+        return -1;
+    }
+    if (len > TR_RELAY_FRAME_CAP) {
+        r_ignored++;
+        return -1;
+    }
+    rj_frame f;
+    if (rj_parse(frame, len, &f) != 0) {
+        r_ignored++;
+        return -1;
+    }
+
+    if (f.kind == RR_RK_HELLO) {
+        /* Successful auth — cursor unchanged; the connection is up. */
+        if (r_state == RR_ST_IDLE) {
+            return 0;   /* never started — a stray hello must not light up */
+        }
+        r_state = RR_ST_LIVE;
+        r_backoff_ms = TR_RELAY_BACKOFF_MS;
+        r_set_status("relay: live");
+        return 0;
+    }
+    if (f.kind == RR_RK_RESET || f.kind == RR_RK_PRES || f.kind == RR_RK_MEDIA) {
+        /* Logged once at most; never leaves the queue. */
+        if (f.kind == RR_RK_PRES && !r_pres_logged) {
+            (void)fprintf(stderr, "[relay] pres frames ignored in v1\n");
+            r_pres_logged = true;
+        } else if (f.kind == RR_RK_MEDIA && !r_media_logged) {
+            (void)fprintf(stderr, "[relay] media frames ignored in v1\n");
+            r_media_logged = true;
+        }
+        r_ignored++;
+        return 0;
+    }
+    if (f.kind == RR_RK_OTHER) {
+        r_ignored++;
+        return 0;
+    }
+    /* Anything else: it must be a live connection to apply frames to. */
+    if (r_state != RR_ST_LIVE) {
+        return 0;   /* not live yet — drop without applying, keep state */
+    }
+    if (f.s <= r_cursor) {
+        return 0;   /* stale frame — drop, keep the cursor where it is */
+    }
+
+    switch (f.kind) {
+    case RR_RK_CHAT: {
+        tr_event_t ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = TR_EV_CHAT;
+        snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
+        snprintf(ev.name, sizeof ev.name, "%s", f.n);
+        snprintf(ev.last, sizeof ev.last, "%s", f.last);
+        snprintf(ev.time, sizeof ev.time, "%s", f.time);
+        ev.unread = f.unread;
+        ev.mine = f.last_mine != 0;
+        ev.family = f.family != 0;
+        ev.favorite = f.favorite != 0;
+        ev.group = f.group != 0;
+        ev.sms = f.sms != 0;
+        r_q_push(&ev);
+        break;
+    }
+    case RR_RK_MSG: {
+        tr_event_t ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = TR_EV_MESSAGE;
+        snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
+        snprintf(ev.msg_id, sizeof ev.msg_id, "%s", f.msg_id);
+        snprintf(ev.name, sizeof ev.name, "%s", f.n);
+        snprintf(ev.from, sizeof ev.from, "%s", f.from);
+        snprintf(ev.body, sizeof ev.body, "%s", f.body);
+        ev.ts = f.ts;
+        ev.fresh = f.fresh != 0;
+        ev.mine = f.mine != 0;
+        ev.ack = f.ack;
+        r_q_push(&ev);
+        break;
+    }
+    case RR_RK_ACK: {
+        tr_event_t ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = TR_EV_ACK;
+        snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
+        snprintf(ev.msg_id, sizeof ev.msg_id, "%s", f.msg_id);
+        ev.ack = f.ack;
+        r_q_push(&ev);
+        break;
+    }
+    case RR_RK_STATUS: {
+        r_set_status(f.text);
+        r_push_status(f.text);
+        break;
+    }
+    case RR_RK_ERR: {
+        tr_event_t ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = TR_EV_ERROR;
+        snprintf(ev.status, sizeof ev.status, "%s", f.text);
+        r_q_push(&ev);
+        r_set_status(f.text);
+        break;
+    }
+    default:
+        return 0;   /* hello/reset handled above; nothing else is valid */
+    }
+
+    r_cursor = f.s;
+    return 0;
+}
+
+/* Reconnect timer advance. Emits the connecting status exactly once per
+ * transition. */
+void tr_relay_pump(uint32_t now_ms)
+{
+    if (r_state == RR_ST_IDLE) {
+        return;
+    }
+    if (r_state == RR_ST_RECONNECTING && now_ms >= r_deadline) {
+        r_state = RR_ST_CONNECTING;
+        r_set_status("relay: connecting");
+        r_push_status("relay: connecting");
+    }
+}
+
+/* A server drop (the JS adapter calls this when the WS closes). */
+void tr_relay_note_drop(uint32_t now_ms)
+{
+    if (r_state == RR_ST_IDLE) {
+        return;
+    }
+    r_state = RR_ST_RECONNECTING;
+    r_deadline = now_ms + r_backoff_ms;
+    if (r_backoff_ms < TR_RELAY_BACKOFF_CAP) {
+        r_backoff_ms *= 2;
+        if (r_backoff_ms > TR_RELAY_BACKOFF_CAP) {
+            r_backoff_ms = TR_RELAY_BACKOFF_CAP;
+        }
+    }
+    r_set_status("relay: offline");
+    r_push_status("relay: offline");
+}
+
+/* ---------------------------------------------------------------- */
+/* The tr_ops_t                                                      */
+/* ---------------------------------------------------------------- */
+
+static void r_start(const tr_config_t *cfg)
+{
+    r_head = r_tail = r_n = 0;
+    r_cursor = 0;
+    r_backoff_ms = TR_RELAY_BACKOFF_MS;
+    r_deadline = 0;
+    r_state = RR_ST_CONNECTING;
+    r_pres_logged = r_media_logged = false;
+    r_ignored = 0;
+    r_send_seq = 0;
+    r_cmd_kind = RR_CMD_NONE;
+    r_cmd_chat[0] = '\0';
+    r_cmd_body[0] = '\0';
+    r_url[0] = '\0';
+    r_token[0] = '\0';
+    r_status[0] = '\0';
+    if (cfg) {
+        if (cfg->url) {
+            snprintf(r_url, sizeof r_url, "%s", cfg->url);
+        }
+        if (cfg->api_key) {
+            snprintf(r_token, sizeof r_token, "%s", cfg->api_key);
+        }
+    }
+    if (r_token[0] == '\0' || r_url[0] == '\0') {
+        /* The relay needs a token (§4) and a URL; without them there is
+         * nothing to do. Report it honestly through the status bar. */
+        r_state = RR_ST_IDLE;
+        r_set_status("relay: misconfigured");
+        return;
+    }
+    r_set_status("relay: connecting");
+    r_push_status("relay: connecting");
+}
+
+static void r_stop(void)
+{
+    r_head = r_tail = r_n = 0;
+    r_state = RR_ST_IDLE;
+    r_cmd_kind = RR_CMD_NONE;
+    r_cmd_chat[0] = '\0';
+    r_cmd_body[0] = '\0';
+    r_cursor = 0;
+    r_deadline = 0;
+    r_set_status("relay: stopped");
+}
+
+static int r_poll(tr_event_t *out, int max)
+{
+    int got = 0;
+    while (got < max && r_n > 0) {
+        *out = r_q[r_head];
+        r_head = (r_head + 1) % (int)TR_RELAY_Q_MAX;
+        r_n--;
+        got++;
+        out++;
+    }
+    return got;
+}
+
+static int r_send(const char *chat_id, const char *text,
+                      char *out_id, size_t n)
+{
+    if (!chat_id || !chat_id[0] || !text || !text[0]) {
+        return -1;
+    }
+    if (r_state == RR_ST_IDLE) {
+        return -1;   /* transport not up — refusal is honest, no id */
+    }
+    if (r_cmd_kind != RR_CMD_NONE) {
+        return -1;   /* one command slot; refuse when it is full */
+    }
+    char id[TR_MSG_ID_LEN];
+    snprintf(id, sizeof id, "relay-%u", ++r_send_seq);
+    snprintf(r_cmd_chat, sizeof r_cmd_chat, "%s", chat_id);
+    snprintf(r_cmd_body, sizeof r_cmd_body, "%s", text);
+    r_cmd_kind = RR_CMD_SEND;
+    if (out_id && n) {
+        snprintf(out_id, n, "%s", id);
+    }
+    return 0;
+}
+
+static int r_mark_read(const char *chat_id)
+{
+    if (!chat_id || !chat_id[0]) {
+        return -1;
+    }
+    if (r_state == RR_ST_IDLE) {
+        return -1;
+    }
+    if (r_cmd_kind != RR_CMD_NONE) {
+        return -1;
+    }
+    r_cmd_kind = RR_CMD_READ;
+    snprintf(r_cmd_chat, sizeof r_cmd_chat, "%s", chat_id);
+    return 0;
+}
+
+static const char *r_status_fn(void)
+{
+    return r_status;
+}
+
+const tr_ops_t tr_relay_ops = {
+    .name      = "relay",
+    .start     = r_start,
+    .stop      = r_stop,
+    .poll      = r_poll,
+    .send      = r_send,
+    .mark_read = r_mark_read,
+    .status    = r_status_fn,
+};
+
+/* ---------------------------------------------------------------- */
+/* Desktop stub — the host path is deliberately not wired yet.       */
+/* ---------------------------------------------------------------- */
+#ifndef __EMSCRIPTEN__
+static void r_host_start(const tr_config_t *cfg)
+{
+    (void)cfg;
+    r_state = RR_ST_IDLE;
+    r_set_status("relay: unsupported on desktop");
+}
+
+static void r_host_stop(void)
+{
+    r_head = r_tail = r_n = 0;
+    r_state = RR_ST_IDLE;
+    r_set_status("relay: stopped");
+}
+
+static int r_host_poll(tr_event_t *out, int max)
+{
+    (void)out;
+    (void)max;
+    return TR_ERR_NOT_SUPPORTED;
+}
+
+static int r_host_send(const char *chat_id, const char *text,
+                          char *out_id, size_t n)
+{
+    (void)chat_id;
+    (void)text;
+    (void)n;
+    if (out_id && n) {
+        out_id[0] = '\0';
+    }
+    return TR_ERR_NOT_SUPPORTED;
+}
+
+static int r_host_mark_read(const char *chat_id)
+{
+    (void)chat_id;
+    return TR_ERR_NOT_SUPPORTED;
+}
+
+static const char *r_host_status(void)
+{
+    return r_status;
+}
+
+const tr_ops_t tr_relay_host_ops = {
+    .name      = "relay",
+    .start     = r_host_start,
+    .stop      = r_host_stop,
+    .poll      = r_host_poll,
+    .send      = r_host_send,
+    .mark_read = r_host_mark_read,
+    .status    = r_host_status,
+};
+#endif

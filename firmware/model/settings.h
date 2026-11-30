@@ -105,6 +105,12 @@ typedef struct {
 #define MODEL_SETTINGS_BRIGHTNESS_N 4
 extern const uint8_t MODEL_SETTINGS_BRIGHTNESS[MODEL_SETTINGS_BRIGHTNESS_N];
 
+/* The HOME key-affordance line (the "flavour text"). It is drawn across the
+ * content width with ui_font_chrome_s(), so the cap is the longest line that
+ * still renders on one line at the shipped size — enforced on write, never
+ * just at draw time. */
+#define MODEL_SETTINGS_FLAVOUR_MAX 40
+
 typedef struct {
     uint8_t menu_style;              /* model_menu_style_t */
     uint8_t call_pref;               /* model_call_pref_t  */
@@ -123,6 +129,10 @@ typedef struct {
     model_shortcut_t shortcut[MODEL_SETTINGS_SHORTCUT_N];
     uint8_t wallpaper;                   /* model_wallpaper_t (0 = NONE) */
     bool    wallpaper_animate;           /* #31: the tick loop runs      */
+    /* The HOME key-affordance line (the "flavour text"). One line, at most
+     * MODEL_SETTINGS_FLAVOUR_MAX bytes of UTF-8; empty is legal (HOME shows
+     * nothing). The default is the shipped hint text. */
+    char    flavour_text[MODEL_SETTINGS_FLAVOUR_MAX + 1];
 } model_settings_t;
 
 /* The wallpaper choice (#31): the type id is numerically identical to
@@ -136,6 +146,7 @@ typedef struct {
 #define MODEL_WALLPAPER_SERVERSHED 10
 #define MODEL_WALLPAPER_BATTLESTATION 11
 #define MODEL_WALLPAPER_COUNT     12
+
 
 /* The live settings — one home for every value the user can change. Seeded
  * with the factory defaults at process start (the state every golden frame
@@ -156,6 +167,11 @@ void model_settings_set_wallpaper(uint8_t type);
 /* Animation on/off (#31): off = the deterministic date-seeded still, no
  * tick loop at all. */
 void model_settings_set_wallpaper_animate(bool on);
+/* The HOME key-affordance line (the "flavour text"). The setter clamps to
+ * MODEL_SETTINGS_FLAVOUR_MAX bytes, never splits a UTF-8 sequence, and
+ * drops anything past the first newline (the line is one line). Empty is
+ * legal: HOME then shows no hint. */
+void model_settings_set_flavour_text(const char *text);
 /* The Display row's ladder (100/75/50/25): off-ladder values are refused so
  * a row press can never leave the lamp at an odd duty. */
 void model_settings_set_brightness(uint8_t percent);

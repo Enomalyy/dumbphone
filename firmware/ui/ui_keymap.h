@@ -36,6 +36,8 @@ typedef enum {
     ACT_UNLOCK,          /* keypad press on the LOCKED page       */
     ACT_COMPOSE_T9,
     ACT_CALL,            /* place the call on the dial screen (#22) */
+    ACT_APPLY,           /* CENTER commits the page's candidate (stage 3:
+                          * the wallpaper selector's OK)                */
 } action_t;
 
 typedef struct {

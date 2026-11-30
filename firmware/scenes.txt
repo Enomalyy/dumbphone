@@ -9,7 +9,8 @@
 #            --cycle left|right N, --key <name> [N], --activate N,
 #            --swipe up|down|left|right [dist], --tap x y, --press <id>,
 #            --hold <ms>, --menu-style carousel|grid|moving, --theme dark|light,
-#            --font role:face[:px][,role:face[:px]], --geom WxH, --scale N.
+#            --font role:face[:px][,role:face[:px]], --geom WxH, --scale N,
+#            --data <chats.json>, --groups <chat_groups store>.
 #            --font faces: vt323 silk pixel jersey goth (issue #16).
 #
 # Shot mode freezes the clock at 20:36, so every scene is reproducible at
@@ -23,12 +24,22 @@
 # a frozen state, so it has no recipe and is not checked.
 
 # ---- panel frames (320x480 default geometry) ------------------------------
+# The chat list's strip is the device's chat GROUPS (stage 4a): the catch-all
+# cell ("All"), the named groups in their order, then Archived. `chat` runs
+# with an EMPTY group table — the honest state of a device nobody has assigned
+# a group on yet (two cells). The `groups*` scenes install a group store with
+# --groups (the same file format the model persists) so the strip carries six
+# groups: three fit statically, more than three become the menu's moving
+# carousel (same code, ui_menu.c layout_strip()). `--settle 30` lets the slide
+# finish; the centred cell is the selected group, whose rows are its chats.
 home                    panel --screen home --data fixtures/chats.sample.json
 chat                    panel --screen chat --data fixtures/chats.sample.json
-groups                  panel --screen chat --data fixtures/chats.groups.json
-groups-sel              panel --screen chat --cycle right 2 --data fixtures/chats.groups.json
-groups-tap              panel --screen chat --tap 288 40 --data fixtures/chats.groups.json
-groups-long             panel --screen chat --data fixtures/chats.groups.json --menu-style moving --cycle right 4 --settle 30
+chat-groups             panel --screen chat --data fixtures/chats.sample.json --groups fixtures/chat_groups.sample.txt
+groups                  panel --screen chat --data fixtures/chats.groups.json --groups fixtures/chat_groups.groups.txt
+groups-sel              panel --screen chat --cycle right 2 --data fixtures/chats.groups.json --groups fixtures/chat_groups.groups.txt
+groups-tap              panel --screen chat --tap 288 40 --data fixtures/chats.groups.json --groups fixtures/chat_groups.groups.txt
+groups-mid              panel --screen chat --cycle right 3 --settle 30 --data fixtures/chats.groups.json --groups fixtures/chat_groups.groups.txt
+groups-long             panel --screen chat --cycle right 6 --settle 30 --data fixtures/chats.groups.json --groups fixtures/chat_groups.groups.txt
 menu                    panel --screen menu --data fixtures/chats.sample.json
 menu-calls              panel --screen menu --cycle right 1 --data fixtures/chats.sample.json
 menu-settings           panel --screen menu --cycle right 3 --data fixtures/chats.sample.json
@@ -320,3 +331,25 @@ home-wp-ember   panel --screen home --data fixtures/chats.sample.json --wallpape
 home-wp-cinders panel --screen home --data fixtures/chats.sample.json --wallpaper cinders --wallpaper-seed 42
 home-wp-servershed panel --screen home --data fixtures/chats.sample.json --wallpaper servershed --wallpaper-seed 42
 home-wp-battlestation panel --screen home --data fixtures/chats.sample.json --wallpaper battlestation --wallpaper-seed 42
+
+# ---- the wallpaper selector (stage 3) -------------------------------------
+# Settings > Display's Wallpaper row opens this page instead of cycling in
+# place. It IS HOME's own render — same widgets, hint line, unread badge and
+# wallpaper canvas — with the design's name and two arrow chips over the top
+# of the wallpaper, so a frame differs from its home-wp-<design> sibling only
+# in that band (and in the softkey strip, whose centre cap now reads APPLY).
+wallpaper-select-none  panel --screen wallpaper --data fixtures/chats.sample.json
+wallpaper-select-city  panel --screen wallpaper --data fixtures/chats.sample.json --wallpaper city --wallpaper-seed 42
+# LEFT from NONE wraps to the last design: the candidate is PREVIEWED (the
+# stored choice stays NONE), which is what the selector is for.
+wallpaper-select-wrap  panel --screen wallpaper --data fixtures/chats.sample.json --wallpaper-seed 42 --key left
+# A tap on the right chip is the RIGHT key (touch is the universal fallback):
+# EMBER previews SERVERSHED. The chips are the only clickable objects on the
+# page, so this frame is also the check that the page's transparent registry
+# slot does not swallow touches meant for them.
+wallpaper-select-tap   panel --screen wallpaper --data fixtures/chats.sample.json --wallpaper ember --wallpaper-seed 42 --tap 300 235
+# The HOME key-affordance line is a persisted setting (stage 2): a custom
+# string renders in the accent colour instead of the default hint. The
+# recipe takes --flavour and one flat token (the harness splits flags
+# verbatim, so no quotes) — the DEFAULT frames above are the regression pin.
+home-flavour           panel --screen home --flavour STAYWARM --data fixtures/chats.sample.json

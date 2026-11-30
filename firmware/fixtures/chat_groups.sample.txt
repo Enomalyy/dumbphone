@@ -1,0 +1,10 @@
+1
+group=Family
+group=Friends
+group=Book Club
+assign=0:Family
+assign=0:Grandma
+assign=0:Dad
+assign=1:Alex
+assign=1:Sam
+assign=2:Book Club

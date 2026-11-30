@@ -25,12 +25,14 @@
 #include "ui_messaging.h"  /* ui_messaging_unread_total() */
 #include "ui_shell.h"      /* ui_shell_battery_pct()      */
 #include "ui_theme.h"
+#include "model/settings.h"   /* the flavour text (the HOME hint line) */
 
 /* Colours are ROLES (ui_theme.h); the theme table owns the values. */
 #define C_GROUND      ui_color(UI_ROLE_GROUND)
 #define C_BORDER      ui_color(UI_ROLE_BORDER)
 #define C_TEXT        ui_color(UI_ROLE_TEXT)
 #define C_TEXT_DIM    ui_color(UI_ROLE_TEXT_DIM)
+#define C_ACCENT     ui_color(UI_ROLE_ACCENT)
 
 static lv_obj_t *g_root;
 static lv_obj_t *g_date_val;    /* widget value labels (updated at runtime) */
@@ -153,17 +155,23 @@ lv_obj_t *ui_home_build(lv_obj_t *parent)
                 UI_HOME_WIDGET_INSET + 2 * (UI_HOME_CARD_W + UI_HOME_WIDGET_GAP),
                 "BATTERY", buf);
 
-    /* Key affordance line: what the two non-obvious keys do from here. */
+    /* Key affordance line: the user's flavour text (Settings → Display →
+     * Flavour text). The default is the shipped text. */
     lv_obj_t *hint = lv_label_create(g_root);
     g_hint = hint;
-    lv_label_set_text(hint, "OK: MENU  ·  END: LOCK");
+    lv_label_set_text(hint, model_settings()->flavour_text);
     lv_obj_set_style_text_font(hint, ui_font_chrome_s(), 0);
-    lv_obj_set_style_text_color(hint, C_TEXT_DIM, 0);
+    lv_obj_set_style_text_color(hint, C_ACCENT, 0);
     lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_remove_flag(hint, LV_OBJ_FLAG_CLICKABLE);
     /* Pinned 46 px above the content area's bottom edge (identity at the
      * default panel), so hiding the softkey bar moves it down with it. */
     lv_obj_align(hint, LV_ALIGN_TOP_MID, 0, UI_CONTENT_H - UI_HOME_HINT_BOTTOM);
+    /* Stage 1: the hint must paint above the wallpaper canvas no matter
+     * what any redraw does — keep it strictly above every sibling (the
+     * canvas is pinned to index 0 in ui_wallpaper.c; the hint goes wherever
+     * the bring-to-front lands, on top). */
+    lv_obj_move_foreground(hint);
 
     return g_root;
 }
@@ -202,7 +210,9 @@ void ui_home_restyle(void)
         ui_wallpaper_detach();
     }
     if (g_hint) {
-        lv_obj_set_style_text_color(g_hint, C_TEXT_DIM, 0);
+        lv_label_set_text(g_hint, model_settings()->flavour_text);
+        lv_obj_set_style_text_color(g_hint, C_ACCENT, 0);
+        lv_obj_move_foreground(g_hint);
     }
 }
 
@@ -223,11 +233,19 @@ void ui_home_relayout(void)
         ui_wallpaper_attach(g_root);
         ui_wallpaper_redraw();
     }
+    if (g_hint) {
+        lv_obj_move_foreground(g_hint);
+    }
 }
 
 lv_obj_t *ui_home_root(void)
 {
     return g_root;
+}
+
+lv_obj_t *ui_home_hint(void)
+{
+    return g_hint;
 }
 
 const keymap_t *ui_home_keymap(void)

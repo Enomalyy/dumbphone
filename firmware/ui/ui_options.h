@@ -47,6 +47,7 @@ const opt_entry_t *ui_opts_chatlist(int *n);
 const opt_entry_t *ui_opts_menu(int *n);
 const opt_entry_t *ui_opts_display(int *n);
 const opt_entry_t *ui_opts_theme(int *n);
+const opt_entry_t *ui_opts_wallpaper(int *n);
 const opt_entry_t *ui_opts_font(int *n);
 const opt_entry_t *ui_opts_shortcuts(int *n);
 const opt_entry_t *ui_opts_storage(int *n);
@@ -58,6 +59,7 @@ const opt_entry_t *ui_opts_stub(int *n);
 const opt_entry_t *ui_opts_lock(int *n);
 const opt_entry_t *ui_opts_conv(int *n);
 const opt_entry_t *ui_opts_field(int *n);
+const opt_entry_t *ui_opts_flavourtext(int *n);
 
 #ifdef __cplusplus
 }

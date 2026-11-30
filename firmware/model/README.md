@@ -6,6 +6,7 @@ Where phone data lives. The UI **reads** it; the WAHA relay will **write** it
 | File | Owns |
 |---|---|
 | `chat_model.h/.c` | chat types, the target-specific source seam (`ui_chat_source_load`), and the per-category slice builder (spec §2) — a pure function over the list |
+| `chat_groups.h/.c` | the chat list's strip: the device's ordered chat GROUPS (a chat belongs to at most one), the chat→group assignments, the strip's cells (catch-all · groups · Archived) and their counts, and the small `chat_groups` store — see `../ui-architecture.md` §14.20 |
 | `contacts.h/.c` | the contact list (static mock until the WAHA backbone) |
 | `call_log.h/.c` | the call history (static mock until the telephony backbone) |
 | `settings.h/.c` | every user-configurable value: menu style, call preference, theme, keyboard language, the three font roles, softkey bar, the thirteen shortcut assignments (arrows + T9 1..9, #23) — plus persistence through `hal_storage` |

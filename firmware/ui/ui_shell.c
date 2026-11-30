@@ -38,6 +38,7 @@
 #include "ui_dial.h"
 #include "ui_field.h"
 #include "ui_fieldlab.h"
+#include "ui_flavourtext.h"
 #include "font_pixelify.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
@@ -53,6 +54,7 @@
 #include "ui_options.h"
 #include "ui_quick.h"
 #include "ui_wallpaper.h"
+#include "ui_wallpaper_select.h"
 #include "ui_sidebar.h"
 #include "ui_settings.h"
 #include "ui_storage.h"
@@ -428,8 +430,10 @@ enum {
     ROW_FONT, ROW_FONTDETAIL, ROW_SHORTCUTS, ROW_SHORTCUT_PICK, ROW_CALLHIST,
     ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV, ROW_FIELD, ROW_DIAL,
     ROW_STORAGE, ROW_MESSAGING_SETTINGS, ROW_MESSAGING_ABOUT, ROW_MESSAGING_GROUPS, ROW_MESSAGING_CALLS,
+    ROW_WALLPAPER,
+    ROW_FLAVOUR_TEXT,
 };
-_Static_assert(ROW_MESSAGING_CALLS + 1 == UI_SCREEN_COUNT, "one registry row per screen");
+_Static_assert(ROW_FLAVOUR_TEXT + 1 == UI_SCREEN_COUNT, "one registry row per screen");
 
 /* Forward decls: the input entry point (the soft-key bar re-enters it) and
  * the leaf-page openers, all defined further down. */
@@ -440,6 +444,12 @@ static void open_stub(page_id_t id);
 static void open_call_stub(int contact);
 static bool fire_shortcut(hal_key_t key);
 static bool fire_shortcut_check(hal_key_t key);
+static lv_obj_t *page_flavourtext_build(void);
+static const keymap_t *page_flavourtext_keymap(void);
+static void page_flavourtext_activate(void);
+static bool page_flavourtext_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms);
+static void page_flavourtext_on_show(void);
+static void page_display_on_show(void);
 static void open_page(page_id_t id);
 static void relayout_all(void);
 static void fit_frame_to(const ui_page_t *pg);
@@ -523,6 +533,11 @@ static void do_action(action_t a, hal_key_t key)
         /* The dial page's call action (#22): the same activate path OK and
          * a row tap use, so there is one "place the call" behaviour. Only
          * the dial page binds this action. */
+        activate();
+        break;
+    case ACT_APPLY:
+        /* A page with a candidate to commit (stage 3: the wallpaper
+         * selector's OK). Its activate callback owns the write and the exit. */
         activate();
         break;
     case ACT_NOOP:
@@ -772,7 +787,6 @@ static void build_softkey_bar(lv_obj_t *parent)
 #define ARRAY_LEN(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 static void chat_open_conversation(int idx, const char *name);
-static void chat_open_group(int idx);
 
 /* Build wrappers — each builds its page under the content area and,
  * for list pages, records the renderer's handle in the parallel state. */
@@ -780,7 +794,6 @@ static lv_obj_t *page_chatlist_build(void)
 {
     list_page_t *p = ui_messaging_build(content_area);
     page_lists[ROW_CHATLIST] = p;
-    ui_messaging_set_open_group_cb(chat_open_group);   /* issue #26 */
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -813,6 +826,35 @@ static lv_obj_t *page_theme_build(void)
     list_page_t *p = ui_list_build(content_area, ui_settings_theme_page());
     page_lists[ROW_THEME] = p;
     return p ? ui_list_root(p) : NULL;
+}
+
+/* Settings > Display > Wallpaper (stage 3): the selector page. Its preview is
+ * HOME's own built render, so the page module builds an overlay inside HOME's
+ * root and its registry root is only a slot. */
+static lv_obj_t *page_wallpaper_build(void)
+{
+    return ui_wallpaper_select_build(content_area);
+}
+static const keymap_t *page_wallpaper_keymap(void)
+{
+    return ui_wallpaper_select_keymap();
+}
+
+/* OK on the selector: persist the design on screen (the ONE write) and return
+ * to Display. BACK never reaches here — it pops, and the page's on_hide hands
+ * HOME its stored choice back. */
+static void page_wallpaper_activate(void)
+{
+    ui_wallpaper_select_apply();
+    go_back();
+}
+static void page_wallpaper_on_show(void)
+{
+    ui_wallpaper_select_on_show();
+}
+static void page_wallpaper_on_hide(void)
+{
+    ui_wallpaper_select_on_hide();
 }
 
 /* Settings > Display > Font — headers / text / subtext (spec §14.12). */
@@ -1042,6 +1084,41 @@ static void page_dial_activate(void)
     }
 }
 
+/* The flavour editor page: a plain field page (like the lab). OK commits
+ * and pops; BACK leaves without saving — the model is never written from a
+ * draft, so the previous value stands. The draft re-seeds from the model on
+ * every show, so a re-opened page always starts from the stored line. */
+static lv_obj_t *page_flavourtext_build(void)
+{
+    return ui_flavourtext_build(content_area);
+}
+static const keymap_t *page_flavourtext_keymap(void) { return ui_flavourtext_keymap(); }
+static void page_flavourtext_activate(void)
+{
+    ui_flavourtext_commit();   /* persists + re-wears HOME live (no-op if unchanged) */
+    go_back();               /* back to Display, whatever the commit did */
+}
+static bool page_flavourtext_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    return ui_flavourtext_key(key, held_ms, now_ms);
+}
+static void page_flavourtext_on_show(void)
+{
+    ui_flavourtext_on_show();
+}
+
+/* The Display page: re-read the rows when it is shown, so a commit made
+ * from the flavour editor is reflected in the value column without a
+ * re-press. The generic list renderer keeps the meta pointer it was given
+ * at build time, and refresh_values() re-points them at the live model. */
+static void page_display_on_show(void)
+{
+    ui_settings_display_page();   /* refresh_values(): re-point meta at the live model */
+    if (page_lists[ROW_DISPLAY]) {
+        ui_list_refresh(page_lists[ROW_DISPLAY]);
+    }
+}
+
 /* HOME's key hook. Digits (#22): a TAP opens the dial screen with that
  * digit; a HOLD is the shortcut (#23), so a held digit is left to the shell
  * (which fires the assignment, if any). Arrows (#23): an ASSIGNED arrow
@@ -1091,8 +1168,7 @@ static bool page_chatlist_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     return ui_messaging_key(key, held_ms, now_ms);
 }
 
-/* Open a chat conversation — the shared path for the row tap, CENTER and
- * a tapped group strip cell (issue #26). */
+/* Open a chat conversation — the shared path for the row tap and CENTER. */
 static void chat_open_conversation(int idx, const char *name)
 {
     if (name == NULL) {
@@ -1105,18 +1181,6 @@ static void chat_open_conversation(int idx, const char *name)
     tr_mark_read(model_chat_id(idx));
     ui_chatview_open(idx, name);
     push_screen(UI_SCREEN_CONV);
-}
-
-/* Tapping a group strip cell opens that group's conversation — the
- * recorded working assumption for the strip's select (issue #26). The
- * model resolves the name; the shell never sees the id. */
-static void chat_open_group(int idx)
-{
-    ui_chat_t row;
-    if (model_chat_get(idx, &row, NULL) != 0) {
-        return;
-    }
-    chat_open_conversation(idx, row.name);
 }
 
 static void page_chatlist_activate(void)
@@ -1303,7 +1367,7 @@ const ui_page_t ui_pages[] = {
     { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     page_chatlist_on_show, NULL, page_chatlist_key,    NULL,                NULL,                false,      NULL },
     { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL,                  NULL, page_home_key,        NULL,                NULL,                false,      NULL },
     { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show,     NULL, NULL,            NULL, NULL,                false,      NULL },
-    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
+    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      page_display_on_show, NULL, NULL,            NULL,                NULL,                false,      NULL },
     { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
     { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show,     NULL, NULL,            NULL, NULL,                false,      NULL },
     { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL,               NULL,                NULL,                NULL,                false,      NULL },
@@ -1326,6 +1390,11 @@ const ui_page_t ui_pages[] = {
     { "about",      PAGE_MESSAGING_ABOUT,    UI_SCREEN_MESSAGING_ABOUT,  page_messaging_about_build,  page_messaging_about_keymap,  page_messaging_about_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,NULL,false,NULL },
     { "groups",     PAGE_MESSAGING_GROUPS,   UI_SCREEN_MESSAGING_GROUPS, page_messaging_groups_build,  page_messaging_groups_keymap,  page_messaging_groups_activate,  NULL,ui_opts_messaging_settings, page_messaging_groups_on_show, NULL,NULL,NULL,NULL,false,NULL },
     { "calls",      PAGE_MESSAGING_CALLS,     UI_SCREEN_MESSAGING_CALLS,  page_messaging_calls_build,  page_messaging_calls_keymap,  page_messaging_calls_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,NULL,false,NULL },
+    /* Settings > Display > Wallpaper (stage 3): the selector. LEFT/RIGHT and
+     * the two arrow chips reach `cycle`; OK commits through `activate`. */
+    { "wallpaper",  PAGE_WALLPAPER,  UI_SCREEN_WALLPAPER, page_wallpaper_build, page_wallpaper_keymap, page_wallpaper_activate, ui_wallpaper_select_cycle, ui_opts_wallpaper, page_wallpaper_on_show, page_wallpaper_on_hide, NULL, NULL,          NULL,                false,      NULL },
+    /* Settings > Display > Flavour text (stage 2): the draft editor. */
+    { "flavour",    PAGE_FLAVOUR_TEXT,    UI_SCREEN_FLAVOUR_TEXT,  page_flavourtext_build,  page_flavourtext_keymap,  page_flavourtext_activate,  NULL, ui_opts_flavourtext,  page_flavourtext_on_show,  NULL, page_flavourtext_key,  NULL,               NULL,                false,      NULL },
 };
 const int ui_page_count = ARRAY_LEN(ui_pages);
 _Static_assert(ARRAY_LEN(ui_pages) == UI_PAGE_COUNT,

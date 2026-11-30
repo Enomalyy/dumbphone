@@ -52,6 +52,8 @@ typedef enum {
     UI_SCREEN_MESSAGING_ABOUT,   /* Messaging sidebar > About (issue #28)     */
     UI_SCREEN_MESSAGING_GROUPS,  /* Messaging sidebar > Groups (issue #28)      */
     UI_SCREEN_MESSAGING_CALLS,    /* Messaging sidebar > Calls (issue #28)      */
+    UI_SCREEN_WALLPAPER,     /* Display > Wallpaper: the selector (stage 3)     */
+    UI_SCREEN_FLAVOUR_TEXT,  /* Display > Flavour text: the editor (stage 2)    */
     UI_SCREEN_COUNT          /* not a screen — bound for coverage checks        */
 } ui_screen_id_t;
 

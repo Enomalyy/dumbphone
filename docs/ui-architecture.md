@@ -795,6 +795,34 @@ Maps Search, Call History, Contacts) or `CONTACT` (a call, i.e. a speed dial). I
   the shortcut, not navigation). The SETTINGS category losing a row moved `menu-settings`; nothing
   else moved.
 
+**14.20 The chat list's strip is the chat GROUPS (stage 4a).** "Group" on WhatsApp is the folder
+notion — a bunch of chats gathered under one name — not a group chat. The strip used to make one
+cell per chat flagged as a group conversation, which is exactly the confusion this section ends.
+
+- **A device-side model owns the groups.** `model/chat_groups.c` holds an ordered set of named
+groups (`MODEL_GROUPS_MAX` = 6) and one assignment per chat, keyed by the chat's id when it has one
+and by its display name otherwise. It is persisted as `chat_groups` in the user partition — a
+version line, `group=<name>` in strip order, `assign=<group>:<chat key>` — and loaded once at boot
+beside the settings. A data source seeds it in memory only (`--groups` installs a store file for a
+golden scene, which also exercises the real load path).
+- **The strip's cells, in order:** the **catch-all** ("All" — every chat, because the page lands
+on it and a landing view must never hide a conversation), the named groups in their stored order,
+and **Archived** as one ordinary cell reusing the archived count the chat model already carries.
+Six groups + those two = `MENU_MAX_CATS`, so a full table cannot overflow the renderer.
+- **A cell selects its chats.** Left/right, a swipe and a tap all run the same setter: the rows
+below become that cell's chats (the catch-all shows every chat, a group only its members, Archived
+the summary row). A cell's label is its name plus how many chats it holds.
+- **Legibility beats fitting.** A text cell is never narrower than `UI_STRIP_TEXT_CELL_MIN_W`
+(`PANEL_W / 3`), so three cells fit statically and a longer name ellipsizes inside its cell. When
+the cells do not fit at that width the strip reuses **the menu's moving carousel** —
+`ui_menu.c`'s `layout_strip()` (plus `strip_step_px()`/`strip_settle_cb()` and the shift in
+`ui_list_set_category()`), selected by `strip_carousel()` — instead of shrinking every name into a
+stub. The menu style still chooses the moving layout for tray pages that fit.
+- **Golden scenes:** `chat` (an empty group table: the honest two-cell strip), `groups` (six groups
+installed through `--groups`), `groups-sel` (a selected group filtering the rows), `groups-tap`
+(tapping a cell), `groups-mid` (the carousel centred on a middle group) and `groups-long` (a group
+name long enough to ellipsize in its cell). Every chat-page frame moved with the strip.
+
 ## 16. Structural work — folded from the outside review (26/11)
 
 `reorg-plan.md` was an outside proposal that sat *beside* the roadmap and did not count as plan.

@@ -1,11 +1,13 @@
 /*
  * ui_messaging_groups.h — the Messaging sidebar's Groups sub-page (issue #28).
  *
- * A read-only list of the group chats in the current snapshot (one row per
- * group, the group name + the number of chats in it). Same shape as About:
- * LVGL-free module, the shell builds it via ui_list_build. No actions —
- * groups need a real backing (add/remove members, exit, mute, invite link)
- * before they can do anything.
+ * A read-only list of the device's chat GROUPS — the same cells the chat
+ * list's strip shows (the catch-all, the named groups, Archived), each with how
+ * many chats it holds. A group is WhatsApp's folder notion (a bunch of chats),
+ * not a group chat. Same shape as About: LVGL-free module, the shell builds it
+ * via ui_list_build. No actions — groups need a real backing (add/remove,
+ * move chats) before they can do anything; stage 4b imports WhatsApp's own
+ * assignments.
  */
 #pragma once
 

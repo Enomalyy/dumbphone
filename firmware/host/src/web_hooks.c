@@ -10,11 +10,13 @@
  */
 
 #include <emscripten.h>
+#include <SDL.h>
 #include <string.h>
 
 #include "bezel.h"
 #include "hal/hal_display.h"
 #include "hal_sdl_host.h"   /* hal_input_inject_key() */
+#include "host/include/transport_ops.h"
 #include "ui/ui_shell.h"
 
 /* Centre of a named bezel key in logical window units (pre-scale).
@@ -93,6 +95,7 @@ EMSCRIPTEN_KEEPALIVE
 int web_frame_pump(void)
 {
     web_note_frame();
+    tr_relay_pump(SDL_GetTicks());
     hal_display_pump();
     ui_shell_run_iteration();
     return !(ui_shell_quit_requested() || hal_display_quit_requested());
@@ -123,4 +126,63 @@ int web_press_key(const char *name)
         }
     }
     return -1;
+}
+
+/* ---- Relay transport hooks (web build only) --------------------------- */
+
+/* The relay transport (host/src/transport_relay_web.c): driven by the page's
+ * rAF loop, exactly like the rest of the pump. The WebSocket itself lives in
+ * the page (a static site cannot open one from C) — the page calls
+ * web_relay_feed() on each server frame, web_relay_take_command() to pull
+ * device->server frames, and web_relay_note_drop() when the socket closes.
+ * These hooks are safe no-ops when the relay ops were never selected. */
+
+EMSCRIPTEN_KEEPALIVE
+void web_relay_feed(const char *frame, int len)
+{
+    if (frame) {
+        tr_relay_feed(frame, (size_t)(len > 0 ? len : 0));
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *web_relay_auth_frame(char *out, int cap)
+{
+    return tr_relay_auth_frame(out, (size_t)(cap > 0 ? cap : 0));
+}
+
+EMSCRIPTEN_KEEPALIVE
+const char *web_relay_take_command(char *out, int cap)
+{
+    return tr_relay_take_command(out, (size_t)(cap > 0 ? cap : 0));
+}
+
+EMSCRIPTEN_KEEPALIVE
+void web_relay_note_drop(uint32_t now_ms)
+{
+    tr_relay_note_drop(now_ms);
+}
+
+/* ---- Relay transport switch (web build only) ---------------------------- */
+
+/* Switch the device to the relay transport and start it. The page calls this
+ * once it has a relay URL + device token (e.g. from its own ?relay=...
+ * params) — after that the pump feeds tr_relay_pump() every frame and the
+ * WebSocket lives in the page, feeding frames in via web_relay_feed() and
+ * draining device->server frames via web_relay_take_command(). Returns 0.
+ *
+ * Calling it again restarts the relay ops; any fixture events left in the
+ * fixture queue are dropped by tr_stop(). */
+EMSCRIPTEN_KEEPALIVE
+int web_relay_configure(const char *url, const char *token)
+{
+    tr_config_t cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.url = url ? url : "";
+    cfg.api_key = token ? token : "";
+    cfg.poll_ms = 2000;
+    tr_stop();
+    tr_set_ops(&tr_relay_ops);
+    tr_start(&cfg);
+    return 0;
 }

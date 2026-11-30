@@ -22,6 +22,28 @@ extern const tr_ops_t tr_fixture_ops;
 extern const tr_ops_t tr_waha_ops;
 #endif
 
+/* TR_ERR_NOT_SUPPORTED — a tr_ops_t entry point that refuses to do the
+ * thing honestly (desktop stub, missing backend). Never a silent no-op. */
+#define TR_ERR_NOT_SUPPORTED (-5)
+
+/* host/src/transport_relay_web.c — the relay transport (issue #51). */
+extern const tr_ops_t tr_relay_ops;
+/* The JS adapter calls these; the page keeps the WebSocket itself (see
+ * transport_relay_web.c for why). */
+extern void tr_relay_pump(uint32_t now_ms);
+extern int  tr_relay_feed(const char *frame, size_t len);
+extern void tr_relay_note_drop(uint32_t now_ms);
+extern const char *tr_relay_auth_frame(char *out, size_t cap);
+extern const char *tr_relay_take_command(char *out, size_t cap);
+
+#ifndef __EMSCRIPTEN__
+/* host/src/transport_relay_web.c — the desktop stub. The host path is
+ * deliberately not wired up (no socket dependency is added); every entry
+ * point refuses with TR_ERR_NOT_SUPPORTED. Use the web build's
+ * tr_relay_ops for real transport. */
+extern const tr_ops_t tr_relay_host_ops;
+#endif
+
 #ifdef __cplusplus
 }
 #endif

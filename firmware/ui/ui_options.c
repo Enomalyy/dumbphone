@@ -54,6 +54,13 @@ static const opt_entry_t opts_theme[] = {
     { "Display",  I_PALETTE, OPT_ACTION_PAGE, PAGE_DISPLAY },
     { "Settings", I_GEAR,    OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
 };
+
+/* Wallpaper selector (stage 3): back to Display, whose value column shows the
+ * stored design once the page pops; the menu's SETTINGS category is one back. */
+static const opt_entry_t opts_wallpaper[] = {
+    { "Display",  I_PALETTE, OPT_ACTION_PAGE, PAGE_DISPLAY },
+    { "Settings", I_GEAR,    OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+};
 static const opt_entry_t opts_font[] = {
     { "Display",  I_TH,   OPT_ACTION_PAGE, PAGE_DISPLAY },
     { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
@@ -94,6 +101,7 @@ const opt_entry_t *ui_opts_chatlist(int *n)  { *n = 7; return opts_messaging; }
 const opt_entry_t *ui_opts_menu(int *n)      { *n = 1; return opts_menu; }
 const opt_entry_t *ui_opts_display(int *n)   { *n = 3; return opts_display; }
 const opt_entry_t *ui_opts_theme(int *n)     { *n = 2; return opts_theme; }
+const opt_entry_t *ui_opts_wallpaper(int *n) { *n = 2; return opts_wallpaper; }
 const opt_entry_t *ui_opts_font(int *n)      { *n = 2; return opts_font; }
 const opt_entry_t *ui_opts_shortcuts(int *n) { *n = 1; return opts_shortcuts; }
 
@@ -115,3 +123,9 @@ const opt_entry_t *ui_opts_stub(int *n)      { *n = 1; return opts_stub; }
 const opt_entry_t *ui_opts_lock(int *n)      { *n = 0; return NULL; }
 const opt_entry_t *ui_opts_conv(int *n)      { *n = 0; return NULL; }
 const opt_entry_t *ui_opts_field(int *n)     { *n = 0; return NULL; }
+
+/* Flavour text editor: back to the Display page, which owns the row. */
+static const opt_entry_t opts_flavourtext[] = {
+    { "Display", I_FONT, OPT_ACTION_PAGE, PAGE_DISPLAY },
+};
+const opt_entry_t *ui_opts_flavourtext(int *n) { *n = 1; return opts_flavourtext; }

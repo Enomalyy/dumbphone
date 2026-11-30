@@ -1,6 +1,7 @@
 /*
- * hal_display.h — display panel interface (Prototype #1: 3.5" ST7796U + GT911,
- * see ../datasheets/). Declarations only; backends come in a later phase:
+ * hal_display.h — display panel interface (Waveshare ESP32-S3-Touch-LCD-3.5:
+ * 320x480 ST7796S + FT6336U, see ../../docs/board-bringup.md). Declarations
+ * only; backends come in a later phase:
  *   - s3 backend: esp_lcd + esp_lcd_qemu_rgb (QEMU virtual framebuffer)
  *   - host backend: LVGL SDL2 window (Tier 1 native)
  */
@@ -29,9 +30,9 @@ void hal_display_info(hal_display_info_t *out);
 /* Push a w×h rectangle of packed RGB565 pixels (each row w*2 bytes, no
  * stride) to the panel at (x, y). The rectangle must lie inside the panel;
  * out-of-range rectangles are rejected. The host backend copies it into its
- * shadow panel buffer and presents just that region; an S3 port would DMA
- * only this window to the ST7796U, which is what makes partial updates
- * cheap on real hardware. */
+ * shadow panel buffer and presents just that region; the S3 port DMAs only
+ * this window to the ST7796S, which is what makes partial updates cheap on
+ * real hardware. */
 int  hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
                            uint16_t w, uint16_t h);
 

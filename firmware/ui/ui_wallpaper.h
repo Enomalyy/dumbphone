@@ -41,7 +41,8 @@ typedef enum {
 /* Human names for the picker ("NONE" ... "BATTLESTATION"). Retired ids report "NONE". */
 const char *ui_wallpaper_name(int type);
 
-/* The selected type (0 = NONE). */
+/* The type the drawing path uses: the preview while one is active, else the
+ * stored choice (0 = NONE). */
 ui_wp_type_t ui_wallpaper_get(void);
 
 /* Select a type (invalid values ignored). No-op until a canvas exists —
@@ -53,6 +54,18 @@ bool ui_wallpaper_valid(int type);
 
 /* Next id in the cycling row (NONE -> ... -> BATTLESTATION -> NONE). */
 int ui_wallpaper_next(int type);
+
+/* Previous id in the same ring (NONE -> BATTLESTATION -> ... -> NONE); the
+ * selector page's LEFT. An unknown (retired) id reads as NONE, like next(). */
+int ui_wallpaper_prev(int type);
+
+/* Preview seam (stage 3, ui_wallpaper_select.c): make the drawing path render
+ * `type` while a selector is open, WITHOUT writing the stored choice. It
+ * overrides what ui_wallpaper_get() reports — so HOME's own restyle/attach
+ * path paints the candidate — and nothing is persisted. Clear it and HOME
+ * wears the stored design again. */
+void ui_wallpaper_set_preview(int type);
+void ui_wallpaper_clear_preview(void);
 
 /* Attach/reuse the wallpaper canvas as the first child of home_root (behind
  * the widgets). Returns the canvas, or NULL if parent is NULL. Safe to call

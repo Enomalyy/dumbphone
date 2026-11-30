@@ -1,0 +1,16 @@
+1
+group=Family
+group=Friends
+group=Book Club
+group=Neighbourhood
+group=Sports
+group=The Long Name Group That Truncates
+assign=0:Family
+assign=0:Grandma
+assign=0:Dad
+assign=1:Alex
+assign=1:Sam
+assign=2:Book Club
+assign=3:Neighbourhood
+assign=4:Five-a-side
+assign=5:Long Name Group That Must Truncate With An Ellipsis

@@ -88,13 +88,18 @@ static menu_item_t g_disp_items[N_DISPLAY_SETTINGS] = {
      * column is the duty the HAL reports. No glyph yet: the icon set has none
      * that reads as a lamp and #40 re-cuts the font anyway. */
     { .label = "Brightness",  .icon = "",        .target = PAGE_NONE },
-    /* Wallpaper cycles NONE -> ARABIAN NIGHTS -> CITY -> EMBER -> CINDERS ->
-     * SERVERSHED -> BATTLESTATION (#54). The value column shows the current
-     * type; HOME re-wears on the effect. */
-    { .label = "Wallpaper",   .icon = "",        .target = PAGE_NONE },
+    /* Wallpaper opens the selector page (stage 3 of the ui-qol relay): the
+     * whole HOME screen with that design on it, the name and two arrows over
+     * it. OK there persists; BACK returns unchanged. The value column still
+     * shows the STORED design — the meta re-reads on every show. */
+    { .label = "Wallpaper",   .icon = "",        .target = PAGE_WALLPAPER },
     /* Animation toggles on/off (#31): off = the deterministic date-seeded
      * still, no tick loop at all. */
     { .label = "Animation",   .icon = "",        .target = PAGE_NONE },
+    /* The flavour text: the HOME key-affordance line. Navigates to the
+     * flavour editor (ui_flavourtext.c) — it does not cycle on a row, like
+     * Theme/Font. The value column shows the current line. */
+    { .label = "Flavour text", .icon = "",       .target = PAGE_FLAVOUR_TEXT },
 };
 
 static menu_t g_display_page = {
@@ -258,6 +263,7 @@ static void refresh_values(void)
 
     g_disp_items[DISPLAY_WALLPAPER].meta = ui_wallpaper_name(model_settings()->wallpaper);
     g_disp_items[DISPLAY_ANIMATION].meta = model_settings()->wallpaper_animate ? "ON" : "OFF";
+    g_disp_items[DISPLAY_FLAVOUR].meta = model_settings()->flavour_text;
 
     refresh_font_meta();
 }
@@ -333,6 +339,7 @@ ui_setting_effect_t ui_settings_display_activate(uint8_t sel)
     switch (sel) {
     case DISPLAY_THEME:
     case DISPLAY_FONT:
+    case DISPLAY_WALLPAPER:
         return UI_SETTING_EFFECT_NONE;   /* navigable rows */
     case DISPLAY_MENU_STYLE:
         uint8_t next = (uint8_t)((s->menu_style + 1) % 3);
@@ -351,19 +358,16 @@ ui_setting_effect_t ui_settings_display_activate(uint8_t sel)
         model_settings_cycle_brightness();
         (void)hal_display_set_backlight(s->brightness);
         break;
-    case DISPLAY_WALLPAPER:
-        /* Cycles NONE -> the six #54 designs. The model is the one home for
-         * the choice; ui_wallpaper_set() writes it through there. */
-        ui_wallpaper_set(ui_wallpaper_next(s->wallpaper));
-        refresh_values();
-        effect = UI_SETTING_EFFECT_WALLPAPER;
-        return effect;
     case DISPLAY_ANIMATION:
         /* Toggle the tick loop: off = a static still, no loop at all. */
         model_settings_set_wallpaper_animate(!model_settings()->wallpaper_animate);
         refresh_values();
         effect = UI_SETTING_EFFECT_ANIMATION;
         return effect;
+    case DISPLAY_FLAVOUR:
+        /* Navigable row — the shell opens the editor page before any value
+         * is applied here. Never reached; kept for exhaustiveness. */
+        return UI_SETTING_EFFECT_NONE;
     default:
         return UI_SETTING_EFFECT_NONE;
     }

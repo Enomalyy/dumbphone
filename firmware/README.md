@@ -211,4 +211,5 @@ tokens in `ui/ui_theme.h`.
 
 What is built, what is open, and the exact steps for adding a page:
 `../ui-architecture.md` §8 and §10. Next real milestone: wire `ui/` + LVGL into the S3 build
-behind the ST7796U/GT911 drivers (the port's performance budget is §11).
+behind the board's own drivers — ST7796S panel and FT6336U touch, mapped in
+`../docs/board-bringup.md` (the port's performance budget is §11).

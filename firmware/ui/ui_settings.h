@@ -8,6 +8,7 @@
  *
  *   DISPLAY   Theme (submenu) · Font (sub-page) · Menu Style · Softkey bar
  *             · Brightness (the backlight ladder, issue #21)
+ *             · Wallpaper, Animation, Flavour text
  *   THEME     one row per named palette; the active one shows ACTIVE
  *   FONT      Headers · Text · Subtext   (spec §14.12's three levels)
  *   FONT/role Face · Size — two independent controls (issue #16)
@@ -51,6 +52,7 @@ typedef enum {
     DISPLAY_BRIGHTNESS,       /* backlight 100 | 75 | 50 | 25 %  */
     DISPLAY_WALLPAPER,        /* NONE | the six #54 designs (ARABIAN NIGHTS .. BATTLESTATION) */
     DISPLAY_ANIMATION,        /* ON | OFF (#31)                   */
+    DISPLAY_FLAVOUR,          /* the key-affordance line (edit page) */
     N_DISPLAY_SETTINGS
 } display_setting_id_t;
 

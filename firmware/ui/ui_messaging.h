@@ -3,15 +3,17 @@
  *
  * The chat list is a PAGE, not HOME: it is reached from the main menu's
  * MESSAGING category and renders the chat source (host/data/chats.json on
- * desktop) through the shared renderer as one item slice per category —
- * ALL / FAMILY / UNREAD / FAVORITES / ARCHIVED.
+ * desktop) through the shared renderer. Its strip is the device's chat
+ * GROUPS (stage 4a, model/chat_groups.c) — the catch-all cell, the named
+ * groups, and Archived as an ordinary cell — and the rows below are the
+ * selected cell's chats.
  *
- * Owns: the page's menu_t, its keymap, the category cycling state, the unread
+ * Owns: the page's menu_t, its keymap, the strip's cell set, the unread
  * total (for widgets), and the search box (#29) above the rows — the shared
  * ui_field (#34 P1b) with a live filter bound to it. Exposes: ui_messaging_
- * build / page / keymap / key / cycle_cat / unread_total (this header). Must
- * not touch: the navigation stack, the status/softkey bars, or any other
- * screen.
+ * build / page / keymap / key / cycle_cat / cell_count / unread_total (this
+ * header). Must not touch: the navigation stack, the status/softkey bars, or
+ * any other screen.
  */
 #pragma once
 
@@ -33,8 +35,14 @@ list_page_t *ui_messaging_page(void);
 /* The contextual keymap for this screen. */
 const keymap_t *ui_messaging_keymap(void);
 
-/* Step the group strip by `dir` (-1/1) — the rows do not re-slice. */
+/* Step the strip by `dir` (-1/1): selects the cell and re-fills the rows
+ * with THAT cell's chats (the catch-all shows all, a group its members,
+ * Archived the archived summary). Cycling wraps. */
 void ui_messaging_cycle_cat(int dir);
+
+/* How many cells the strip has (0 before the page is built). The cell set is
+ * resolved from the group model once, at build; the rows re-slice freely. */
+int ui_messaging_cell_count(void);
 
 /* Re-resolve the rows after the live store changed (a transport event was
  * applied). The current group selection is kept (clamped to the new cell
@@ -46,19 +54,10 @@ void ui_messaging_refresh(void);
 int ui_messaging_unread_total(void);
 
 /* The index (into the model's chat list) of the selected row in the
- * CURRENT category, or -1 for synthetic rows (New Chat / Archived /
+ * CURRENT cell, or -1 for synthetic rows (New Chat / Archived /
  * no data / a contact hit / the empty search state). The shell uses it to
  * open the conversation (spec §14.7). */
 int ui_messaging_selected_chat(void);
-
-/* The chat index behind the strip's selected group cell, or -1 (unknown
- * cell / no groups). */
-int ui_messaging_selected_group(void);
-
-/* Register the group-open callback: tapping a group cell opens that
- * group's conversation — the recorded working assumption for the strip's
- * select (issue #26). Pass NULL to unregister. */
-void ui_messaging_set_open_group_cb(void (*cb)(int chat_idx));
 
 /* ---- the search box (#29) ----------------------------------------------- */
 

@@ -25,6 +25,10 @@ lv_obj_t *ui_home_build(lv_obj_t *parent);
 /* The home root object (NULL until built). */
 lv_obj_t *ui_home_root(void);
 
+/* The key-affordance hint label (NULL until built) — the line that says what
+ * the keys do from here ("OK: MENU  ·  END: LOCK"). */
+lv_obj_t *ui_home_hint(void);
+
 /* The contextual keymap for this screen. */
 const keymap_t *ui_home_keymap(void);
 

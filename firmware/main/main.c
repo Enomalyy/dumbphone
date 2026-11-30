@@ -20,6 +20,7 @@
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
 #include "hal/hal_storage.h"
+#include "model/chat_groups.h"
 #include "model/settings.h"
 #include "model/store.h"
 #include "ui/ui_shell.h"
@@ -52,6 +53,7 @@ void app_main(void)
 
     if (hal_storage_init() != 0) ESP_LOGW(TAG, "storage backend failed");
     model_settings_load();
+    model_groups_load();   /* the chat strip's groups (stage 4a) */
 
     /* Offline store (#38): replay the journal into the live model before the
      * UI task exists, so the first chat list drawn is the cached one. A

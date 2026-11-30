@@ -451,9 +451,25 @@ static const char *name_for(ui_wp_type_t t)
 
 const char *ui_wallpaper_name(int type) { return name_for((ui_wp_type_t)type); }
 
+/* The selector's candidate (#stage 3): rendered by every draw path while the
+ * page is open, never written to the model. -1 = no preview. */
+static int g_preview = -1;
+
+void ui_wallpaper_set_preview(int type)
+{
+    if (!ui_wallpaper_valid(type)) return;
+    g_preview = type;
+}
+
+void ui_wallpaper_clear_preview(void)
+{
+    g_preview = -1;
+}
+
 ui_wp_type_t ui_wallpaper_get(void)
 {
-    return (ui_wp_type_t)model_settings()->wallpaper;
+    return (ui_wp_type_t)(g_preview >= 0 ? g_preview
+                                         : (int)model_settings()->wallpaper);
 }
 
 bool ui_wallpaper_valid(int type)
@@ -470,9 +486,25 @@ int ui_wallpaper_next(int type)
         UI_WP_NONE, UI_WP_ARABIAN_NIGHTS, UI_WP_CITY, UI_WP_EMBER,
         UI_WP_CINDERS, UI_WP_SERVERSHED, UI_WP_BATTLESTATION
     };
-    for (int i = 0; i < (int)(sizeof(order) / sizeof(order[0])); i++) {
+    const int n = (int)(sizeof(order) / sizeof(order[0]));
+    for (int i = 0; i < n; i++) {
         if (order[i] == type) {
-            return order[(i + 1) % (int)(sizeof(order) / sizeof(order[0]))];
+            return order[(i + 1) % n];
+        }
+    }
+    return UI_WP_NONE;
+}
+
+int ui_wallpaper_prev(int type)
+{
+    static const int order[] = {
+        UI_WP_NONE, UI_WP_ARABIAN_NIGHTS, UI_WP_CITY, UI_WP_EMBER,
+        UI_WP_CINDERS, UI_WP_SERVERSHED, UI_WP_BATTLESTATION
+    };
+    const int n = (int)(sizeof(order) / sizeof(order[0]));
+    for (int i = 0; i < n; i++) {
+        if (order[i] == type) {
+            return order[(i + n - 1) % n];
         }
     }
     return UI_WP_NONE;

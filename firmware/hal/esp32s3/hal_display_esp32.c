@@ -1,13 +1,13 @@
 /*
  * hal_display_esp32.c — the S3 display backend (hal/hal_display.h).
  *
- * Panel: the 3.5" module of Prototype #1 — ST7796U + GT911 over 4-wire SPI
- * (datasheets/HP35001-DCT-3.5in-IPS-cap-touch-datasheet.pdf). IDF core carries
- * no vendor driver for ST7796U, so this backend drives the controller through
- * esp_lcd's panel-IO layer directly: window commands (CASET/RASET) plus one
- * color transaction per region. That is exactly the contract hal_display.h
- * defines — LVGL hands a dirty rectangle, the backend sends only that window —
- * so the region path is the real path here, not a full-frame fallback.
+ * Panel: the Waveshare ESP32-S3-Touch-LCD-3.5 — a 320x480 ST7796S over 4-wire
+ * SPI, BGR, inversion on, reset behind a TCA9554 expander. IDF core carries no
+ * ST7796 driver we use, so this backend drives the controller through esp_lcd's
+ * panel-IO layer directly: window commands (CASET/RASET) plus one color
+ * transaction per region. That is exactly the contract hal_display.h defines —
+ * LVGL hands a dirty rectangle, the backend sends only that window — so the
+ * region path is the real path here, not a full-frame fallback.
  *
  * Two buffers, both in PSRAM:
  *   - the draw buffer the port allocates (ui_port_esp32.c), which LVGL renders
@@ -28,14 +28,19 @@
  * `w*h*2` bytes starting at `(y*width + x)` is only the rectangle when w is
  * the full width.
  *
- * What is NOT proven here: nothing. Issue #17 puts flush throughput, PSRAM
- * bandwidth and panel timing out of scope; this file has compiled and never
- * run. The pin table is the Waveshare ESP32-S3-Touch-LCD-3.5 module's published
- * LVGL support map (SCK 5, MOSI 1, MISO 2, DC 3, backlight 6, I2C 7/8). Its CS
- * is not on a GPIO and its reset sits behind a TCA9554 expander, so there is no
- * GPIO reset to drive here: the init below is only the unambiguous subset —
- * Sleep Out, COLMOD = RGB565, Display On. The ST7796U vendor power table and the
- * verified pin map land with the board bring-up.
+ * What is NOT proven here: everything on the wire. Issue #17 puts flush
+ * throughput, PSRAM bandwidth and panel timing out of scope; this file has
+ * compiled and never run on the board. The pins, the clock, the init table, the
+ * BGR order, the inversion and the expander reset are transcribed from the
+ * vendor BSP at github.com/waveshareteam/ESP32-S3-Touch-LCD-3.5 @ c7dc9f78
+ * (examples/factory/components/esp32_s3_touch_lcd_3_5/esp32_s3_touch_lcd_3_5.cpp,
+ * components/esp_lcd_st7796/esp_lcd_st7796.c, include/bsp/esp32_s3_touch_lcd_3_5.h)
+ * and are catalogued, with the conflicts between the vendor's own examples, in
+ * dumbphone/docs/board-bringup.md. The panel reset is not a GPIO: it is TCA9554
+ * P1, pulsed in dp_board_esp32.c before the first SPI byte. The one thing that
+ * cannot be settled from source is orientation — MADCTL 0x48 is the vendor's
+ * panel-level end state, and DP_MADCTL_FINAL is the single constant to change if
+ * the first frame on glass is mirrored.
  */
 
 #include <stdlib.h>
@@ -51,35 +56,56 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "rom/ets_sys.h"   /* esp_rom_delay_us */
+#include "freertos/task.h"      /* vTaskDelay for the vendor command delays */
 
+#include "dp_board_esp32.h"     /* I2C0 + TCA9554 panel reset (shared with input) */
 #include "hal/hal_display.h"
 #include "hal/hal_gram.h"
 
 static const char *TAG = "dp-display";
 
-/* Module map — see the header note. -1 = not driven from a GPIO. */
+/* Module map — Waveshare ESP32-S3-Touch-LCD-3.5, from the vendor BSP's board
+ * header (include/bsp/esp32_s3_touch_lcd_3_5.h). -1 = not driven from a GPIO. */
 #define DP_SPI_HOST    SPI2_HOST
 #define DP_PIN_CLK     5
 #define DP_PIN_MOSI    1
+/* The factory BSP sets miso_io_num = -1; the Arduino demos wire GPIO2. Nothing
+ * on the panel drives it, so keeping 2 matches the two-wire-plus-DC reality the
+ * demos document and costs nothing. */
 #define DP_PIN_MISO    2
-/* No GPIO chip-select on this module (the panel is the only device on the
- * bus and its CS is tied low): -1 keeps the LCD IO layer from toggling an
- * unverified pin. #41 B5 — it was 14, a placeholder nobody had measured. */
+/* No GPIO chip-select on this module: the panel is the only device on the bus
+ * and the schematic pulls LCD_CS to GND through R16 (10k). -1 keeps the LCD IO
+ * layer from toggling an unverified pin. #41 B5 — it was 14, a placeholder
+ * nobody had measured. */
 #define DP_PIN_CS      (-1)
 #define DP_PIN_DC      3
-#define DP_PIN_BL      6
+#define DP_PIN_BL      6       /* LEDC PWM -> S8050 base resistor (R8, 1k) */
 
 /* #41 B5: the panel IO must not claim a chip-select GPIO until the Waveshare
  * schematic (or the TCA9554 wiring) is in hand. Re-enabling it means editing
- * this line, which makes the decision visible in review. */
+ * this line, which makes the decision visible in review. The schematic has now
+ * been read and confirms the tied-low CS. */
 _Static_assert(DP_PIN_CS < 0, "DP_PIN_CS: no verified CS GPIO on this module");
 
 #define DP_PANEL_W     320
 #define DP_PANEL_H     480
 #define DP_BYTES_PP    2       /* RGB565 */
 #define DP_SHADOW_ALIGN 64     /* cache line: the SPI DMA reads this buffer */
-#define DP_SLPOUT_DELAY_MS 120 /* ST7796U wakeup after Sleep Out */
+
+/* SPI clock: the vendor BSP's CONFIG_BSP_LCD_SPI_CLOCK_HZ default (80 MHz,
+ * Kconfig range 10-80 MHz); the older example hard-codes the same number.
+ * This is the vendor's number, not a measured one for our path: they DMA from
+ * small internal buffers, we DMA straight out of PSRAM (psram_dma_direct) while
+ * our sdkconfig still runs PSRAM at 40 MHz. If frames tear, the order to try is
+ * 80 MHz PSRAM first, then this constant to 40 MHz (docs/board-bringup.md §12). */
+#define DP_SPI_CLOCK_HZ 80000000
+
+/* MADCTL bytes. 0x08 = BGR, which is how the vendor configures the panel
+ * (include/bsp/display.h: LCD_RGB_ELEMENT_ORDER_BGR). 0x48 = BGR | MX, the
+ * vendor's final state once esp_lcd_panel_mirror(true, false) has run after the
+ * init table; swap_xy(false) leaves MV clear. */
+#define DP_MADCTL_BGR       0x08
+#define DP_MADCTL_FINAL     0x48
 
 static esp_lcd_panel_io_handle_t panel_io;
 static uint8_t *shadow;                     /* backend-owned, DMA source */
@@ -116,6 +142,55 @@ static bool on_color_trans_done(esp_lcd_panel_io_handle_t io,
     return woken == pdTRUE;
 }
 
+/* One command of the ST7796S power-on sequence. The vendor's driver is
+ * table-driven too (st7796_lcd_init_cmd_t), so the numbers below are copied
+ * line for line rather than folded into hand-written calls. */
+typedef struct {
+    uint8_t  cmd;
+    uint8_t  len;       /* parameter bytes; 0 = none */
+    uint16_t delay_ms;  /* wait AFTER the command, as the vendor does */
+    uint8_t  data[16];
+} dp_lcd_cmd_t;
+
+/* The exact stream esp_lcd_panel_reset() + esp_lcd_panel_init() + the vendor
+ * init table + invert/mirror produce on the stock firmware, in that order.
+ * Sources: esp_lcd_st7796.c panel_st7796_reset/init/invert_color/mirror and
+ * esp32_s3_touch_lcd_3_5.cpp bsp_display_new(). board-bringup.md §5 has the
+ * same table with prose. Two quirks worth keeping: SLPOUT, INVON and DISPON are
+ * each issued twice by the vendor (table + explicit call) — harmless, and the
+ * shipped firmware does it; and COLMOD ends as 0x05, not the driver's 0x55. */
+static const dp_lcd_cmd_t dp_panel_init[] = {
+    /* panel_st7796_reset(): with no reset GPIO the driver's software-reset
+     * branch runs — SWRESET, then 20 ms. */
+    { .cmd = 0x01, .len = 0, .delay_ms = 20 },
+    /* panel_st7796_init(): sleep out, MADCTL = BGR, COLMOD = RGB565. */
+    { .cmd = 0x11, .len = 0, .delay_ms = 100 },
+    { .cmd = 0x36, .len = 1, .data = { DP_MADCTL_BGR } },
+    { .cmd = 0x3A, .len = 1, .data = { 0x55 } },
+    /* vendor_specific_init_default[] — verbatim, in order. */
+    { .cmd = 0x11, .len = 0, .delay_ms = 120 },
+    { .cmd = 0x3A, .len = 1, .data = { 0x05 } },
+    { .cmd = 0xF0, .len = 1, .data = { 0xC3 } },
+    { .cmd = 0xF0, .len = 1, .data = { 0x96 } },
+    { .cmd = 0xB4, .len = 1, .data = { 0x01 } },
+    { .cmd = 0xB7, .len = 1, .data = { 0xC6 } },
+    { .cmd = 0xC0, .len = 2, .data = { 0x80, 0x45 } },
+    { .cmd = 0xC1, .len = 1, .data = { 0x13 } },
+    { .cmd = 0xC2, .len = 1, .data = { 0xA7 } },
+    { .cmd = 0xC5, .len = 1, .data = { 0x0A } },
+    { .cmd = 0xE8, .len = 8, .data = { 0x40, 0x8A, 0x00, 0x00, 0x29, 0x19, 0xA5, 0x33 } },
+    { .cmd = 0xE0, .len = 14, .data = { 0xD0, 0x08, 0x0F, 0x06, 0x06, 0x33,
+                                       0x30, 0x33, 0x47, 0x17, 0x13, 0x13, 0x2B, 0x31 } },
+    { .cmd = 0xE1, .len = 14, .data = { 0xD0, 0x0A, 0x11, 0x0B, 0x09, 0x07,
+                                       0x2F, 0x33, 0x47, 0x38, 0x15, 0x16, 0x2C, 0x32 } },
+    { .cmd = 0xF0, .len = 1, .data = { 0x3C } },
+    { .cmd = 0xF0, .len = 1, .data = { 0x69 }, .delay_ms = 120 },
+    { .cmd = 0x21, .len = 0 },   /* INVON — the panel is inverted */
+    { .cmd = 0x29, .len = 0 },   /* DISPON */
+    /* esp_lcd_panel_mirror(true, false) after init: BGR | MX. */
+    { .cmd = 0x36, .len = 1, .data = { DP_MADCTL_FINAL } },
+};
+
 static esp_err_t send_window(int x, int y, int w, int h)
 {
     int x2 = x + w - 1, y2 = y + h - 1;
@@ -128,6 +203,19 @@ static esp_err_t send_window(int x, int y, int w, int h)
     return esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_RASET, raset_param, sizeof raset_param);
 }
 
+/* Backlight: LEDC 10-bit at 5 kHz on GPIO6, the vendor's numbers (factory
+ * bsp_display_brightness_init: timer 1 / channel 1 because the camera XCLK owns
+ * timer 0 / channel 0; timer 0 / channel 0 in the older 02_lvgl_example). We
+ * have no camera, so the older pair is free and chosen here — one place to
+ * change if a camera ever lands. GPIO6 drives an S8050 through a 1 k base
+ * resistor, so higher duty is brighter (active-high).
+ *
+ * Called BEFORE the expander reset pulse: the vendor drives BL low first so the
+ * panel is dark while its GRAM comes up ("Drive BL low before LCD reset",
+ * esp32_s3_touch_lcd_3_5.cpp). The duty is 0 until hal_display_init() finishes,
+ * then the existing contract (lamp at full, app_main overrides from settings) is
+ * kept — the vendor's "off until the first frame" hold is documented as an open
+ * item in docs/board-bringup.md §12, not implemented. */
 static int backlight_init(void)
 {
     ledc_timer_config_t timer = {
@@ -176,6 +264,15 @@ int hal_display_init(void)
     }
     xSemaphoreGive(tx_done);   /* the first blit may start immediately */
 
+    /* Backlight to 0 duty, then release the panel from reset through the
+     * expander: LCD_RST is TCA9554 P1, not a GPIO, and it also resets the
+     * FT6336. No expander (QEMU, unpopulated board) must not stop the boot —
+     * the SPI path below still runs and the failure is logged. */
+    if (backlight_init() != 0) ESP_LOGW(TAG, "backlight pwm failed");
+    if (dp_board_expander_reset_panel() != 0) {
+        ESP_LOGW(TAG, "panel reset not pulsed (no TCA9554) — continuing");
+    }
+
     /* #41 B5: an omitted designated initializer is ZERO, and IDF treats a
      * quadwp/quadhd pin >= 0 as "use it" — so the four-line struct below
      * silently configured GPIO 0 (the BOOT strapping button) as WP/HD and
@@ -202,7 +299,7 @@ int hal_display_init(void)
         .cs_gpio_num       = DP_PIN_CS,
         .dc_gpio_num       = DP_PIN_DC,
         .spi_mode          = 0,
-        .pclk_hz           = 40000000,
+        .pclk_hz           = DP_SPI_CLOCK_HZ,
         .trans_queue_depth = 4,
         .lcd_cmd_bits      = 8,
         .lcd_param_bits    = 8,
@@ -221,24 +318,26 @@ int hal_display_init(void)
         return -1;
     }
 
-    /* Unambiguous subset only — see the header note about the vendor table.
-     * Sleep Out needs the ST7796U's ~120 ms before the next command; sending
-     * COLMOD/DISPON into the wakeup window was issue #35 item 2. */
-    static const uint8_t colmod_rgb565[1] = { 0x55 };
-    esp_err_t err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_SLPOUT, NULL, 0);
-    if (err) ESP_LOGW(TAG, "SLPOUT failed (%s)", esp_err_to_name(err));
-    esp_rom_delay_us(DP_SLPOUT_DELAY_MS * 1000);
-    err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_COLMOD, colmod_rgb565, 1);
-    if (err) ESP_LOGW(TAG, "COLMOD failed (%s)", esp_err_to_name(err));
-    err = esp_lcd_panel_io_tx_param(panel_io, LCD_CMD_DISPON, NULL, 0);
-    if (err) ESP_LOGW(TAG, "DISPON failed (%s)", esp_err_to_name(err));
+    /* The vendor's power-on stream, in order (doc §5): SWRESET, SLPOUT,
+     * MADCTL=BGR, COLMOD, the 17-entry vendor table, INVON, DISPON, and the
+     * final MADCTL=BGR|MX. Delays are the table's own, applied with vTaskDelay
+     * exactly as esp_lcd_st7796.c does. A failed command is logged and the
+     * stream continues: at bring-up a partial panel beats no boot. */
+    for (size_t i = 0; i < sizeof dp_panel_init / sizeof dp_panel_init[0]; i++) {
+        const dp_lcd_cmd_t *c = &dp_panel_init[i];
+        esp_err_t err = esp_lcd_panel_io_tx_param(panel_io, c->cmd,
+                                                  c->len ? c->data : NULL, c->len);
+        if (err) {
+            ESP_LOGW(TAG, "ST7796 cmd 0x%02X failed (%s)", c->cmd, esp_err_to_name(err));
+        }
+        if (c->delay_ms) vTaskDelay(pdMS_TO_TICKS(c->delay_ms));
+    }
 
     /* The lamp comes up at full duty instead of never (issue #35 item 2).
      * #21 stores the user's choice and calls hal_display_set_backlight() once
      * settings are loaded — this default is what keeps a boot without that
      * call from leaving the panel dark. `ready` first: the setter refuses to
      * touch LEDC before the backend is usable. */
-    if (backlight_init() != 0) ESP_LOGW(TAG, "backlight pwm failed");
     ready = true;
     if (hal_display_set_backlight(100) != 0) {
         ESP_LOGW(TAG, "backlight stayed dark");
