@@ -235,39 +235,60 @@ static void caret_right(ui_field_t *f)
     if (f->caret_idx >= f->len) {
         return;
     }
-    int i = f->caret_idx;
-    while ((unsigned char)f->text[i] && ((unsigned char)f->text[i] & 0xC0) == 0x80) {
+    int i = f->caret_idx + 1;
+    while (i < f->len && ((unsigned char)f->text[i] & 0xC0) == 0x80) {
         i++;
-    }
-    i++;   /* one past this codepoint */
-    if (i > f->len) {
-        i = f->len;
     }
     f->caret_idx = i;
 }
 static void caret_line(ui_field_t *f, int step)
 {
     caret_clamp(f);
-    int lines = (f->len + UI_FIELD_CHARS_PER_LINE - 1) / UI_FIELD_CHARS_PER_LINE;
+    int total_cp = 0;
+    int cur_cp = 0;
+    for (int b = 0; b < f->len; ) {
+        if (b == f->caret_idx) {
+            cur_cp = total_cp;
+        }
+        b++;
+        while (b < f->len && ((unsigned char)f->text[b] & 0xC0) == 0x80) {
+            b++;
+        }
+        total_cp++;
+    }
+    if (f->caret_idx >= f->len) {
+        cur_cp = total_cp;
+    }
+    int lines = (total_cp + UI_FIELD_CHARS_PER_LINE - 1) / UI_FIELD_CHARS_PER_LINE;
     if (lines < 1) {
         lines = 1;
     }
-    int cur = f->caret_idx / UI_FIELD_CHARS_PER_LINE;
-    int target = cur + step;
-    if (target < 0) {
-        target = 0;
+    int cur_line = cur_cp / UI_FIELD_CHARS_PER_LINE;
+    int col = cur_cp % UI_FIELD_CHARS_PER_LINE;
+    if (cur_line >= lines) {
+        cur_line = lines - 1;
+        col = UI_FIELD_CHARS_PER_LINE - 1;
     }
-    if (target >= lines) {
-        target = lines - 1;
+    int target_line = cur_line + step;
+    int target_cp;
+    if (target_line < 0) {
+        target_cp = 0;
+    } else if (target_line >= lines) {
+        target_cp = total_cp;
+    } else {
+        target_cp = target_line * UI_FIELD_CHARS_PER_LINE + col;
+        if (target_cp > total_cp) {
+            target_cp = total_cp;
+        }
     }
-    f->caret_idx = target * UI_FIELD_CHARS_PER_LINE;
-    if (f->caret_idx > f->len) {
-        f->caret_idx = f->len;
+    int b = 0;
+    for (int cp = 0; cp < target_cp && b < f->len; cp++) {
+        b++;
+        while (b < f->len && ((unsigned char)f->text[b] & 0xC0) == 0x80) {
+            b++;
+        }
     }
-    /* Land on a codepoint boundary. */
-    while (f->caret_idx > 0 && ((unsigned char)f->text[f->caret_idx] & 0xC0) == 0x80) {
-        f->caret_idx--;
-    }
+    f->caret_idx = b;
 }
 
 /* Insert a single space at the caret (no doubling). */
@@ -374,8 +395,8 @@ static void commit_word(ui_field_t *f, bool with_space)
                 t9_accept(f->engine, f->word);
             }
         }
-        if (with_space && f->len > 0 && f->text[f->len - 1] != ' ' &&
-            f->caret_idx < UI_FIELD_TEXT_MAX) {
+        if (with_space && f->caret_idx > 0 && f->text[f->caret_idx - 1] != ' ' &&
+            f->len < UI_FIELD_TEXT_MAX) {
             splice_insert(f, " ", 1);   /* the word's trailing space */
         }
     }
@@ -460,6 +481,8 @@ static void punct_insert(ui_field_t *f)
     f->text[newlen] = '\0';
     f->len = newlen;
     f->punct_idx = idx;
+    f->caret_idx = f->len;
+    ui_field_update_rows(f);
 }
 
 /* #48: insert one punctuation mark at the caret, with the same single
@@ -1066,6 +1089,11 @@ bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
             int idx = f->picker_hi;
             f->picker = false;
             punct_insert_mark(f, idx);
+            return consumed;
+        }
+        if (key == HAL_KEY_BACK) {
+            f->picker = false;
+            f->picker_hi = 0;
             return consumed;
         }
         if (key != HAL_KEY_DIGIT_1) {

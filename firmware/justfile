@@ -179,6 +179,12 @@ t9-sample:
 test-host: build-desktop t9-sample
     ./build-host/test-host
 
+# WAHA transport unit tests (audit #57 finding 15): the JSON builder's OOM
+# path, the command ring's full-ring refusal, and the request-head clamp.
+# Display-free and socket-free, so it runs in the same binaries as above.
+test-waha: build-desktop
+    ./build-host/test-waha
+
 # The real base dictionary (#34 P1a). Inputs are not in the repo (multi-MB);
 # point T9_FREQ at an OpenSubtitles frequency list:
 #   curl -sLO https://raw.githubusercontent.com/hermitdave/FrequencyWords/\
@@ -221,10 +227,12 @@ t9-dict-he:
 check: build-desktop test-asan build-s3 build-web t9-sample
     ./golden.sh check
     ./build-host/test-host
+    ./build-host/test-waha
 
 check-desktop-only: build-desktop t9-sample
     ./golden.sh check
     ./build-host/test-host
+    ./build-host/test-waha
 
 # ---- sanitizer build (issue #37) -----------------------------------------#
 #
@@ -284,6 +292,9 @@ test-asan: build-host-asan
     @if [ -x build-host-asan/test-host ]; then \
         UBSAN_OPTIONS=halt_on_error=1 ./build-host-asan/test-host; \
      else echo "asan: NOT RUN - no sanitizer runtime (see build-host-asan)"; fi
+    @if [ -x build-host-asan/test-waha ]; then \
+        UBSAN_OPTIONS=halt_on_error=1 ./build-host-asan/test-waha; \
+     fi
     @if [ -x build-host-asan/dumbphone-desktop ]; then \
         for s in {{asan_scenes}}; do \
             flags=$(grep -E "^$s[[:space:]]" scenes.txt | cut -d' ' -f3- | sed -e 's/^[[:space:]]*//' -e 's/^panel[[:space:]]*//'); \

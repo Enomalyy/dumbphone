@@ -42,6 +42,8 @@
 #include "ui/ui_theme.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_input.h"
+#include "ui/ui_quick.h"
+#include "ui/ui_sidebar.h"
 #include "ui/ui_shortcuts.h"
 #include "ui/ui_typing.h"
 #include "ui/ui_text.h"
@@ -3920,6 +3922,7 @@ static void test_shell_ensure_init(void)
 {
     if (!g_shell_up) {
         g_shell_up = 1;
+        ui_geometry_set(320, 480);
         ui_shell_init();   /* fonts + display for the compose view */
     }
 }
@@ -3990,6 +3993,293 @@ static void test_conv_capture_torn_down(void)
     ui_compose_tick(2000);
     CHECK(g_sent_count == 0, "conv-teardown: nothing delivers after the page leaves");
 }
+
+/* Audit 2026-11-30 #10/#11: measure_prefix_w() must not split a multi-byte
+ * UTF-8 character right before the caret, mid-text composition must splice
+ * `f->word` at `f->caret_idx` in the rendered label, and ribbon windowing
+ * must keep every highlighted candidate visible (including hi == 3 when +ADD
+ * shares page 0, and every 4th candidate on pages 1+). */
+static void test_field_view_utf8_and_ribbon(void)
+{
+    test_shell_ensure_init();
+
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "field-view: sample dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+
+    ui_field_t vf;
+    ui_field_init(&vf, &e, &d);
+    ui_field_build(&vf, lv_screen_active(), 0, 0, 300);
+    lv_obj_update_layout(vf.root);
+
+    /* Single-line LTR prefix measurement after 2-byte UTF-8 ('é' = C3 A9) and
+     * 4-byte emoji ('😀' = F0 9F 98 80). Splitting buf[n-1] stripped the
+     * continuation byte(s) and collapsed the caret back onto 'a'. */
+    memcpy(vf.text, "a", 2);
+    vf.len = 1;
+    ui_field_set_caret(&vf, 1);
+    ui_field_refresh(&vf);
+    lv_obj_update_layout(vf.root);
+    int32_t x_a = lv_obj_get_x(vf.caret);
+
+    memcpy(vf.text, "a\xc3\xa9", 4);
+    vf.len = 3;
+    ui_field_set_caret(&vf, 3);
+    ui_field_refresh(&vf);
+    lv_obj_update_layout(vf.root);
+    int32_t x_ae_end = lv_obj_get_x(vf.caret);
+
+    memcpy(vf.text, "a\xc3\xa9z", 5);
+    vf.len = 4;
+    ui_field_set_caret(&vf, 3);
+    ui_field_refresh(&vf);
+    lv_obj_update_layout(vf.root);
+    int32_t x_ae_mid = lv_obj_get_x(vf.caret);
+
+    CHECK(x_ae_end > x_a,
+          "field-view: caret x after 2-byte UTF-8 advances past 'é'");
+    CHECK(x_ae_mid == x_ae_end,
+          "field-view: caret x mid-string after 'é' matches end-of-'aé'");
+
+    memcpy(vf.text, "a\xf0\x9f\x98\x80z", 7);
+    vf.len = 6;
+    ui_field_set_caret(&vf, 5);
+    ui_field_refresh(&vf);
+    lv_obj_update_layout(vf.root);
+    int32_t x_em = lv_obj_get_x(vf.caret);
+    CHECK(x_em > x_a,
+          "field-view: caret x after 4-byte emoji advances past the glyph");
+
+    /* Mid-text composition renders at caret_idx, not appended to the end. */
+    ui_field_clear(&vf);
+    memcpy(vf.text, "hello world ", 13);
+    vf.len = 12;
+    ui_field_set_caret(&vf, 6);
+    field_type(&vf, "4663", 1000);
+    ui_field_refresh(&vf);
+    CHECK(strcmp(lv_label_get_text(vf.line), "hello goodworld ") == 0,
+          "field-view: mid-text composing word renders at caret_idx");
+
+    /* Ribbon windowing (#11): on "466" (exact_n == 0, +ADD on page 0),
+     * stepping highlight to hi == 3 must display cand[3] in a visible pill. */
+    ui_field_clear(&vf);
+    field_type(&vf, "466", 2000);
+    if (vf.ncand >= 4) {
+        for (int i = 0; i < 3; i++) {
+            field_key(&vf, HAL_KEY_RIGHT, 2500 + (uint32_t)i);
+        }
+        CHECK(ui_field_highlight(&vf) == 3, "field-view: highlight at cand[3]");
+        ui_field_refresh(&vf);
+        bool shown3 = false;
+        for (int i = 0; i < 3; i++) {
+            if (!lv_obj_has_flag(vf.pill[i], LV_OBJ_FLAG_HIDDEN) &&
+                strcmp(lv_label_get_text(vf.pill_lbl[i]), vf.cand[3].word) == 0) {
+                shown3 = true;
+            }
+        }
+        CHECK(shown3, "field-view: cand[3] is visible when +ADD took slot 3 on page 0");
+    }
+
+    /* On "4663" (pages 1+ have 3 candidate slots + n/N), hi == 7 must be
+     * visible in pill[0..2] rather than hidden off-window. */
+    ui_field_clear(&vf);
+    field_type(&vf, "4663", 3000);
+    if (vf.ncand >= 8) {
+        for (int i = 0; i < 7; i++) {
+            field_key(&vf, HAL_KEY_RIGHT, 3500 + (uint32_t)i);
+        }
+        CHECK(ui_field_highlight(&vf) == 7, "field-view: highlight at cand[7]");
+        ui_field_refresh(&vf);
+        bool shown7 = false;
+        for (int i = 0; i < 3; i++) {
+            if (!lv_obj_has_flag(vf.pill[i], LV_OBJ_FLAG_HIDDEN) &&
+                strcmp(lv_label_get_text(vf.pill_lbl[i]), vf.cand[7].word) == 0) {
+                shown7 = true;
+            }
+        }
+        CHECK(shown7, "field-view: cand[7] is visible on 3-slot paged ribbon");
+    }
+
+    if (vf.blink_timer) {
+        lv_timer_delete(vf.blink_timer);
+        vf.blink_timer = NULL;
+    }
+    lv_obj_delete(vf.root);
+    vf.root = NULL;
+}
+
+/* Audit 2026-11-30 #8/#19: BACK with picker open on compose dismisses only the
+ * picker (never exiting CONV or deleting text), ui_compose_send() preserves
+ * the draft when emit_mine refuses, and UP/DOWN move the multi-line caret. */
+static void test_compose_picker_back_and_send(void)
+{
+    test_shell_ensure_init();
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+
+    ui_field_t *f = ui_compose_field();
+    CHECK(ui_compose_key(HAL_KEY_DIGIT_1, 0, 1000),
+          "compose-back: 1 opens picker on empty compose");
+    CHECK(ui_field_picker_open(f), "compose-back: picker is open");
+    CHECK(ui_compose_key(HAL_KEY_BACK, 0, 1100),
+          "compose-back: BACK is consumed to dismiss picker (CONV stays open)");
+    CHECK(!ui_field_picker_open(f), "compose-back: picker dismissed");
+    CHECK(!ui_compose_key(HAL_KEY_BACK, 0, 1200),
+          "compose-back: second BACK on empty closed compose yields to page");
+
+    /* Refused emit_mine (invalid chat slot 99): draft must NOT be cleared. */
+    ui_compose_set_chat(99);
+    ui_field_insert(f, "draft");
+    CHECK(!ui_compose_send(1500),
+          "compose-send: refused emit_mine returns false");
+    CHECK(strcmp(ui_field_text(f), "draft") == 0,
+          "compose-send: draft is preserved on failure");
+
+    /* UP/DOWN repeatable + routed on compose (#8). */
+    CHECK(ui_compose_repeatable(HAL_KEY_UP) && ui_compose_repeatable(HAL_KEY_DOWN),
+          "compose-updown: UP and DOWN are repeatable on compose");
+    ui_compose_clear();
+    char two_lines[70];
+    memset(two_lines, 'a', 40);
+    two_lines[40] = '\0';
+    ui_field_insert(f, two_lines);
+    int end_c = ui_field_caret(f);
+    CHECK(ui_compose_key(HAL_KEY_UP, 0, 1600) && ui_field_caret(f) < end_c,
+          "compose-updown: UP moves caret to previous line");
+    CHECK(ui_compose_key(HAL_KEY_DOWN, 0, 1700) && ui_field_caret(f) == end_c,
+          "compose-updown: DOWN moves caret back down");
+
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_shell_show_screen(UI_SCREEN_HOME);
+}
+
+/* Audit 2026-11-30 #13 (a): BACK and MENU belong to an open sidebar. Before
+ * the fix BACK popped the page underneath (and on HOME also opened Quick
+ * Actions, stranding two overlays) and MENU activated the covered page.
+ * Driven through the shell's real KEY_UP path (ui_shell_test_key), the same
+ * entry ui_input's callback uses. */
+static void test_shell_back_and_menu_under_sidebar(void)
+{
+    test_shell_ensure_init();
+    ui_shell_test_key(HAL_KEY_HOME, 0);   /* real go_home(): stack = HOME */
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME, "sidebar-back: HOME is the top");
+
+    /* HOME, no overlay: CENTER opens the main menu, so the stack is
+     * HOME -> MENU. */
+    ui_shell_test_key(HAL_KEY_OK, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_MENU, "sidebar-back: CENTER pushed MENU");
+    CHECK(!ui_sidebar_is_open(), "sidebar-back: the new page opened clean");
+
+    /* BACK with the menu's sidebar open closes the overlay and leaves MENU
+     * on the stack; the bug popped the page underneath instead. */
+    ui_sidebar_open_for(UI_SCREEN_MENU);
+    CHECK(ui_sidebar_is_open(), "sidebar-back: the overlay is open");
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(!ui_sidebar_is_open(), "sidebar-back: BACK closed the overlay");
+    CHECK(ui_shell_screen() == UI_SCREEN_MENU,
+          "sidebar-back: BACK did not pop the page under it");
+
+    /* MENU with the overlay open runs the overlay's own option (MENU has
+     * exactly one, Settings, which acts in place) — not the covered page. */
+    ui_sidebar_open_for(UI_SCREEN_MENU);
+    ui_shell_test_key(HAL_KEY_MENU, 0);
+    CHECK(!ui_sidebar_is_open(), "sidebar-menu: MENU ran the overlay's option");
+    CHECK(ui_shell_screen() == UI_SCREEN_MENU,
+          "sidebar-menu: the covered page was not activated");
+
+    /* With no overlay BACK is the page's again: MENU pops back to HOME. */
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "sidebar-back: without an overlay BACK pops");
+
+    /* The same BACK on HOME must never leave two overlays up (the HOME
+     * stack bottom used to open Quick Actions beside the open sidebar). */
+    ui_sidebar_open_for(UI_SCREEN_HOME);
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(!ui_sidebar_is_open(), "sidebar-home-back: BACK closed the overlay");
+    CHECK(!ui_quick_is_open(),
+          "sidebar-home-back: BACK did not also open Quick Actions");
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "sidebar-home-back: HOME is still the top");
+}
+
+/* Audit 2026-11-30 #13 (b): a HELD key with a shortcut assignment must not
+ * fire while the sidebar is open — its rows are the target then. The closed
+ * sidebar case is checked too, so the guard cannot pass by being dead. */
+static void test_shell_held_shortcut_under_sidebar(void)
+{
+    test_shell_ensure_init();
+
+    /* Factory map: T9-1 calls Mom (contact 0). */
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_reset();
+    ui_shortcuts_refresh();
+    CHECK(ui_shortcut_contact_for(HAL_KEY_DIGIT_1) == 0,
+          "sidebar-hold: factory T9-1 calls Mom");
+
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME, "sidebar-hold: HOME is the top");
+
+    ui_sidebar_open_for(UI_SCREEN_HOME);
+    ui_shell_test_key(HAL_KEY_DIGIT_1, UI_LONG_PRESS_MS + 100);
+    CHECK(ui_sidebar_is_open(), "sidebar-hold: the overlay kept the pad");
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "sidebar-hold: the held shortcut did not navigate away");
+
+    /* Overlay closed: the very same hold does fire (the call stub). */
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(!ui_sidebar_is_open(), "sidebar-hold: BACK closed the overlay");
+    ui_shell_test_key(HAL_KEY_DIGIT_1, UI_LONG_PRESS_MS + 100);
+    CHECK(ui_shell_screen() == UI_SCREEN_STUB,
+          "sidebar-hold: with no overlay the hold fires the shortcut");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME, "sidebar-hold: back on HOME");
+}
+
+/* Audit 2026-11-30 #13 (c): dismissing Quick Actions with a key must re-arm
+ * the HOME wallpaper loop the sheet's presence stopped. The sheet is opened
+ * by its real gesture (ui_shell_test_pull_down -> page_vswipe), so the test
+ * sees the same timer state production does. */
+static void test_shell_quick_dismiss_rearms_wallpaper(void)
+{
+    test_shell_ensure_init();
+
+    /* The tick loop only exists with a real wallpaper chosen (factory NONE). */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_CITY);
+    model_settings_set_wallpaper_animate(true);
+
+    ui_shell_test_key(HAL_KEY_HOME, 0);   /* go_home(): stack HOME + sync */
+    CHECK(!ui_quick_is_open(), "quick-dismiss: the sheet starts closed");
+    CHECK(ui_shell_wallpaper_timer_armed(),
+          "quick-dismiss: HOME with a wallpaper arms the tick loop");
+
+    ui_shell_test_pull_down();
+    CHECK(ui_quick_is_open(), "quick-dismiss: the pull-down opened the sheet");
+    CHECK(!ui_shell_wallpaper_timer_armed(),
+          "quick-dismiss: an open sheet stops the wallpaper loop");
+
+    /* The bug: the dismiss closed the sheet but left g_wp_timer NULL until
+     * HOME was re-entered, freezing the animation. */
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(!ui_quick_is_open(), "quick-dismiss: BACK closed the sheet");
+    CHECK(ui_shell_wallpaper_timer_armed(),
+          "quick-dismiss: the dismissing key re-armed the wallpaper loop");
+
+    /* Restore the factory wallpaper choice and drop the loop. */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    ui_shell_show_screen(UI_SCREEN_HOME);
+    CHECK(!ui_shell_wallpaper_timer_armed(),
+          "quick-dismiss: NONE leaves no loop behind");
+}
 #endif
 
 
@@ -4041,6 +4331,161 @@ static void test_field_back_consumed(void)
     ui_field_set_caret_on(&f4, false);
     field_key(&f4, HAL_KEY_DIGIT_2, 100);
     CHECK(ui_field_caret_on(&f4), "field-back: a keystroke re-shows the caret");
+}
+
+/* Audit 2026-11-30 #4: caret RIGHT across a 2-byte Hebrew character and across
+ * a 4-byte emoji, starting mid-string, must advance one codepoint per press
+ * and never land on a UTF-8 continuation byte (0x80..0xBF). */
+static void test_field_caret_utf8(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    ui_field_set_mode(&f, UI_FIELD_MODE_123);
+
+    /* 'a' (1B, 0..1) + 'ש' (2B, 1..3) + '😀' (4B, 3..7) + 'z' (1B, 7..8). */
+    const char *s = "a\xd7\xa9\xf0\x9f\x98\x80z";
+    f.len = (int)strlen(s);
+    memcpy(f.text, s, (size_t)f.len + 1);
+    ui_field_set_caret(&f, 1);   /* mid-string, at lead byte of Hebrew 'ש' */
+    CHECK(ui_field_caret(&f) == 1, "field-utf8: starts mid-string on Hebrew lead byte");
+
+    field_key(&f, HAL_KEY_RIGHT, 100);
+    CHECK(ui_field_caret(&f) == 3,
+          "field-utf8: RIGHT advances past 2-byte Hebrew in one press");
+    CHECK(((unsigned char)f.text[ui_field_caret(&f)] & 0xC0) != 0x80,
+          "field-utf8: caret after Hebrew is not on a continuation byte");
+
+    field_key(&f, HAL_KEY_RIGHT, 200);
+    CHECK(ui_field_caret(&f) == 7,
+          "field-utf8: RIGHT advances past 4-byte emoji in one press");
+    CHECK(((unsigned char)f.text[ui_field_caret(&f)] & 0xC0) != 0x80,
+          "field-utf8: caret after emoji is not on a continuation byte");
+
+    field_key(&f, HAL_KEY_RIGHT, 300);
+    CHECK(ui_field_caret(&f) == 8, "field-utf8: RIGHT reaches end of string");
+    field_key(&f, HAL_KEY_RIGHT, 400);
+    CHECK(ui_field_caret(&f) == 8, "field-utf8: RIGHT at end stays at end");
+
+    /* Pure Hebrew string ("שלום", 8 bytes): 4 RIGHT presses reach byte 8. */
+    ui_field_clear(&f);
+    const char *he = "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d";
+    f.len = (int)strlen(he);
+    memcpy(f.text, he, (size_t)f.len + 1);
+    ui_field_set_caret(&f, 0);
+    for (int step = 1; step <= 4; step++) {
+        field_key(&f, HAL_KEY_RIGHT, 500 + (uint32_t)step);
+        int c = ui_field_caret(&f);
+        CHECK(c == step * 2, "field-utf8: RIGHT steps 2 bytes per Hebrew letter");
+        CHECK(c == f.len || ((unsigned char)f.text[c] & 0xC0) != 0x80,
+              "field-utf8: never lands on continuation byte");
+    }
+}
+
+/* Audit 2026-11-30 #10: a mid-text T9 commit into a buffer that already ends
+ * with a space must still insert the committed word's trailing space and keep
+ * the buffer's trailing space. */
+static void test_field_midtext_commit(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "field-midtext: sample dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* Buffer ends with a space ("hello world "); caret sits mid-text at 6. */
+    memcpy(f.text, "hello world ", 13);
+    f.len = 12;
+    ui_field_set_caret(&f, 6);
+
+    field_type(&f, "4663", 1000);          /* composes "good" */
+    field_key(&f, HAL_KEY_DIGIT_0, 1500);  /* commits with space */
+    CHECK(strcmp(ui_field_text(&f), "hello good world ") == 0,
+          "field-midtext: mid-text T9 commit inserts word space and keeps trailing space");
+    CHECK(ui_field_caret(&f) == 11,
+          "field-midtext: caret sits after the newly committed word and space");
+}
+
+/* Audit 2026-11-30 #19: punct_insert() updates ui_field_caret() and rows;
+ * BACK with the picker open dismisses only the picker without deleting text
+ * or exiting an empty field; caret_line() counts UTF-8 codepoints. */
+static void test_field_punct_and_picker_back(void)
+{
+    /* 1. Blind-cycle punct_insert() (picker_enabled == false). */
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    ui_field_set_picker_enabled(&f, false);
+
+    field_type(&f, "4663", 1000);
+    field_key(&f, HAL_KEY_DIGIT_0, 1500);
+    CHECK(strcmp(ui_field_text(&f), "4663 ") == 0 && ui_field_caret(&f) == 5,
+          "field-punct19: word + space sets caret to 5");
+    field_key(&f, HAL_KEY_DIGIT_1, 1600);
+    CHECK(strcmp(ui_field_text(&f), "4663. ") == 0,
+          "field-punct19: 1 inserts period + space");
+    CHECK(ui_field_caret(&f) == 6,
+          "field-punct19: ui_field_caret() advances past inserted mark and space");
+    field_key(&f, HAL_KEY_DIGIT_1, 1700);
+    CHECK(strcmp(ui_field_text(&f), "4663, ") == 0 && ui_field_caret(&f) == 6,
+          "field-punct19: cycling mark keeps caret at end");
+
+    /* punct_insert() refreshes rows when crossing UI_FIELD_CHARS_PER_LINE. */
+    ui_field_clear(&f);
+    memset(f.text, 'a', UI_FIELD_CHARS_PER_LINE - 1);
+    f.len = UI_FIELD_CHARS_PER_LINE - 1;
+    f.text[f.len] = '\0';
+    ui_field_set_caret(&f, f.len);
+    ui_field_update_rows(&f);
+    CHECK(ui_field_rows(&f) == 1, "field-punct19: 25 chars is 1 row");
+    field_key(&f, HAL_KEY_DIGIT_1, 1800);
+    CHECK(ui_field_rows(&f) == 2 && ui_field_caret(&f) == UI_FIELD_CHARS_PER_LINE + 1,
+          "field-punct19: punct_insert updates rows and caret");
+
+    /* 2. BACK with picker open on non-empty text dismisses only the picker. */
+    ui_field_t f2;
+    ui_field_init(&f2, NULL, NULL);
+    field_type(&f2, "4663", 2000);
+    field_key(&f2, HAL_KEY_DIGIT_0, 2500);
+    field_key(&f2, HAL_KEY_DIGIT_1, 2600);
+    CHECK(ui_field_picker_open(&f2), "field-picker-back: 1 opens picker");
+    CHECK(field_key(&f2, HAL_KEY_BACK, 2700),
+          "field-picker-back: BACK with picker open is consumed");
+    CHECK(!ui_field_picker_open(&f2), "field-picker-back: picker dismissed");
+    CHECK(strcmp(ui_field_text(&f2), "4663 ") == 0 && ui_field_ndigits(&f2) == 0,
+          "field-picker-back: committed text is untouched");
+
+    /* 3. BACK with picker open on an empty field dismisses only the picker. */
+    ui_field_t f3;
+    ui_field_init(&f3, NULL, NULL);
+    field_key(&f3, HAL_KEY_DIGIT_1, 3000);
+    CHECK(ui_field_picker_open(&f3), "field-picker-back: 1 opens picker on empty");
+    CHECK(field_key(&f3, HAL_KEY_BACK, 3100),
+          "field-picker-back: BACK dismisses picker instead of popping page");
+    CHECK(!ui_field_picker_open(&f3), "field-picker-back: picker closed");
+    CHECK(!field_key(&f3, HAL_KEY_BACK, 3200),
+          "field-picker-back: next BACK on empty closed field yields to page");
+
+    /* 4. caret_line() steps by 26 UTF-8 codepoints (52 bytes on Hebrew). */
+    ui_field_t f4;
+    ui_field_init(&f4, NULL, NULL);
+    for (int i = 0; i < 30; i++) {
+        memcpy(f4.text + i * 2, "\xd7\x90", 2);
+    }
+    f4.len = 60;
+    f4.text[60] = '\0';
+    ui_field_set_caret(&f4, 56);   /* line 1, col 2 (codepoint 28) */
+    field_key(&f4, HAL_KEY_UP, 4000);
+    CHECK(ui_field_caret(&f4) == 4,
+          "field-caret-line: UP steps 26 Hebrew codepoints preserving column");
+    field_key(&f4, HAL_KEY_DOWN, 4100);
+    CHECK(ui_field_caret(&f4) == 56,
+          "field-caret-line: DOWN returns to line 1 column 2");
 }
 
 static void test_field_numeric(void)
@@ -4271,12 +4716,20 @@ int main(void)
     test_search();
     test_field_rows_cap();
     test_field_caret_insert();
+    test_field_caret_utf8();
+    test_field_midtext_commit();
     test_field_back_consumed();
     test_field_picker_cycle();
     test_field_picker_commit();
+    test_field_punct_and_picker_back();
 #if !__has_feature(address_sanitizer)
     test_compose_picker_ok();
     test_conv_capture_torn_down();
+    test_field_view_utf8_and_ribbon();
+    test_compose_picker_back_and_send();
+    test_shell_back_and_menu_under_sidebar();
+    test_shell_held_shortcut_under_sidebar();
+    test_shell_quick_dismiss_rearms_wallpaper();
 #endif
     test_field_numeric();
     test_dial_matches();

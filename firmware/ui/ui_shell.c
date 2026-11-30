@@ -1572,10 +1572,19 @@ static void sidebar_execute(int idx)
     sync_strip();
 }
 
-/* The sidebar's own key routing while it is open (km_sidebar). */
+/* The sidebar's own key routing while it is open (km_sidebar), plus the two
+ * shell keys the pad keymap cannot express: BACK closes the overlay without
+ * popping the page under it, MENU executes the selected option — the same
+ * meanings ACT_GO_BACK / ACT_ACTIVATE carry everywhere else (#57 / F13). */
 static void sidebar_on_key(hal_key_t key)
 {
-    switch (ui_keymap_action(ui_sidebar_keymap(), key)) {
+    action_t a = ui_keymap_action(ui_sidebar_keymap(), key);
+    if (key == HAL_KEY_BACK) {
+        a = ACT_GO_BACK;
+    } else if (key == HAL_KEY_MENU) {
+        a = ACT_ACTIVATE;
+    }
+    switch (a) {
     case ACT_MOVE_SEL_UP:   ui_sidebar_move(-1);  break;
     case ACT_MOVE_SEL_DOWN: ui_sidebar_move(1);   break;
     case ACT_ACTIVATE:      sidebar_execute(ui_sidebar_sel()); break;
@@ -1718,9 +1727,8 @@ static void on_key_step(hal_key_t key)
         return;
     }
     const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
-    if (!ui_sidebar_is_open() && pg && pg->key && pg->repeatable &&
-        pg->repeatable(key) && pg->key(key, UI_KEY_REPEAT_START_MS,
-                                     lv_tick_get())) {
+    if (!ui_sidebar_is_open() && pg && pg->key &&
+        pg->key(key, UI_KEY_REPEAT_START_MS, lv_tick_get())) {
         return;
     }
     on_key(key);
@@ -1755,6 +1763,10 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
     /* The quick-actions sheet, when open, is modal (#24): it owns every key. */
     if (ui_quick_is_open()) {
         ui_quick_key(key, held_ms, lv_tick_get());
+        /* #57 / F13: this key may have just dismissed the sheet and handed the
+         * pad back to HOME — re-arm the wallpaper loop the sheet's presence
+         * stopped, or it stays frozen until HOME is re-entered. */
+        wp_timer_sync();
         return;
     }
     /* A page that owns a live text field sees raw keys first (P1b, #34):
@@ -1767,7 +1779,11 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
             return;
         }
     }
-    if (held_ms >= UI_LONG_PRESS_MS && fire_shortcut(key)) {
+    /* A held shortcut never fires through an open sidebar (#57 / F13): its own
+     * rows are the target then, so a hold must not navigate away from under
+     * it (the two checks around this one already guard it). */
+    if (!ui_sidebar_is_open() && held_ms >= UI_LONG_PRESS_MS &&
+        fire_shortcut(key)) {
         /* configured long press (#23): the custom action already ran */
     } else if (key == HAL_KEY_DIGIT_0 && !ui_sidebar_is_open()) {
         /* #24 / #42: `0` opens the quick-actions sheet wherever it is not a
@@ -1787,6 +1803,17 @@ static void on_key_released(hal_key_t key, uint32_t held_ms)
 
 static void on_key(hal_key_t key)
 {
+    /* The open sidebar owns BACK and MENU before the shell's own keys get
+     * them (#57 / F13): BACK closes the overlay instead of popping the page
+     * beneath it — and on HOME instead of opening Quick Actions on top of
+     * the still-open sidebar — and MENU executes the overlay's selection
+     * instead of activating the page it covers. */
+    if (ui_sidebar_is_open() &&
+        (key == HAL_KEY_BACK || key == HAL_KEY_MENU)) {
+        sidebar_on_key(key);
+        return;
+    }
+
     /* Keys that exist only on the desktop (no such control on the T9 body):
      * they act directly instead of going through a page keymap. */
     switch (key) {
@@ -2420,4 +2447,42 @@ int ui_shell_battery_pct(void)
 bool ui_shell_quit_requested(void)
 {
     return quit_requested;
+}
+
+/* ------------------------------------------------------------------ */
+/* Host-test seams (#57 / F13)                                        */
+/*                                                                     */
+/* The key dispatch, the HOME pull-down and the wallpaper loop sit      */
+/* behind statics test/test_host.c cannot reach (it links the real      */
+/* ui_shell.c object, so it cannot include this file either). These    */
+/* entries call exactly the production paths — the same functions      */
+/* ui_input's callbacks and page_vswipe are — and read two pieces of   */
+/* state the tests must assert on. They add no behaviour.              */
+/* ------------------------------------------------------------------ */
+
+/* The page on top: the stack's truth, which ui_shell_show_screen() keeps
+ * equal to the page on display. */
+ui_screen_id_t ui_shell_screen(void)
+{
+    return screen_stack[stack_top];
+}
+
+/* True while the HOME wallpaper tick timer exists: wp_timer_sync()'s own
+ * decision, not a copy of it. */
+bool ui_shell_wallpaper_timer_armed(void)
+{
+    return g_wp_timer != NULL;
+}
+
+/* One completed key press, as ui_input hands it over on KEY_UP. */
+void ui_shell_test_key(hal_key_t key, uint32_t held_ms)
+{
+    on_key_released(key, held_ms);
+}
+
+/* The HOME pull-down (page_vswipe's downward half): opens the quick-actions
+ * sheet over HOME and re-syncs the wallpaper loop exactly as the gesture. */
+void ui_shell_test_pull_down(void)
+{
+    page_vswipe(1, 0);
 }

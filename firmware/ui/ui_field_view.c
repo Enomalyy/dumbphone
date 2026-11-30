@@ -142,7 +142,7 @@ static int32_t measure_prefix_w(const char *buf, int caret_byte)
     size_t len = strlen(buf);
     int n = caret_byte < 0 ? 0 : (caret_byte > (int)len ? (int)len : caret_byte);
     /* never split a UTF-8 sequence */
-    while (n > 0 && ((unsigned char)buf[n - 1] & 0xC0) == 0x80) {
+    while (n > 0 && n < (int)len && ((unsigned char)buf[n] & 0xC0) == 0x80) {
         n--;
     }
     char prefix[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
@@ -153,27 +153,129 @@ static int32_t measure_prefix_w(const char *buf, int caret_byte)
     return sz.x;
 }
 
+static int field_line_h(void)
+{
+    lv_font_t *font = ui_font_body_l();
+    int lh = font ? (int)lv_font_get_line_height(font) : 24;
+    return lh > 0 ? lh : 24;
+}
+
+/* Format the displayed line by splicing `f->word` at `f->caret_idx` (#10). */
+static void field_display_buf(const ui_field_t *f, char *buf, size_t cap,
+                              int *out_caret)
+{
+    if (!cap) {
+        if (out_caret) {
+            *out_caret = 0;
+        }
+        return;
+    }
+    if (!f) {
+        buf[0] = '\0';
+        if (out_caret) {
+            *out_caret = 0;
+        }
+        return;
+    }
+    int tlen = f->len;
+    if (tlen < 0) {
+        tlen = 0;
+    }
+    if (tlen > (int)sizeof f->text - 1) {
+        tlen = (int)sizeof f->text - 1;
+    }
+    int c = f->caret_idx;
+    if (c < 0) {
+        c = 0;
+    }
+    if (c > tlen) {
+        c = tlen;
+    }
+    while (c > 0 && c < tlen && ((unsigned char)f->text[c] & 0xC0) == 0x80) {
+        c--;
+    }
+
+    size_t max = cap - 1;
+    size_t pre = (size_t)c < max ? (size_t)c : max;
+    memcpy(buf, f->text, pre);
+    size_t pos = pre;
+
+    size_t wlen = strlen(f->word);
+    if (wlen > max - pos) {
+        wlen = max - pos;
+    }
+    if (wlen > 0) {
+        memcpy(buf + pos, f->word, wlen);
+        pos += wlen;
+    }
+    int caret_byte = (int)pos;
+
+    size_t tail = (size_t)(tlen - c);
+    if (tail > max - pos) {
+        tail = max - pos;
+    }
+    if (tail > 0) {
+        memcpy(buf + pos, f->text + c, tail);
+        pos += tail;
+    }
+    while (pos > 0 && pos == max && ((unsigned char)buf[pos - 1] & 0xC0) == 0xC0) {
+        pos--;
+    }
+    buf[pos] = '\0';
+    if (out_caret) {
+        *out_caret = caret_byte <= (int)pos ? caret_byte : (int)pos;
+    }
+}
+
+/* Compute the candidate window start `w0`, whether the n/N indicator replaces
+ * slot 3 (`out_ind`), and how many candidate slots are visible (`out_slots`). */
+static int ribbon_window(const ui_field_t *f, bool *out_ind, int *out_slots)
+{
+    int p0 = ui_field_cand_slots(f);
+    bool paged = f->ncand > p0 && f->hi >= p0;
+    bool ind = paged && ui_field_total(f) > UI_FIELD_PILLS;
+    int slots = (ind || p0 < UI_FIELD_PILLS) ? (UI_FIELD_PILLS - 1) : UI_FIELD_PILLS;
+    int w0 = 0;
+    if (paged) {
+        int stride = UI_FIELD_PILLS - 1;
+        w0 = p0 + ((f->hi - p0) / stride) * stride;
+        if (f->ncand > slots && w0 + slots > f->ncand) {
+            w0 = f->ncand - slots;
+        }
+    }
+    if (out_ind) {
+        *out_ind = ind;
+    }
+    if (out_slots) {
+        *out_slots = slots;
+    }
+    return w0;
+}
+
 static void field_sync(ui_field_t *f)
 {
     if (!f->root) {
         return;
     }
 
+    char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
+    int caret_byte = 0;
+    field_display_buf(f, buf, sizeof buf, &caret_byte);
+
     /* #48: the box grows with the text, capped at five rows — measured,
      * not estimated, so a tall line never clips. The line count is derived
      * from the measured label height, so a fresh edit never looks one row. */
     ui_field_update_rows(f);
     int inner = lv_obj_get_width(f->box) - 2 * FIELD_PAD_X;
+    int lh = field_line_h();
     int rows = 1;
     int content_h = 0;
     int box_h = 0;
-    if (f->text[0] || f->word[0]) {
-        char buf2[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
-        snprintf(buf2, sizeof buf2, "%s%s", f->text, f->word);
+    if (buf[0]) {
         lv_point_t sz;
-        lv_text_get_size(&sz, buf2, ui_font_body_l(), 0, 0, inner, 0);
+        lv_text_get_size(&sz, buf, ui_font_body_l(), 0, 0, inner, 0);
         content_h = sz.y;
-        int measured_rows = (content_h > 0) ? content_h / 24 : 1;   /* 24px per line */
+        int measured_rows = (content_h > 0) ? content_h / lh : 1;
         if (measured_rows < 1) {
             measured_rows = 1;
         }
@@ -181,7 +283,10 @@ static void field_sync(ui_field_t *f)
         /* A one-line box keeps the pre-wrap footprint exactly; a grown
          * box fits the measured content, capped at five rows. */
         box_h = (rows < 2) ? FIELD_BOX_H : 24 + content_h;
-        int cap = FIELD_BOX_H + (UI_FIELD_MAX_ROWS - 1) * UI_FIELD_LINE_H;
+        int cap = 24 + UI_FIELD_MAX_ROWS * lh;
+        if (cap < FIELD_BOX_H) {
+            cap = FIELD_BOX_H;
+        }
         if (box_h > cap) {
             box_h = cap;
         }
@@ -204,7 +309,7 @@ static void field_sync(ui_field_t *f)
     } else {
         /* Auto sizing keeps the one-line path byte-identical to the
          * pre-wrap layout. */
-        lv_obj_remove_style(f->line, NULL, LV_STYLE_WIDTH | LV_STYLE_HEIGHT);
+        lv_obj_set_size(f->line, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_label_set_long_mode(f->line, LV_LABEL_LONG_CLIP);
     }
     lv_obj_set_height(f->root, 0);   /* recomputed below */
@@ -240,18 +345,8 @@ static void field_sync(ui_field_t *f)
         lv_obj_add_flag(f->ribbon, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* The text line: committed text, then the word being composed. The
-     * caret sits at the end of the composition while one is open; only when
-     * nothing is composing does it live in the committed text. */
-    char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
-    int caret_byte;
-    if (f->word[0]) {
-        snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
-        caret_byte = (int)strlen(buf);
-    } else {
-        snprintf(buf, sizeof buf, "%s", f->text);
-        caret_byte = f->caret_idx;
-    }
+    /* The text line: committed text with any composing word spliced at the
+     * caret, and the caret sitting immediately after the composition. */
     ui_text_set(f->line, buf);
     lv_obj_update_layout(f->line);
 
@@ -267,7 +362,7 @@ static void field_sync(ui_field_t *f)
      * The single-line LTR path keeps its measured-prefix walk (it matches
      * the pre-wrap goldens byte-for-byte). */
     bool rtl = ui_text_base_dir(buf) == LV_BASE_DIR_RTL;
-    int line_h = (rows > 0 && content_h > 0) ? content_h / rows : UI_FIELD_LINE_H;
+    int line_h = (rows > 0 && content_h > 0) ? content_h / rows : lh;
     int caret_top = 0;
     if (rows == 1 && !rtl) {
         /* One line, no wrap: the caret sits just right of the prefix. */
@@ -320,22 +415,17 @@ static void field_sync(ui_field_t *f)
         lv_obj_add_flag(f->cap[i], LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(f->cap_lbl[i], LV_OBJ_FLAG_HIDDEN);
     }
-    /* The ribbon: a window of UI_FIELD_PILLS candidates starting at the page
-     * containing the highlight. When the set spills past one page and the
-     * highlight is on a later page, the ribbon drops the 4th pill to a tiny
-     * "n/N" strip so the user can see where they are (#44). At page 0 the
-     * ribbon looks exactly as it always has. */
-    bool ind = ui_field_total(f) > UI_FIELD_PILLS && f->hi >= UI_FIELD_PILLS;
-    int w0 = (f->hi / UI_FIELD_PILLS) * UI_FIELD_PILLS;
-    if (f->ncand > UI_FIELD_PILLS && w0 + UI_FIELD_PILLS > f->ncand) {
-        w0 = f->ncand - UI_FIELD_PILLS;
-    }
-    int cand_slots = ui_field_cand_slots(f);
+    /* The ribbon: a window of visible candidate slots containing the
+     * highlight. When the set spills past page 0, the ribbon drops the 4th
+     * pill to a tiny "n/N" strip so the user can see where they are (#44). */
+    bool ind = false;
+    int slots = 0;
+    int w0 = ribbon_window(f, &ind, &slots);
     if (ind) {
         /* 3 pills + an indicator strip on the right. */
-        int inner = lv_obj_get_width(f->ribbon) - 2 * PILL_INSET_X;
+        int inner_r = lv_obj_get_width(f->ribbon) - 2 * PILL_INSET_X;
         int strip = 40;
-        int pill_w = (inner - strip - 2 * PILL_GAP) / 3;
+        int pill_w = (inner_r - strip - 2 * PILL_GAP) / 3;
         for (int i = 0; i < 3; i++) {
             lv_obj_set_size(f->pill[i], pill_w, PILL_H);
             lv_obj_set_pos(f->pill[i], PILL_INSET_X + i * (pill_w + PILL_GAP), 0);
@@ -363,7 +453,7 @@ static void field_sync(ui_field_t *f)
         if (ind && i >= 3) {
             continue;   /* the indicator strip occupies this slot */
         }
-        if (i < cand_slots && idx < f->ncand) {
+        if (i < slots && idx < f->ncand) {
             bool exact = (f->cand[idx].flags & T9_CAND_EXACT) != 0;
             pill_apply(f, i, f->cand[idx].word, true, idx == f->hi,
                        exact ? C_TEXT : C_TEXT_DIM);
@@ -398,10 +488,11 @@ static void on_line_tap(lv_event_t *e)
                      p.y - local.y1 - 12 + lv_obj_get_scroll_y(f->box)};
 
     char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
-    snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
+    field_display_buf(f, buf, sizeof buf, NULL);
     size_t len = strlen(buf);
+    bool rtl = ui_text_base_dir(buf) == LV_BASE_DIR_RTL;
 
-    uint32_t char_id = lv_label_get_letter_on(f->line, &lp, false);
+    uint32_t char_id = lv_label_get_letter_on(f->line, &lp, rtl);
     if (len == 0) {
         ui_field_set_caret(f, 0);
     } else {
@@ -418,6 +509,15 @@ static void on_line_tap(lv_event_t *e)
         }
         if (byte > (int)len) {
             byte = (int)len;
+        }
+        int wlen = (int)strlen(f->word);
+        if (wlen > 0) {
+            int c = f->caret_idx < 0 ? 0 : (f->caret_idx > f->len ? f->len : f->caret_idx);
+            if (byte > c + wlen) {
+                byte -= wlen;
+            } else if (byte > c) {
+                byte = c;
+            }
         }
         ui_field_set_caret(f, byte);
     }
@@ -471,14 +571,16 @@ static void on_pill_tap(lv_event_t *e)
     if (idx < 0) {
         return;
     }
-    int w0 = (f->hi / UI_FIELD_PILLS) * UI_FIELD_PILLS;
-    if (f->ncand > UI_FIELD_PILLS && w0 + UI_FIELD_PILLS > f->ncand) {
-        w0 = f->ncand - UI_FIELD_PILLS;
+    bool ind = false;
+    int slots = 0;
+    int w0 = ribbon_window(f, &ind, &slots);
+    if (ind && idx >= 3) {
+        return;
     }
     int global = w0 + idx;
-    if (ui_field_pill_is_add(f, idx)) {
+    if (!ind && ui_field_pill_is_add(f, idx)) {
         ui_field_spell_current(f);
-    } else if (global < f->ncand) {
+    } else if (idx < slots && global < f->ncand) {
         ui_field_commit_at(f, global, true);
     }
     field_sync(f);
@@ -610,22 +712,29 @@ static int field_box_height(const ui_field_t *f)
         return FIELD_BOX_H;
     }
     char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
-    snprintf(buf, sizeof buf, "%s%s", f->text, f->word);
+    field_display_buf(f, buf, sizeof buf, NULL);
+    if (!buf[0]) {
+        return FIELD_BOX_H;
+    }
     int max_w = lv_obj_get_width(f->root) - 2 * FIELD_PAD_X;
     if (max_w < 1) {
         max_w = 1;
     }
+    int lh = field_line_h();
     lv_point_t sz = {0, 0};
     lv_text_get_size(&sz, buf, ui_font_body_l(), 0, 0, max_w, 0);
     int content_h = sz.y;
-    int rows = (content_h > 0) ? content_h / 24 : 1;   /* 24px per line */
+    int rows = (content_h > 0) ? content_h / lh : 1;
     if (rows < 1) {
         rows = 1;
     }
     /* A one-line box keeps the pre-wrap footprint exactly; a grown box
      * fits the actual wrapped content (capped at five rows). */
     int box = (rows < 2) ? FIELD_BOX_H : 24 + content_h;
-    int cap = FIELD_BOX_H + (UI_FIELD_MAX_ROWS - 1) * UI_FIELD_LINE_H;
+    int cap = 24 + UI_FIELD_MAX_ROWS * lh;
+    if (cap < FIELD_BOX_H) {
+        cap = FIELD_BOX_H;
+    }
     if (box > cap) {
         box = cap;
     }

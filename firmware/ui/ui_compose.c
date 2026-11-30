@@ -239,8 +239,11 @@ static void deliver_mic(uint32_t now_ms)
     if (g_chat < 0) {
         return;
     }
-    compose_send_voice(g_chat, ui_capture_secs(&g_mic_cap, now_ms), NULL, 0);
-    sync_row();
+    if (compose_send_voice(g_chat, ui_capture_secs(&g_mic_cap, now_ms), NULL, 0) == 0) {
+        sync_row();
+    } else {
+        paint();
+    }
 }
 
 static void deliver_stt(void)
@@ -264,7 +267,11 @@ bool ui_compose_send(unsigned now_ms)
     if (!buf[0]) {
         return false;
     }
-    compose_send(g_chat, buf, NULL, 0);
+    char id[UI_MSG_ID_LEN] = "";
+    int rc = compose_send(g_chat, buf, id, sizeof id);
+    if (rc < 0 && !id[0]) {
+        return false;   /* emit_mine refused: keep the draft */
+    }
     ui_field_clear(&g_field);
     (void)now_ms;
     sync_row();
@@ -491,8 +498,9 @@ bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 
     if (key == HAL_KEY_SHOULDER_L) {
         /* Backspace, accelerated while held (the shell repeats it). On an
-         * empty box there is nothing else the shoulder means here. */
-        if (!field_empty()) {
+         * empty box there is nothing else the shoulder means here — unless
+         * the punctuation picker is open, where it dismisses the picker. */
+        if (!field_empty() || ui_field_picker_open(&g_field)) {
             ui_field_key(&g_field, HAL_KEY_BACK, 0, now_ms);
             paint();
         }
@@ -511,9 +519,10 @@ bool ui_compose_repeatable(hal_key_t key)
     /* #55: the backspace shoulder, and the caret arrows — held they accelerate
      * through the committed text (the shell's §14.8 repeat). */
     if (key == HAL_KEY_SHOULDER_L) {
-        return g_root && !field_empty();
+        return g_root && (!field_empty() || ui_field_picker_open(&g_field));
     }
-    return key == HAL_KEY_LEFT || key == HAL_KEY_RIGHT;
+    return key == HAL_KEY_LEFT || key == HAL_KEY_RIGHT ||
+           key == HAL_KEY_UP   || key == HAL_KEY_DOWN;
 }
 
 void ui_compose_tick(uint32_t now_ms)

@@ -148,3 +148,15 @@ target_compile_definitions(test-host PRIVATE
     T9_TEST_DICT_HE="${FW_DIR}/build-host/t9_sample_he.base"
     CHAT_DATA_PATH="${CMAKE_CURRENT_SOURCE_DIR}/data/chats.json"
     CHAT_SAMPLE_PATH="${FW_DIR}/fixtures/chats.sample.json")
+
+# ---- WAHA transport tests (audit #57 finding 15) ------------------------
+# transport_waha.c goes only into the desktop binary, so its internals get
+# their own display-free binary: the test includes the source to reach the
+# statics (JSON builder, command ring, request-head builder). DP_WAHA_TEST
+# enables the file's allocation-failure seam; nothing else defines it.
+add_executable(test-waha ${FW_DIR}/test/test_waha.c)
+target_include_directories(test-waha PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${FW_DIR})
+target_compile_definitions(test-waha PRIVATE DP_WAHA_TEST=1)
+target_link_libraries(test-waha PRIVATE pthread m)

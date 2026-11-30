@@ -398,6 +398,66 @@ same partition table (isolates app code vs. table/layout); (3) only then decide 
 image needs to change or QEMU does. The guest-side evidence that **does** hold: the new
 partition table is valid enough for the IDF bootloader to select OTA 0.
 
+**Update (30/11, the backtrace): it is QEMU's PSRAM model, and the fix is already
+upstream — nothing in the image has to change.** Core files are hard-blocked here
+(`ulimit -Hc` is 0), but the espressif qemu binary ships **with debug_info**, so an
+`LD_PRELOAD` SIGSEGV tracer (glibc `backtrace()` + `eu-addr2line`, no gdb needed) named the
+frames with source lines: `psram_quad_read` inlined in `psram_transfer`
+(`hw/misc/ssi_psram.c:440`) ← `ssi_transfer` ← `esp32s3_spi_txrx_buffer`
+(`esp32s3_spi.c:149`) ← `esp32s3_spi_perform_transaction` ← `esp32s3_spi_write`
+(`:387/:368`) ← `memory_region_write_accessor` ← … ← `do_st4_mmu` (`cputlb.c`). So a guest
+32-bit store to the SPI controller register ends in the PSRAM device model; the host
+dies there.
+
+The registers and the device state say exactly what happened. The faulting instruction
+is `movzbl (%rdx,%r12,1),%eax` — `ptr[s->addr + s->byte_count]` — with RDX = the base of
+the 32 MB PSRAM RAM block and R12 = **-1**, i.e. a read one byte *before* the block
+(`SEGV_MAPERR` at base-1). The `SsiPsramState` dump at that moment: `size_mbytes`=32,
+`command`=0x0000 (**OCT_READ_SYNC**), `addr`=0xFFFFFFFF, `byte_count`=1, `state`=7
+(`ST_PROCESSING`), octal emulation active. The pre-fix code is a signed comparison —
+`int addr`, `off_t destination = s->addr + offset; if (destination < size_bytes)` — so a
+32-bit address with bit 31 set (here four 0xFF address bytes shifted into the int) is
+negative, passes the bound check, and indexes the RAM block at -1. Spurious bytes reach
+the PSRAM at all because `esp32s3_spi_perform_transaction()` asserts CS0 and CS1
+together, so a flash command on SPI1 is fed to the PSRAM model as well.
+
+**The bisect that separates app from layout.** `hello_world` (rebuilt with this image's
+exact sdkconfig — 16 MB flash, `SPIRAM_MODE_OCT`, `EXT_RAM_BSS`, `esp_psram` linked in)
+loaded on the **same 16 MB OTA partition table** dies identically: same RIP
+(`psram_transfer+0x490`), same R12=-1, same PSRAM state (command 0, addr -1, state 7).
+The same `hello_world` on a 16 MB **factory** table (same flash size, same PSRAM config,
+`-m 32M`) boots to `Hello world!` and prints its heap. Our own image on the same old QEMU
+also boots to `app_main` when given `-m 8M` — and SIGSEGVs at `-m 4M`, `16M` and `32M`.
+So the trigger is neither our app nor the 16 MB size nor the PSRAM-BSS shape: it is the
+**OTA partition table** — the 2nd-stage bootloader's otadata write — with octal PSRAM
+emulation on; `-m 8M` merely lets the out-of-bounds host read land in a mapped page
+instead of faulting, which is not a fix. The earlier controls were all 2 MB/factory
+layouts, which is why they never exercised this and why the record wrongly localised the
+trigger "inside our image".
+
+**The fix is upstream, and it postdates the pinned tool.** espressif/qemu commit
+**013462106a, 2026-10-12**, "hw/misc/ssi_psram: wrap PSRAM addresses at the size of the
+part" (PR #197) makes `addr` `uint32_t` and wraps every access with
+`psram_wrap_addr()` modulo the part size (`psram_cs()` also dirties the whole region when
+a burst crosses the end). Its message describes this crash exactly, including that the
+bootloader's otadata write is enough to cause it. The installed
+`esp_develop_9.2.2_20260417` — the version IDF 5.5.6's `tools.json` pins — predates the
+fix by six months. Verified end-to-end: the released prebuilt
+**esp-develop-9.2.2-20261109** (9/11) runs our unmodified `qemu_flash.bin` all the way to
+`cpu_start` → `Found 32MB PSRAM` → `main_task: Calling app_main()` →
+`dumbphone: dumbphone boot (esp32s3 image)`. No firmware or config change was made or is
+needed.
+
+**Consequence.** #37's smoke boot is blocked on the **tool**, not on the image: install
+the 20261109 qemu prebuilt under `~/.espressif/tools/qemu-xtensa/` (`env.sh`'s glob picks
+the newest by name; it needs no library the existing local libslirp path does not already
+provide) and `just run-qemu` boots. Two side notes for whoever touches the harness next:
+`idf.py qemu` hardcodes `-m 32M` (our N16R8 board has 8 MB PSRAM; `--qemu-extra-args`
+cannot override it because QEMU keeps the first `-m`), and at `-m 32M` the fixed build
+boots but warns `Virtual address not enough for PSRAM, map as much as we can. 29MB is
+mapped` and the storage backend's `esp_mmu_map` fails — `-m 8M` gives a clean boot and is
+the board-true value, but it is not what unblocks the item.
+
 ## 27. The modem is a VoLTE-only Cat.1, and the risk to retire first is the IMS profile (29/11, #39)
 
 The research note is `docs/cellular-design.md`; this entry is only the consequential choices in it.

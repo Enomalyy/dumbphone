@@ -112,6 +112,28 @@ int ui_shell_battery_pct(void);
  * nothing, so the default (fixture) golden frames are untouched. */
 void ui_shell_set_transport(const char *name);
 
+/* ------------------------------------------------------------------ */
+/* Host-test seams (#57 / F13)                                        */
+/*                                                                    */
+/* The shell's key dispatch and the HOME pull-down are statics, and    */
+/* test/test_host.c links this object rather than including it, so     */
+/* these entries drive the production paths directly (a release as     */
+/* ui_input reports it, and page_vswipe's downward half) and expose    */
+/* the two observables the tests assert on. No behaviour of their own. */
+/* ------------------------------------------------------------------ */
+
+/* The page on top of the navigation stack (the screen on display). */
+ui_screen_id_t ui_shell_screen(void);
+
+/* True while the HOME wallpaper tick timer is armed. */
+bool ui_shell_wallpaper_timer_armed(void);
+
+/* Feed one completed key press through the shell's KEY_UP path. */
+void ui_shell_test_key(hal_key_t key, uint32_t held_ms);
+
+/* Perform the HOME pull-down that opens the quick-actions sheet. */
+void ui_shell_test_pull_down(void);
+
 #ifdef __cplusplus
 }
 #endif

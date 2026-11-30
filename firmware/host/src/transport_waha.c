@@ -31,6 +31,8 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <pthread.h>
+#include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,27 +84,53 @@ static void jv_free(jv_t *v)
     free(v);
 }
 
+#ifdef DP_WAHA_TEST
+/* Host-test fault injection (test/test_waha.c only): the Nth allocation in
+ * jv_add() returns NULL. The production build never sees this. */
+int wa_test_allocs = 0;
+int wa_test_fail_alloc_at = 0;
+
+static void *jv_alloc(size_t n)
+{
+    if (++wa_test_allocs == wa_test_fail_alloc_at) {
+        return NULL;
+    }
+    return malloc(n);
+}
+#else
+#define jv_alloc(n) malloc(n)
+#endif
+
+/* Append val under key (NULL for arrays). Growth is all-or-nothing: the old
+ * arrays are released only after both replacements exist, so a failed grow
+ * leaves the node exactly as it was — never pointing at freed memory. */
 static void jv_add(jv_t *v, const char *key, jv_t *val)
 {
     if (v->n == v->cap) {
         int nc = v->cap ? v->cap * 2 : 8;
-        jv_t **ni = realloc(v->items, (size_t)nc * sizeof *ni);
-        char  **nk = NULL;
-        if (v->keys || v->type == JV_OBJ) {
-            nk = realloc(v->keys, (size_t)nc * sizeof *nk);
-        }
-        if (!ni || ((v->keys || v->type == JV_OBJ) && !nk)) {   /* OOM */
+        int want_keys = (v->keys != NULL || v->type == JV_OBJ);
+        jv_t **ni = jv_alloc((size_t)nc * sizeof *ni);
+        char  **nk = want_keys ? jv_alloc((size_t)nc * sizeof *nk) : NULL;
+        if (!ni || (want_keys && !nk)) {   /* OOM: keep the node as it was */
             free(ni);
             free(nk);
             jv_free(val);
             return;
         }
+        if (v->n > 0) {
+            memcpy(ni, v->items, (size_t)v->n * sizeof *ni);
+            if (want_keys) {
+                memcpy(nk, v->keys, (size_t)v->n * sizeof *nk);
+            }
+        }
+        free(v->items);
+        free(v->keys);
         v->items = ni;
         v->keys  = nk;
         v->cap   = nc;
     }
     v->items[v->n] = val;
-    if (key) {
+    if (key && v->keys) {
         v->keys[v->n] = strdup(key);
     }
     v->n++;
@@ -643,6 +671,176 @@ static int read_headers(int fd, char *buf, size_t cap)
     return -1;
 }
 
+/* Append one header line, clamping instead of wrapping. Returns the new
+ * offset (always < cap), or -1 when the line did not fit — a truncated
+ * request must fail before it is written, not go on the wire half-built. */
+static int hdr_add(char *hdr, size_t cap, int hl, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    if (hl < 0 || (size_t)hl + 1 >= cap) {
+        return -1;
+    }
+    va_start(ap, fmt);
+    n = vsnprintf(hdr + hl, cap - (size_t)hl, fmt, ap);
+    va_end(ap);
+    if (n < 0) {
+        hdr[hl] = '\0';
+        return -1;
+    }
+    if ((size_t)n >= cap - (size_t)hl) {   /* truncated */
+        return -1;
+    }
+    return hl + n;
+}
+
+/* Build the whole request head. Returns its length, or -1 when it does not
+ * fit in cap (never a length >= cap, so sizeof cap - hl cannot wrap). */
+static int build_http_headers(char *hdr, size_t cap, const char *method,
+                              const char *path, const char *host, int port,
+                              const char *api_key, const char *body)
+{
+    if (cap == 0) {
+        return -1;
+    }
+    hdr[0] = '\0';
+    int hl = snprintf(hdr, cap,
+                      "%s %s HTTP/1.1\r\n"
+                      "Host: %s:%d\r\n"
+                      "Connection: close\r\n",
+                      method, path, host, port);
+    if (hl < 0 || (size_t)hl >= cap) {
+        return -1;
+    }
+    if (api_key && api_key[0]) {
+        hl = hdr_add(hdr, cap, hl, "x-api-key: %s\r\n", api_key);
+        if (hl < 0) {
+            return -1;
+        }
+    }
+    if (body) {
+        hl = hdr_add(hdr, cap, hl,
+                     "Content-Type: application/json\r\n"
+                     "Content-Length: %zu\r\n", strlen(body));
+        if (hl < 0) {
+            return -1;
+        }
+    }
+    return hdr_add(hdr, cap, hl, "\r\n");
+}
+
+/* One CRLF-terminated line, NUL-terminated, CR stripped. -1 on EOF/error. */
+static int recv_line(int fd, char *buf, size_t cap)
+{
+    size_t len = 0;
+    while (len + 1 < cap) {
+        ssize_t n = recv(fd, buf + len, 1, 0);
+        if (n <= 0) {
+            return -1;
+        }
+        if (buf[len] == '\n') {
+            if (len > 0 && buf[len - 1] == '\r') {
+                len--;
+            }
+            buf[len] = '\0';
+            return (int)len;
+        }
+        len++;
+    }
+    return -1;
+}
+
+/* Read the body until the peer closes (Connection: close framing). */
+static int read_to_eof(int fd, char **out)
+{
+    size_t cap = 4096, len = 0;
+    char *buf = malloc(cap);
+    if (!buf) {
+        return -1;
+    }
+    for (;;) {
+        if (len + 1 >= cap) {
+            char *nb = realloc(buf, cap * 2);
+            if (!nb) {
+                free(buf);
+                return -1;
+            }
+            buf = nb;
+            cap *= 2;
+        }
+        ssize_t n = recv(fd, buf + len, cap - len - 1, 0);
+        if (n < 0) {
+            free(buf);
+            return -1;
+        }
+        if (n == 0) {
+            break;
+        }
+        len += (size_t)n;
+    }
+    buf[len] = '\0';
+    *out = buf;
+    return 0;
+}
+
+/* Decode a Transfer-Encoding: chunked body into one NUL-terminated string. */
+static int read_chunked_body(int fd, char **out)
+{
+    size_t cap = 1024, len = 0;
+    char line[64];
+    char *buf = malloc(cap);
+    if (!buf) {
+        return -1;
+    }
+    for (;;) {
+        if (recv_line(fd, line, sizeof line) < 0) {
+            free(buf);
+            return -1;
+        }
+        char *end = NULL;
+        unsigned long sz = strtoul(line, &end, 16);
+        if (end == line || sz > 0x7FFFFFFF) {   /* not a chunk size */
+            free(buf);
+            return -1;
+        }
+        if (sz == 0) {   /* last chunk: skip trailers up to the blank line */
+            while (recv_line(fd, line, sizeof line) > 0 && line[0]) {
+                /* trailer header */
+            }
+            break;
+        }
+        if (len + (size_t)sz + 1 > cap) {
+            while (len + (size_t)sz + 1 > cap) {
+                cap *= 2;
+            }
+            char *nb = realloc(buf, cap);
+            if (!nb) {
+                free(buf);
+                return -1;
+            }
+            buf = nb;
+        }
+        size_t got = 0;
+        while (got < sz) {
+            ssize_t n = recv(fd, buf + len + got, sz - got, 0);
+            if (n <= 0) {
+                free(buf);
+                return -1;
+            }
+            got += (size_t)n;
+        }
+        len += (size_t)sz;
+        if (recv_line(fd, line, sizeof line) < 0) {   /* CRLF after data */
+            free(buf);
+            return -1;
+        }
+    }
+    buf[len] = '\0';
+    *out = buf;
+    return 0;
+}
+
 /* One HTTP request; on success *out is a malloc'd NUL-terminated body and
  * 0 is returned (2xx/3xx). <0 on any failure. */
 static int http_request(const char *host, int port, const char *method,
@@ -654,21 +852,13 @@ static int http_request(const char *host, int port, const char *method,
         return -1;
     }
     char hdr[512];
-    int hl = snprintf(hdr, sizeof hdr,
-                      "%s %s HTTP/1.1\r\n"
-                      "Host: %s:%d\r\n"
-                      "Connection: close\r\n",
-                      method, path, host, port);
-    if (api_key && api_key[0]) {
-        hl += snprintf(hdr + hl, sizeof hdr - (size_t)hl,
-                       "x-api-key: %s\r\n", api_key);
+    int hl = build_http_headers(hdr, sizeof hdr, method, path, host, port,
+                                api_key, body);
+    if (hl < 0) {
+        D("http %s: request head does not fit\n", path);
+        close(fd);
+        return -1;
     }
-    if (body) {
-        hl += snprintf(hdr + hl, sizeof hdr - (size_t)hl,
-                       "Content-Type: application/json\r\n"
-                       "Content-Length: %zu\r\n", strlen(body));
-    }
-    hl += snprintf(hdr + hl, sizeof hdr - (size_t)hl, "\r\n");
     if (send_all(fd, hdr, (size_t)hl) != 0 ||
         (body && send_all(fd, body, strlen(body)) != 0)) {
         close(fd);
@@ -690,29 +880,45 @@ static int http_request(const char *host, int port, const char *method,
         close(fd);
         return -1;
     }
-    char *cl = strcasestr(buf, "Content-Length:");
-    size_t want = cl ? (size_t)strtoul(cl + 15, NULL, 10) : 0;
-    D("http %s: want=%zu\n", path, want);
-    size_t have = 0;
-    char *body_out = malloc(want + 1);
-    if (!body_out) {
+    const char *cl = strcasestr(buf, "Content-Length:");
+    const char *te = strcasestr(buf, "Transfer-Encoding:");
+    D("http %s: cl=%s te=%s\n", path, cl ? "yes" : "no", te ? "yes" : "no");
+    if (!cl && te && strcasestr(te, "chunked")) {
+        /* Chunked framing carries the body's length in the body itself. */
+        int rc = read_chunked_body(fd, out);
         close(fd);
-        return -1;
+        return rc;
     }
-    while (have < want) {
-        ssize_t n = recv(fd, body_out + have, want - have, 0);
-        D("http %s: recv=%zd (have %zu/%zu)\n", path, n, have, want);
-        if (n <= 0) {
-            free(body_out);
+    if (cl) {
+        size_t want = (size_t)strtoul(cl + 15, NULL, 10);
+        D("http %s: want=%zu\n", path, want);
+        size_t have = 0;
+        char *body_out = malloc(want + 1);
+        if (!body_out) {
             close(fd);
             return -1;
         }
-        have += (size_t)n;
+        while (have < want) {
+            ssize_t n = recv(fd, body_out + have, want - have, 0);
+            D("http %s: recv=%zd (have %zu/%zu)\n", path, n, have, want);
+            if (n <= 0) {
+                free(body_out);
+                close(fd);
+                return -1;
+            }
+            have += (size_t)n;
+        }
+        body_out[have] = '\0';
+        close(fd);
+        *out = body_out;
+        return 0;
     }
-    body_out[have] = '\0';
+    /* Neither header: we asked for Connection: close, so EOF is the body's
+     * end. Never report an unframeable response as an empty success. */
+    D("http %s: close-delimited body\n", path);
+    int rc = read_to_eof(fd, out);
     close(fd);
-    *out = body_out;
-    return 0;
+    return rc;
 }
 
 static int http_get(const char *host, int port, const char *path,
@@ -948,6 +1154,7 @@ typedef struct {
     int  kind;   /* 0 = send, 1 = mark_read */
     char chat_id[TR_CHAT_ID_LEN];
     char text[UI_MSG_BODY_LEN];
+    char pending[UI_MSG_ID_LEN];   /* the id waha_send() handed the store */
 } wa_cmd_t;
 
 #define WA_CMD_MAX 16
@@ -957,16 +1164,21 @@ static int g_ch = 0, g_ct = 0, g_cn = 0;
 static pthread_mutex_t g_cmu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_ccv = PTHREAD_COND_INITIALIZER;
 
-static void cmd_push(wa_cmd_t *c)
+/* 0 queued, -1 when the ring is full: the caller must not pretend a command
+ * it could not queue was queued. */
+static int cmd_push(wa_cmd_t *c)
 {
+    int ok = -1;
     pthread_mutex_lock(&g_cmu);
     if (g_cn < WA_CMD_MAX) {
         g_cmds[g_ct] = *c;
         g_ct = (g_ct + 1) % WA_CMD_MAX;
         g_cn++;
         pthread_cond_signal(&g_ccv);
+        ok = 0;
     }
     pthread_mutex_unlock(&g_cmu);
+    return ok;
 }
 
 /* Pop one command, waiting up to timeout_ms. 1 on success. */
@@ -1041,14 +1253,17 @@ static const char *m2c_lookup(const char *msg_id)
     return NULL;
 }
 
-static volatile int g_run = 0;
+static _Atomic int g_run = 0;
 static pthread_t    g_thr;
+static pthread_mutex_t g_smu = PTHREAD_MUTEX_INITIALIZER;
 static char         g_status[TR_STATUS_LEN] = "waha: off";
 static int          g_ws_fd = -1;
 
 static void set_status(const char *s)
 {
+    pthread_mutex_lock(&g_smu);
     snprintf(g_status, sizeof g_status, "%s", s);
+    pthread_mutex_unlock(&g_smu);
 }
 
 static void push_error(const char *msg)
@@ -1189,6 +1404,19 @@ static void run_cmd(const wa_cmd_t *c)
                 q_push(&e);
             }
             jv_free(doc);
+        } else {
+            /* The post never landed. Mark the bubble the store is already
+             * showing as FAILED instead of leaving it pending forever. */
+            if (c->pending[0]) {
+                tr_event_t e;
+                memset(&e, 0, sizeof e);
+                e.kind = TR_EV_ACK;
+                snprintf(e.msg_id, sizeof e.msg_id, "%s", c->pending);
+                snprintf(e.chat_id, sizeof e.chat_id, "%s", c->chat_id);
+                e.ack = UI_MSG_ACK_FAILED;
+                q_push(&e);
+            }
+            push_error("waha: send failed");
         }
         free(resp);
     } else {   /* mark_read */
@@ -1272,7 +1500,7 @@ static void handle_ws_event(const char *text)
 static void *worker(void *arg)
 {
     (void)arg;
-    while (g_run) {
+    while (atomic_load(&g_run)) {
         /* Commands first: they are user-visible and short. */
         wa_cmd_t cmd;
         if (cmd_pop(&cmd, 0)) {
@@ -1291,7 +1519,7 @@ static void *worker(void *arg)
             if (g_ws_fd < 0) {
                 set_status("waha: offline");
                 push_error("waha: websocket refused");
-                for (int i = 0; i < g_poll_ms / 10 && g_run; i++) {
+                for (int i = 0; i < g_poll_ms / 10 && atomic_load(&g_run); i++) {
                     usleep(10000);
                 }
                 continue;
@@ -1318,11 +1546,15 @@ static void *worker(void *arg)
             close(g_ws_fd);
             g_ws_fd = -1;
         } else if (op == 0x1 && pln > 0) {
-            char text[4096];
-            size_t cp = pln < sizeof text - 1 ? pln : sizeof text - 1;
-            memcpy(text, pl, cp);
-            text[cp] = '\0';
-            handle_ws_event(text);
+            /* The whole frame, not a fixed-size prefix: large quoted/group
+             * envelopes are valid JSON the parser can read. */
+            char *text = malloc(pln + 1);
+            if (text) {
+                memcpy(text, pl, pln);
+                text[pln] = '\0';
+                handle_ws_event(text);
+                free(text);
+            }
         }
         free(pl);
     }
@@ -1371,7 +1603,7 @@ static void waha_start(const tr_config_t *cfg)
 
 static void waha_stop(void)
 {
-    if (!g_run) {
+    if (!atomic_load(&g_run)) {
         return;
     }
     g_run = 0;
@@ -1393,7 +1625,7 @@ static int waha_poll(tr_event_t *out, int max)
 static int waha_send(const char *chat_id, const char *text,
                      char *out_id, size_t n)
 {
-    if (!chat_id || !text || !g_run) {
+    if (!chat_id || !text || !atomic_load(&g_run)) {
         return -1;
     }
     wa_cmd_t c;
@@ -1401,29 +1633,37 @@ static int waha_send(const char *chat_id, const char *text,
     c.kind = 0;
     snprintf(c.chat_id, sizeof c.chat_id, "%s", chat_id);
     snprintf(c.text, sizeof c.text, "%.255s", text);
-    cmd_push(&c);
+    snprintf(c.pending, sizeof c.pending, "l%d", ++g_send_seq);
+    if (cmd_push(&c) != 0) {
+        return -1;   /* ring full: no pending bubble for a message never queued */
+    }
     if (out_id && n > 0) {
-        snprintf(out_id, n, "l%d", ++g_send_seq);
+        snprintf(out_id, n, "%s", c.pending);
     }
     return 0;
 }
 
 static int waha_mark_read(const char *chat_id)
 {
-    if (!chat_id || !g_run) {
+    if (!chat_id || !atomic_load(&g_run)) {
         return -1;
     }
     wa_cmd_t c;
     memset(&c, 0, sizeof c);
     c.kind = 1;
     snprintf(c.chat_id, sizeof c.chat_id, "%s", chat_id);
-    cmd_push(&c);
-    return 0;
+    return cmd_push(&c);
 }
 
 static const char *waha_status(void)
 {
-    return g_status;
+    /* Snapshot under the lock: the worker rewrites g_status on every connect
+     * attempt, and a torn read would ship half of two different messages. */
+    static _Thread_local char snap[TR_STATUS_LEN];
+    pthread_mutex_lock(&g_smu);
+    memcpy(snap, g_status, sizeof snap);
+    pthread_mutex_unlock(&g_smu);
+    return snap;
 }
 
 const tr_ops_t tr_waha_ops = {
