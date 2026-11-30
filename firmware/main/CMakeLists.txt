@@ -4,7 +4,8 @@ idf_component_register(
     REQUIRES ui model hal lvgl
 )
 
-# -Wall -Wextra on our code (see sources.cmake for the boundary components).
+# -Wall -Wextra on our code (see sources.cmake for the boundary components),
+# plus -fstack-usage for the Phase 0 budget gate.
 if(DEFINED COMPONENT_LIB)
-    target_compile_options(${COMPONENT_LIB} PRIVATE "-Wall;-Wextra")
+    target_compile_options(${COMPONENT_LIB} PRIVATE "-Wall;-Wextra" "-fstack-usage")
 endif()

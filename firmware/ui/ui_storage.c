@@ -19,6 +19,7 @@
 #include "host/src/storage_device.h"
 #define DP_STORAGE_MODEL 1
 #endif
+#include "hal/hal_mem.h"
 #include "model/chat_model.h"
 #include "model/messages.h"
 #include "model/store.h"
@@ -90,21 +91,25 @@ static void human_bytes(uint64_t bytes, char *buf, size_t len)
     }
 }
 
+/* Big data structures live in PSRAM (hal_mem.h); a static here costs one
+   buffer of external RAM instead of a whole list + per-chat message struct
+   on the stack. */
+static DP_BIG_BSS ui_chat_msgs_t total_messages_tmp;
+static DP_BIG_BSS ui_chat_list_t total_messages_snapshot;
+
 static int total_messages(void)
 {
     int n = model_chats_live_count();
-    ui_chat_list_t snapshot;
     if (n <= 0) {
-        if (model_chats_snapshot(&snapshot) < 0) {
+        if (model_chats_snapshot(&total_messages_snapshot) < 0) {
             return 0;
         }
-        n = snapshot.count;
+        n = total_messages_snapshot.count;
     }
     int total = 0;
     for (int i = 0; i < n; i++) {
-        ui_chat_msgs_t ms;
-        if (ui_chat_messages_load(i, &ms) == 0) {
-            total += ms.count;
+        if (ui_chat_messages_load(i, &total_messages_tmp) == 0) {
+            total += total_messages_tmp.count;
         }
     }
     return total;

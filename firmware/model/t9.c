@@ -461,10 +461,15 @@ static bool compose_word(char *dst, size_t dst_len, const char *a, const char *b
     return true;
 }
 
+/* Internal scan buffer in PSRAM (hal_mem.h): 64 entries at ~48 B each is
+   ~3 KB — never put that on the stack. */
+static DP_BIG_BSS t9_cand_t g_scan_sub[SCAN_CAP];
+static DP_BIG_BSS t9_cand_t g_candidates[SCAN_CAP];
+
 static void scan_peeled(const t9_dict_t *d, const char *digits, int len,
                         t9_cand_t *buf, int *n, int cap)
 {
-    t9_cand_t sub[SCAN_CAP];
+    t9_cand_t *sub = g_scan_sub;
 
     for (int p = 0; p < ARRAY_LEN(HE_PREFIX); p++) {
         if (len < 3 || digits[0] != HE_PREFIX[p].digits[0]) {
@@ -521,11 +526,16 @@ static void scan_peeled(const t9_dict_t *d, const char *digits, int len,
 
 /* ---- query ---------------------------------------------------------- */
 
-#define T9_PAGE_CAP 4096
+/* #16, re-done in Phase 0: 4096 entries was 196 KB of static PSRAM for a
+ * 4-digit bucket that, at 256 raw hits, keeps the best 256 by score
+ * (cand_add_cap) while discarding the rest. The UI only ever shows 32. */
+#define T9_PAGE_CAP 256
 
 /* #16: the page buffer is reused across keypresses — a fresh malloc per
  * keystroke is heap churn with no win (the buffer is small enough to keep). */
 static DP_BIG_BSS t9_cand_t g_page_buf[T9_PAGE_CAP];
+_Static_assert(sizeof(t9_cand_t) * T9_PAGE_CAP <= 16384,
+              "t9 page buf budget: 256 entries must fit in 16 KB");
 
 static int build_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
                             t9_cand_t *buf, int cap)
@@ -629,7 +639,7 @@ int t9_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
     if (!valid_query(digits, &len)) {
         return 0;
     }
-    t9_cand_t buf[SCAN_CAP];
+    t9_cand_t *buf = g_candidates;
     int m = build_candidates(t9, dict, digits, buf, SCAN_CAP);
     int out_n = m < max ? m : max;
     memcpy(out, buf, sizeof buf[0] * (size_t)out_n);

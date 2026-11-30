@@ -52,10 +52,12 @@ macro(dp_boundary boundary)
                                    ${ARGN})
         endif()
 
-        # Zero warnings in our code on both build paths. Guarded because in IDF
-        # script mode there is no target yet — only the requirements being read.
+        # Zero warnings in our code, plus stack-usage instrumentation for the
+        # Phase 0 budget gate (tools/budget_check.py reads the .su files this
+        # emits). Guarded because in IDF script mode there is no target yet —
+        # only the requirements being read.
         if(DEFINED COMPONENT_LIB)
-            target_compile_options(${COMPONENT_LIB} PRIVATE "-Wall;-Wextra")
+            target_compile_options(${COMPONENT_LIB} PRIVATE "-Wall;-Wextra" "-fstack-usage")
         endif()
         return()
     endif()
@@ -64,7 +66,7 @@ macro(dp_boundary boundary)
         add_library(dp_${boundary} STATIC ${srcs})
         target_include_directories(dp_${boundary} PUBLIC ${DP_ROOT}/${boundary} ${DP_ROOT})
         target_link_libraries(dp_${boundary} PUBLIC ${ARGN})
-        target_compile_options(dp_${boundary} PRIVATE -Wall -Wextra)
+        target_compile_options(dp_${boundary} PRIVATE -Wall -Wextra -fstack-usage)
     else()
         # Headers only: the target supplies the backends.
         add_library(dp_${boundary} INTERFACE)

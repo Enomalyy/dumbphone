@@ -23,8 +23,10 @@
 #define LV_COLOR_DEPTH              16          /* RGB565, same as the panel */
 
 /* ---- memory ------------------------------------------------------ */
-#define LV_USE_STDLIB_MALLOC        LV_STDLIB_CLIB
-#define LV_MEM_SIZE                 (64 * 1024) /* style/draw pools; the draw buffer is the port's */
+#define LV_USE_STDLIB_MALLOC        LV_STDLIB_CUSTOM
+/* Only honoured by the BUILTIN allocator; with CUSTOM the tracked dp_mem_budget
+ * allocator owns every byte. */
+#define LV_MEM_SIZE                 (64 * 1024) /* informational; style/draw pools */
 
 /* ---- draw buffer: packed rows, as the region flush assumes ------- */
 #define LV_DRAW_BUF_STRIDE_ALIGN    1

@@ -23,7 +23,7 @@ endif()
 # normal build is untouched (see `just build-desktop-stats`).
 option(FLUSH_STATS "instrument LVGL flushes with byte/area counters" OFF)
 
-add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+add_compile_options(-Wall -Wextra -Wno-unused-parameter -fstack-usage)
 
 # ---- dependencies ---------------------------------------------------------
 # Dev headers/libs live in a user prefix on this machine (RPMs extracted with
@@ -122,8 +122,11 @@ if(FLUSH_STATS)
     target_compile_definitions(dp_port PRIVATE UI_FLUSH_STATS=1)
 endif()
 
+# The boundaries cross-reference each other (lvgl -> model -> ui, and ui
+# between them), so the group wrapper lets the linker revisit archives until
+# the references resolve. Same mechanism ESP-IDF uses on the device side.
 target_link_libraries(dumbphone-desktop PRIVATE
-    dp_ui dp_model dp_hal dp_port
+    -Wl,--start-group lvgl dp_ui dp_model dp_hal dp_port -Wl,--end-group
     ${SDL2_LIBRARY}
     ${JPEG_LIBRARY}
     pthread
@@ -140,7 +143,8 @@ add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c src/storage_
     src/hal_display_stub.c src/chat_source_json.c)
 # ui_field.c pulls the LVGL widget code the tests drive; tiny_ttf needs libm,
 # which the desktop binary gets from its own list above.
-target_link_libraries(test-host PRIVATE dp_ui dp_model dp_hal dp_port m)
+target_link_libraries(test-host PRIVATE
+    -Wl,--start-group lvgl dp_ui dp_model dp_hal dp_port -Wl,--end-group m)
 
 # The T9 tests read the sample dictionary the `t9-sample` recipe builds from
 # fixtures/t9_sample_words.txt (a build artefact, like the real blob).

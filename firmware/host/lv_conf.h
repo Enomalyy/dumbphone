@@ -13,7 +13,9 @@
 #define LV_COLOR_DEPTH          16          /* RGB565, same as the panel */
 
 /* ---- memory ------------------------------------------------------ */
-#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CLIB
+#define LV_USE_STDLIB_MALLOC    LV_STDLIB_CUSTOM
+/* LV_MEM_SIZE is only honoured by the BUILTIN allocator; with CUSTOM the
+ * tracked dp_mem_budget allocator owns every byte and this is informational. */
 #define LV_MEM_SIZE             (256 * 1024)
 
 /* ---- tick / refresh ---------------------------------------------- */

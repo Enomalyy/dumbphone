@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 
 #include "hal/hal_display.h"
@@ -50,6 +51,15 @@ static void ui_task(void *arg)
 void app_main(void)
 {
     ESP_LOGI(TAG, "dumbphone boot (esp32s3 image)");
+
+    /* Phase 0 boot-time headroom line: the test-qemu-boot gate greps for
+     * "internal_sram_free >= 65536" in the UART log. */
+    const size_t internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (internal_free >= 65536) {
+        ESP_LOGI(TAG, "internal_sram_free >= 65536 (%u)", (unsigned)internal_free);
+    } else {
+        ESP_LOGE(TAG, "internal_sram_free < 65536 (%u)", (unsigned)internal_free);
+    }
 
     if (hal_storage_init() != 0) ESP_LOGW(TAG, "storage backend failed");
     model_settings_load();
