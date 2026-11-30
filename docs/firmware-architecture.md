@@ -1,5 +1,7 @@
 # Firmware architecture — the on-device OS shell
 
+> **The order of work lives in `docs/roadmap-v1.md`, which governs.** This file explains the shape.
+
 Distilled from Eli's 24/11 essay on AI-assisted ESP32-S3 firmware development.
 Companion to `ESP32 phone.txt` (the mind map) — that file is *what we're building*,
 this one is *how it gets built*.
