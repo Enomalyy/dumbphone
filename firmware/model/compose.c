@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hal/hal_mem.h"
 #include "model/compose.h"
 #include "model/chat_model.h"
 #include "model/messages.h"
@@ -17,12 +18,37 @@
 #include "model/transport.h"
 
 /* Local-only ids (a failed send, a voice note) must never collide with a
- * transport id; the counter keeps them distinct within a session. */
+ * transport id or with a local id replayed from offline.log after a reboot:
+ * stamp with ui_msg_now() as well as the session counter, and skip any id
+ * already present in the live store (covers a cold reboot before RTC/NTP). */
 static unsigned g_local_seq = 0;
+static DP_BIG_BSS ui_chat_msgs_t g_chk_msgs;
+
+static bool id_in_live_store(const char *id)
+{
+    if (!id || !id[0]) {
+        return false;
+    }
+    int n = model_chats_live_count();
+    for (int i = 0; i < n; i++) {
+        if (ui_chat_messages_load(i, &g_chk_msgs) != 0) {
+            continue;
+        }
+        for (int j = 0; j < g_chk_msgs.count; j++) {
+            if (strcmp(g_chk_msgs.msgs[j].id, id) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 static void local_id(const char *tag, char *out, size_t n)
 {
-    snprintf(out, n, "local-%s-%u", tag, ++g_local_seq);
+    uint32_t now = ui_msg_now();
+    do {
+        snprintf(out, n, "l%s-%x-%x", tag, (unsigned)now, ++g_local_seq);
+    } while (n > 1 && id_in_live_store(out));
 }
 
 /* Append one outgoing message through the sync event path. `ack` is the
@@ -49,8 +75,8 @@ static int emit_mine(int chat_idx, const char *msg_id, const char *body,
         m.ts   = ui_msg_now();
         m.mine = true;
         m.ack  = ack;
-        if (model_messages_append(chat_idx, &m) == -1) {
-            return -1;   /* bad index: nothing to show */
+        if (model_messages_append(chat_idx, &m) != 0) {
+            return -1;   /* bad index or duplicate: nothing to show */
         }
         if (out_id && n) {
             snprintf(out_id, n, "%s", msg_id);

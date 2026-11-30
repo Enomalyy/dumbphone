@@ -30,3 +30,23 @@ uint8_t hal_display_get_backlight(void)
 {
     return s_backlight;
 }
+
+/* The test binary has no panel: it reports the identity geometry and the
+ * LVGL flush (ui_port_flush.c) drains into a no-op blit. */
+void hal_display_info(hal_display_info_t *out)
+{
+    out->width = 320;
+    out->height = 480;
+    out->bpp = 16;
+}
+
+int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
+                          uint16_t w, uint16_t h)
+{
+    (void)pixels;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    return 0;
+}

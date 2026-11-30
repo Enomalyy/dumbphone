@@ -433,7 +433,7 @@ static void norm_jid(const char *in, char *out, size_t n)
     tmp[len] = '\0';
     size_t dlen = strlen(tmp);
     if (dlen > 15 && strcmp(tmp + dlen - 15, "@s.whatsapp.net") == 0) {
-        memcpy(tmp + dlen - 5, "@c.us", 6);
+        memcpy(tmp + dlen - 15, "@c.us", 6);   /* the whole domain, plus NUL */
     }
     snprintf(out, n, "%s", tmp);
 }
@@ -492,11 +492,11 @@ static int msg_id_parts(const char *id, char parts[4][TR_CHAT_ID_LEN])
         }
         memcpy(parts[n], p, len);
         parts[n][len] = 0;
+        n++;   /* this segment is done — count it before the break */
         if (!u) {
             break;
         }
         p = u + 1;
-        n++;
     }
     return n;
 }
@@ -507,9 +507,13 @@ static void json_escape(const char *in, char *out, size_t n)
     if (n == 0) {
         return;
     }
+    if (n < 3) {   /* no room for quote + NUL */
+        out[0] = '\0';
+        return;
+    }
     size_t o = 1;   /* room for the closing quote */
     out[0] = '"';
-    for (const char *p = in; *p && o + 6 < n; p++) {
+    for (const char *p = in; *p && o + 7 < n; p++) {
         unsigned char c = (unsigned char)*p;
         switch (c) {
         case '"':  out[o++] = '\\'; out[o++] = '"';  break;
@@ -527,7 +531,8 @@ static void json_escape(const char *in, char *out, size_t n)
             }
         }
     }
-    out[o] = '"';
+    out[o++] = '"';
+    out[o] = '\0';
 }
 
 /* URL-encode a path component (a jid contains @ . -). */

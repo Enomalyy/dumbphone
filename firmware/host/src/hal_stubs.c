@@ -192,7 +192,7 @@ int hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes)
     if (max_file_bytes) {
         *max_file_bytes = s_capacity ? s_capacity
 #ifndef __EMSCRIPTEN__
-                         : device_cap;
+                         : device_cap / 2;   /* replaceable: a same-size temp must fit beside the live file */
 #else
                          : 0;
 #endif
@@ -206,8 +206,19 @@ int hal_storage_write_file(hal_storage_part_t part, const char *path,
     char fp[512];
     full_path(part, path, fp, sizeof fp);
 #ifndef __EMSCRIPTEN__
+    /* An in-place rewrite replaces the file's own bytes: they must not be
+     * counted against the write (a same-size replace always fits). */
+    size_t existing = 0;
+    struct stat st;
+    if (stat(fp, &st) == 0) {
+        existing = (size_t)st.st_size;
+    }
     storage_device_tick_write(false, len);
-    if (storage_device_check_write(false, storage_device_flash_used(), len) != 0) {
+    uint64_t used = storage_device_flash_used();
+    if (used > existing) {
+        used -= existing;
+    }
+    if (storage_device_check_write(false, used, len) != 0) {
         return -1;   /* ENOSPC on the (capped) flash device */
     }
 #endif
@@ -253,11 +264,8 @@ int hal_storage_append(hal_storage_part_t part, const char *path,
         return -1;
     }
     size_t n = fwrite(buf, 1, len, f);
-    int rc = (n == len && fclose(f) == 0) ? 0 : -1;
-    if (rc != 0) {
-        fclose(f);   /* best effort: the torn tail is dropped by the reader */
-    }
-    return rc;
+    int cerr = fclose(f);   /* one close only: a failed close must not be closed twice */
+    return (n == len && cerr == 0) ? 0 : -1;
 }
 
 int hal_storage_rename(hal_storage_part_t part, const char *from,

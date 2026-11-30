@@ -36,14 +36,25 @@ static bool caret_visible(const ui_field_t *f, bool focused, bool hint_shown)
 static void caret_blink_cb(lv_timer_t *timer)
 {
     ui_field_t *f = lv_timer_get_user_data(timer);
-    if (!f || !f->root) {
+    if (!f || !f->root || !f->focused) {
         return;
+    }
+    if (!lv_obj_is_visible(f->root)) {
+        return;   /* hidden field: no layout, no label malloc */
     }
     if (ui_shell_clock_frozen()) {
         return;   /* harness run: the caret stands still */
     }
     f->caret_on = !f->caret_on;
-    field_sync(f);
+    /* Toggle the caret's hidden flag only — a full sync re-lays the box and
+     * mallocs a label text per blink. The blink never needs that. */
+    bool hint_shown = f->placeholder && f->placeholder[0] &&
+                      f->text[0] == '\0' && f->word[0] == '\0';
+    if (caret_visible(f, f->focused, hint_shown)) {
+        lv_obj_remove_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(f->caret, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 /* Colours are ROLES (ui_theme.h); the theme table owns the values. */

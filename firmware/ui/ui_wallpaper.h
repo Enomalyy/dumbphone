@@ -75,8 +75,10 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
  * wall clock; see ui_wallpaper.c). Exposed for tests/diagnostics. */
 uint32_t ui_wallpaper_seed(void);
 
-/* Test/diagnostic hook: draw a #54 design into the 80x120 virtual grid at
- * `t` seconds and return its 32-bit grid hash. Parity seam for the port. */
+/* Test/diagnostic hook: draw a #54 design into a caller-supplied `w * h`
+ * virtual grid (palette indices 0..3) at `t` seconds, or return the 32-bit
+ * grid hash of the canonical 80x120 render. Parity seam for the port. */
+void ui_wallpaper_render_grid(int type, uint8_t *grid, int w, int h, double t);
 uint32_t ui_wallpaper_grid_hash(double t, uint32_t seed);
 uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed);
 

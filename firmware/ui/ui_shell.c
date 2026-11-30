@@ -63,6 +63,7 @@
 #include "ui_shortcuts.h"
 #include "ui_shell.h"
 #include "ui_text.h"
+#include "ui_compose.h"
 #include "ui_theme.h"
 #include "ui_icons.h"
 
@@ -132,6 +133,7 @@ static int stack_top = 0;
 
 /* Lock state machine (spec §1): a first END on HOME arms the lock, a
  * second END locks. Any other key — or leaving HOME — disarms it. */
+static ui_screen_id_t g_shown_screen = UI_SCREEN_HOME;  /* #14: which page is visible */
 static bool end_armed = false;
 
 static bool quit_requested = false;
@@ -1265,34 +1267,65 @@ static void page_menu_on_show(void)
 
 /* THE table. Order: CHATLIST first (build dependency), then the rest in
  * screen-enum order. */
+/* #14 — the pages that repopulate on show: Groups and Storage are filled by
+ * an activate() call, so a re-show after transport events must refresh them
+ * again, or they show stale boot-time rows. */
+static void page_storage_on_show(void)
+{
+    list_page_t *p = page_lists[ROW_STORAGE];
+    if (!p) {
+        return;
+    }
+    ui_storage_refresh();   /* the rows are re-read from the store backing them */
+    ui_list_refresh(p);
+}
+
+static void page_messaging_groups_on_show(void)
+{
+    list_page_t *p = page_lists[ROW_MESSAGING_GROUPS];
+    if (!p) {
+        return;
+    }
+    ui_messaging_groups_refresh();
+    ui_list_refresh(p);
+}
+
+/* #14 — the conversation page owns a draft and a capture timer: both are
+ * torn down when it leaves the screen, or a capture that closes later
+ * fires into the old chat from HOME. */
+static void page_conv_on_hide(void)
+{
+    ui_compose_clear();
+}
+
 const ui_page_t ui_pages[] = {
-    /* name         id               screen            build                keymap                activate                 cycle                  options              on_show              key                  key_down             repeatable           full_height relayout */
-    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     page_chatlist_on_show, page_chatlist_key,    NULL,                NULL,                false,      NULL },
-    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL,                  page_home_key,        NULL,                NULL,                false,      NULL },
-    { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show,     NULL,                 NULL,                NULL,                false,      NULL },
-    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
-    { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
-    { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show,     NULL,                 NULL,                NULL,                false,      NULL },
-    { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL,               NULL,                NULL,                false,      NULL },
-    { "shortcuts",  PAGE_SHORTCUTS,  UI_SCREEN_SHORTCUTS,page_shortcuts_build,page_shortcuts_keymap,page_shortcuts_activate,NULL,                ui_opts_shortcuts,    page_shortcuts_on_show,NULL,                 NULL,                NULL,                false,      NULL },
-    { "shortcutpick",PAGE_SHORTCUT_PICK,UI_SCREEN_SHORTCUT_PICK,page_shortcutpick_build,page_shortcutpick_keymap,page_shortcutpick_activate,NULL,ui_opts_shortcuts,    page_shortcutpick_on_show,NULL,               NULL,                NULL,                false,      NULL },
-    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  page_callhist_activate,  NULL,                 ui_opts_callhist,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
-    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  page_contacts_activate,  NULL,                 ui_opts_contacts,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
-    { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
-    { "lock",       PAGE_NONE,       UI_SCREEN_LOCK,     page_lock_build,     ui_leaf_lock_keymap,  NULL,                   NULL,                 ui_opts_lock,         NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
+    /* name         id               screen            build                keymap                activate                 cycle                  options              on_show              on_hide              key                  key_down             repeatable           full_height relayout */
+    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     page_chatlist_on_show, NULL, page_chatlist_key,    NULL,                NULL,                false,      NULL },
+    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL,                  NULL, page_home_key,        NULL,                NULL,                false,      NULL },
+    { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show,     NULL, NULL,            NULL, NULL,                false,      NULL },
+    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
+    { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
+    { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show,     NULL, NULL,            NULL, NULL,                false,      NULL },
+    { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL,               NULL,                NULL,                NULL,                false,      NULL },
+    { "shortcuts",  PAGE_SHORTCUTS,  UI_SCREEN_SHORTCUTS,page_shortcuts_build,page_shortcuts_keymap,page_shortcuts_activate,NULL,                ui_opts_shortcuts,    page_shortcuts_on_show,NULL, NULL,             NULL,                NULL,                false,      NULL },
+    { "shortcutpick",PAGE_SHORTCUT_PICK,UI_SCREEN_SHORTCUT_PICK,page_shortcutpick_build,page_shortcutpick_keymap,page_shortcutpick_activate,NULL,ui_opts_shortcuts,    page_shortcutpick_on_show,NULL, NULL,             NULL,                NULL,                false,      NULL },
+    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  page_callhist_activate,  NULL,                 ui_opts_callhist,     NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
+    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  page_contacts_activate,  NULL,                 ui_opts_contacts,     NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
+    { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
+    { "lock",       PAGE_NONE,       UI_SCREEN_LOCK,     page_lock_build,     ui_leaf_lock_keymap,  NULL,                   NULL,                 ui_opts_lock,         NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
     /* The conversation page (#25) replaces the softkey strip with the compose
      * row: full height, its own key hooks, and the backspace shoulder is the
      * one repeatable key on it. */
-    { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL,                  page_conv_key,        page_conv_key_down,  page_conv_repeatable, true,  ui_chatview_relayout },
-    { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        page_field_on_show,  page_field_key,       NULL,                NULL,                false,      NULL },
+    { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL,                 page_conv_on_hide,   page_conv_key,        page_conv_key_down,  page_conv_repeatable, true,  ui_chatview_relayout },
+    { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        page_field_on_show,  NULL, page_field_key,       NULL,                NULL,                false,      NULL },
     /* The dial screen (#22): the shared editor in NUM mode as the number
      * line, the key hook owning digits / BACK / END, the rest the list's. */
-    { "dial",       PAGE_DIAL,       UI_SCREEN_DIAL,     page_dial_build,     page_dial_keymap,     page_dial_activate,     NULL,                 ui_opts_dial,         NULL,                  page_dial_key,        NULL,                NULL,                false,      ui_dial_relayout },
-    { "storage",    PAGE_STORAGE,    UI_SCREEN_STORAGE,  page_storage_build,  page_storage_keymap,  page_storage_activate,  NULL,                 ui_opts_storage,     NULL,                  NULL,                 NULL,                NULL,                false,      NULL },
-    { "messaging",  PAGE_MESSAGING_SETTINGS, UI_SCREEN_MESSAGING_SETTINGS, page_messaging_settings_build, page_messaging_settings_keymap, page_messaging_settings_activate, NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
-    { "about",      PAGE_MESSAGING_ABOUT,    UI_SCREEN_MESSAGING_ABOUT,  page_messaging_about_build,  page_messaging_about_keymap,  page_messaging_about_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
-    { "groups",     PAGE_MESSAGING_GROUPS,   UI_SCREEN_MESSAGING_GROUPS, page_messaging_groups_build,  page_messaging_groups_keymap,  page_messaging_groups_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
-    { "calls",      PAGE_MESSAGING_CALLS,     UI_SCREEN_MESSAGING_CALLS,  page_messaging_calls_build,  page_messaging_calls_keymap,  page_messaging_calls_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
+    { "dial",       PAGE_DIAL,       UI_SCREEN_DIAL,     page_dial_build,     page_dial_keymap,     page_dial_activate,     NULL,                 ui_opts_dial,         NULL,                  NULL, page_dial_key,        NULL,                NULL,                false,      ui_dial_relayout },
+    { "storage",    PAGE_STORAGE,    UI_SCREEN_STORAGE,  page_storage_build,  page_storage_keymap,  page_storage_activate,  NULL,                 ui_opts_storage,     page_storage_on_show, NULL,                  NULL, NULL,                NULL,                false,      NULL },
+    { "messaging",  PAGE_MESSAGING_SETTINGS, UI_SCREEN_MESSAGING_SETTINGS, page_messaging_settings_build, page_messaging_settings_keymap, page_messaging_settings_activate, NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,NULL,false,NULL },
+    { "about",      PAGE_MESSAGING_ABOUT,    UI_SCREEN_MESSAGING_ABOUT,  page_messaging_about_build,  page_messaging_about_keymap,  page_messaging_about_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,NULL,false,NULL },
+    { "groups",     PAGE_MESSAGING_GROUPS,   UI_SCREEN_MESSAGING_GROUPS, page_messaging_groups_build,  page_messaging_groups_keymap,  page_messaging_groups_activate,  NULL,ui_opts_messaging_settings, page_messaging_groups_on_show, NULL,NULL,NULL,NULL,false,NULL },
+    { "calls",      PAGE_MESSAGING_CALLS,     UI_SCREEN_MESSAGING_CALLS,  page_messaging_calls_build,  page_messaging_calls_keymap,  page_messaging_calls_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,NULL,false,NULL },
 };
 const int ui_page_count = ARRAY_LEN(ui_pages);
 _Static_assert(ARRAY_LEN(ui_pages) == UI_PAGE_COUNT,
@@ -1589,6 +1622,14 @@ void ui_shell_show_screen(ui_screen_id_t id)
      * on_show, so the pointer is cleared here. */
     g_typing_field = NULL;
 
+    /* #14: the page that leaves the screen tears its own per-page state down
+     * (a CONV draft and its capture timer must not outlive their page). */
+    const ui_page_t *prev = ui_page_for_screen(g_shown_screen);
+    if (prev && prev->on_hide && g_shown_screen != id) {
+        prev->on_hide();
+    }
+    g_shown_screen = id;
+
     /* Hide every page root, show the one for `id` — a loop over the page
      * registry (spec §16.3), not a switch. A screen with no row shows
      * nothing (only possible for ids outside the harness). */
@@ -1875,7 +1916,8 @@ static void chain_fallbacks(lv_font_t *base, const lv_font_t *builtin, int px)
  * three roles, five faces — a long test session converges well inside this
  * bound, and the S3 build ships the default faces only until Settings moves
  * them. */
-#define FONT_CACHE_MAX 24
+/* 5 faces x 6 sizes for role faces, plus softkey faces = ~35 (#16). */
+#define FONT_CACHE_MAX 40
 static struct {
     lv_font_t *font;
     uint8_t    face;

@@ -22,12 +22,18 @@
  * the host (issue #35 item 5). */
 static DP_BIG_BSS char g_seen[SYNC_SEEN_MAX][UI_MSG_ID_LEN];
 static int  g_seen_n = 0;
+static int  g_seen_head = 0;
 
-/* The transport's first CHAT event takes ownership of the message store:
- * if the UI fell back to the JSON source before any transport data arrived
- * (an empty live store), that fallback wrote into the same per-chat slots
- * the transport will fill — clear them so a chat is never half-JSON,
- * half-transport. */
+/* Scratch slot for checking whether a full chat dropped an ancient message
+ * (PSRAM on the device, never on the task stack). */
+static DP_BIG_BSS ui_chat_msgs_t g_tmp_msgs;
+
+/* The transport's first CHAT or MESSAGE event takes ownership of the message
+ * store: if the UI fell back to the JSON source before any transport data
+ * arrived (an empty live store), that fallback wrote into the same per-chat
+ * slots the transport will fill — clear them once so a chat is never
+ * half-JSON, half-transport, and so a MESSAGE replayed before the first CHAT
+ * in offline.log is not wiped when that CHAT arrives. */
 static bool g_chat_seen = false;
 
 static bool g_dirty = false;
@@ -36,27 +42,45 @@ void sync_reset(void)
 {
     memset(g_seen, 0, sizeof g_seen);
     g_seen_n = 0;
+    g_seen_head = 0;
     g_chat_seen = false;
     g_dirty = false;
 }
 
-/* True when the id has not been seen (and is now recorded). An empty id is
- * never deduped — a message without one is applied as-is. */
-static bool seen_add(const char *id)
+static void claim_store(void)
+{
+    if (!g_chat_seen) {
+        g_chat_seen = true;
+        model_messages_reset();
+        model_chats_reset_sms();
+    }
+}
+
+/* True when the id has already been seen in the ring. An empty id is never
+ * deduped — a message without one is applied as-is. */
+static bool seen_has(const char *id)
 {
     if (!id[0]) {
-        return true;
+        return false;
     }
     for (int i = 0; i < g_seen_n; i++) {
         if (strcmp(g_seen[i], id) == 0) {
-            return false;
+            return true;
         }
     }
+    return false;
+}
+
+static void seen_record(const char *id)
+{
+    if (!id[0]) {
+        return;
+    }
+    snprintf(g_seen[g_seen_head], UI_MSG_ID_LEN, "%s", id);
+    g_seen_head = (g_seen_head + 1) % SYNC_SEEN_MAX;
     if (g_seen_n < SYNC_SEEN_MAX) {
-        snprintf(g_seen[g_seen_n], UI_MSG_ID_LEN, "%s", id);
         g_seen_n++;
     }
-    return true;
 }
 
 void sync_apply(const tr_event_t *ev)
@@ -66,11 +90,7 @@ void sync_apply(const tr_event_t *ev)
     }
     switch (ev->kind) {
     case TR_EV_CHAT: {
-        if (!g_chat_seen) {
-            g_chat_seen = true;
-            model_messages_reset();
-            model_chats_reset_sms();
-        }
+        claim_store();
         /* The event carries the row's full state as the backend knows it:
          * name, kind and curation flags plus snippet/time/unread. */
         int idx = model_chat_upsert(ev->chat_id, ev->name, ev->group);
@@ -89,9 +109,10 @@ void sync_apply(const tr_event_t *ev)
         if (!ev->chat_id[0]) {
             return;
         }
-        if (!seen_add(ev->msg_id)) {
+        if (seen_has(ev->msg_id)) {
             return;   /* redelivery — the store already has it */
         }
+        claim_store();
         int idx = model_chat_index_by_id(ev->chat_id);
         if (idx < 0) {
             /* A message for a chat that was never announced: create it.
@@ -110,18 +131,44 @@ void sync_apply(const tr_event_t *ev)
         m.ts = ev->ts;
         m.mine = ev->mine;
         m.ack = ev->ack;
-        if (model_messages_append(idx, &m) != -1) {
+
+        bool dropped_old = (ui_chat_messages_load(idx, &g_tmp_msgs) == 0 &&
+                            g_tmp_msgs.count == UI_MSG_MAX_PER_CHAT &&
+                            m.ts < g_tmp_msgs.msgs[0].ts);
+        int rc = model_messages_append(idx, &m);
+        if (rc == -2) {
+            /* Evicted from g_seen[] after >1024 ids, caught by the message
+             * store's own dedup: re-remember in the ring and change nothing. */
+            seen_record(ev->msg_id);
+            break;
+        }
+        if (rc != 0) {
+            break;
+        }
+        seen_record(ev->msg_id);
+        if (dropped_old) {
+            /* Older than a full 24-message window: model_messages_append()
+             * dropped it without mutating the thread, so neither the row
+             * nor the journal may record it. */
+            break;
+        }
+        /* Order previews by message timestamp, not arrival order: an older
+         * historical backfill must not overwrite a newer snippet. */
+        if (m.ts >= model_messages_last_ts(idx)) {
             model_chat_set_last(idx, &m);
-            /* Only a LIVE incoming message raises the badge: replayed
-             * history carries its own count in the CHAT event. */
-            if (ev->fresh && !m.mine) {
-                model_chat_bump_unread(idx);
-                /* The badge is row state, not message state: journal it as a
-                 * row so a reboot restores the count the user actually saw. */
-                store_journal_row(idx);
-            }
-            g_dirty = true;
-            store_journal(ev);
+        }
+        /* Only a LIVE incoming message raises the badge: replayed
+         * history carries its own count in the CHAT event. */
+        if (ev->fresh && !m.mine) {
+            model_chat_bump_unread(idx);
+        }
+        g_dirty = true;
+        store_journal(ev);
+        if (ev->fresh && !m.mine) {
+            /* The badge is row state, not message state: journal it as a
+             * row AFTER the message so a cut between the two appends never
+             * leaves a phantom badge for a message not on disk. */
+            store_journal_row(idx);
         }
         break;
     }

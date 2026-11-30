@@ -259,6 +259,9 @@ static int apply_record(uint16_t kind, const uint8_t *p, size_t len)
     switch (kind) {
     case STORE_REC_META:
         model_chats_live_set_archived(r_u16(&r));
+        if (!r.ok) {
+            return -1;
+        }
         break;
 
     case STORE_REC_CHAT: {
@@ -693,6 +696,7 @@ int store_compact(void)
     /* Build under a temporary name, then swap it in: a power cut leaves the
      * previous journal (and everything the model already shows) intact. */
     if (hal_storage_write_file(HAL_STORAGE_USER, g_tmp_path, g_buf, w.n) != 0) {
+        hal_storage_remove(HAL_STORAGE_USER, g_tmp_path);   /* half-written tmp: drop it */
         g_errors++;
         return -1;
     }

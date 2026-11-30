@@ -26,6 +26,9 @@ typedef struct {
     void (*cycle)(int dir);                 /* category-strip cycling (NULL: none) */
     const opt_entry_t *(*options)(int *n);  /* SHOULDER-L sidebar rows      */
     void (*on_show)(void);                  /* extra work when the page is shown (NULL: none) */
+    /* Extra work when the page leaves the screen (NULL: none) — drafts and
+     * timers are torn down here, never left alive (#14) */
+    void (*on_hide)(void);
     /* Raw-key hook (P1b, #34): a page that owns a live text field consumes
      * the keys it needs BEFORE the action layer — digits, 0, 1, *, #, OK,
      * arrows, BACK-as-backspace. `held_ms` is the measured press duration

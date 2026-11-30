@@ -209,7 +209,10 @@ void ui_input_poll(void)
             if (!key_is_down[k] || !key_rep[k].active) {
                 continue;
             }
-            while (now >= key_rep[k].next_ms) {
+            /* Signed compare: the uint32 tick wraps at 49.7 days, and an
+             * unsigned test would spin step_cb() millions of times on a
+             * deadline that wrapped past `now`. */
+            while ((int32_t)(now - key_rep[k].next_ms) >= 0) {
                 step_cb(k);
                 key_rep[k].interval_ms = ui_key_repeat_next_interval(
                                              key_rep[k].interval_ms);

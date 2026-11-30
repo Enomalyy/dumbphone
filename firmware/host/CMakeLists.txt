@@ -135,8 +135,8 @@ target_link_libraries(dumbphone-desktop PRIVATE
 # PASS/FAIL summary; exit 0 iff everything passes. `just test-host` runs it,
 # `just check` includes it in the local gate. Same boundaries, no file list of
 # its own: the linker pulls only the objects the tests reference.
-add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c src/storage_device.c
-    src/hal_display_stub.c)
+add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c src/storage_device.c src/hal_input_stub.c
+    src/hal_display_stub.c src/chat_source_json.c)
 # ui_field.c pulls the LVGL widget code the tests drive; tiny_ttf needs libm,
 # which the desktop binary gets from its own list above.
 target_link_libraries(test-host PRIVATE dp_ui dp_model dp_hal dp_port m)
@@ -145,4 +145,6 @@ target_link_libraries(test-host PRIVATE dp_ui dp_model dp_hal dp_port m)
 # fixtures/t9_sample_words.txt (a build artefact, like the real blob).
 target_compile_definitions(test-host PRIVATE
     T9_TEST_DICT="${FW_DIR}/build-host/t9_sample.base"
-    T9_TEST_DICT_HE="${FW_DIR}/build-host/t9_sample_he.base")
+    T9_TEST_DICT_HE="${FW_DIR}/build-host/t9_sample_he.base"
+    CHAT_DATA_PATH="${CMAKE_CURRENT_SOURCE_DIR}/data/chats.json"
+    CHAT_SAMPLE_PATH="${FW_DIR}/fixtures/chats.sample.json")

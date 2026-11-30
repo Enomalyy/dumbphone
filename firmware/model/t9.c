@@ -20,6 +20,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hal/hal_mem.h"   /* DP_BIG_BSS: the candidate buffer lives in PSRAM on the chip */
+
 #define SCAN_CAP 64
 
 /* Latin keypad: abc=2 … wxyz=9. */
@@ -222,11 +224,6 @@ static void cand_add_cap(t9_cand_t *buf, int *n, int cap, const t9_cand_t *c)
     if (cand_cmp(c, &buf[worst]) < 0) {
         buf[worst] = *c;
     }
-}
-
-static void cand_add(t9_cand_t *buf, int *n, const t9_cand_t *c)
-{
-    cand_add_cap(buf, n, SCAN_CAP, c);
 }
 
 static int boost_of(const t9_t *t9, const char *word)
@@ -526,6 +523,10 @@ static void scan_peeled(const t9_dict_t *d, const char *digits, int len,
 
 #define T9_PAGE_CAP 4096
 
+/* #16: the page buffer is reused across keypresses — a fresh malloc per
+ * keystroke is heap churn with no win (the buffer is small enough to keep). */
+static DP_BIG_BSS t9_cand_t g_page_buf[T9_PAGE_CAP];
+
 static int build_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
                             t9_cand_t *buf, int cap)
 {
@@ -648,16 +649,12 @@ int t9_candidates_page(t9_t *t9, const t9_dict_t *dict, const char *digits,
     if (offset < 0) {
         offset = 0;
     }
-    t9_cand_t *buf = malloc(sizeof(t9_cand_t) * (size_t)T9_PAGE_CAP);
-    if (!buf) {
-        return 0;
-    }
+    t9_cand_t *buf = g_page_buf;
     int m = build_candidates(t9, dict, digits, buf, T9_PAGE_CAP);
     int n = 0;
     for (int i = offset; i < m && n < max; i++) {
         out[n++] = buf[i];
     }
-    free(buf);
     return m;
 }
 

@@ -577,3 +577,18 @@ Measured: the tree renders identically with `host/data/chats.json` deleted; from
 (`speeddials`, `heldpress` and their `-cycled` variants) were dropped in the same commit: their pages
 left the registry with #23's slice and the lines had no committed frame, so they had been counting
 two permanent failures.
+
+---
+
+## 28. Privacy of the published screenshots — closed (Eli, 30/11 10:15)
+
+Eli: *"You can drop privacy concern risks for now. A couple chat names in a screenshot is okay."*
+
+Context: #47 sanitised the gate so committed frames are rendered from the invented fixture rather than
+`host/data/chats.json`, and this morning's audit and my notes still carried an open item — whether the older
+commits on the public mirror (which do contain frames shot from his real chat list) should be rewritten.
+
+**Decision: no history rewrite.** The gate stays strict — a scene must never read the machine's real chats,
+because that also makes the frames unreproducible — but a chat name or two surviving in an old screenshot is
+acceptable and not worth rewriting published history over. Do not re-raise this as a blocker; do keep writing
+new frames from fixtures, and keep gh-pages frozen (a separate, unchanged rule).

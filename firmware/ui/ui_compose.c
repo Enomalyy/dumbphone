@@ -428,11 +428,14 @@ bool ui_compose_key_down(hal_key_t key, uint32_t now_ms)
     if (!g_root) {
         return false;
     }
-    if (key == HAL_KEY_OK && (field_empty() || ui_capture_running(&g_mic_cap))) {
+    if (key == HAL_KEY_OK && !ui_field_picker_open(&g_field) &&
+        (field_empty() || ui_capture_running(&g_mic_cap))) {
         /* Empty field: OK IS the voice note (hold → record). With text in the
          * field OK belongs to the editor (commit the candidate) — except while
          * a note is live: a dictation can land text in the field mid-note, and
-         * the stop control must not disappear behind it (#41 B4). */
+         * the stop control must not disappear behind it (#41 B4). An open
+         * punctuation picker owns OK before both paths: it is a modal choice,
+         * so the highlighted mark commits (audit 2026-11-30 #9). */
         g_mic_ok = true;
         /* LOCKED + press = stop and deliver. The release that follows is
          * swallowed by g_mic_ok, exactly like the record press's. */
@@ -529,6 +532,12 @@ void ui_compose_tick(uint32_t now_ms)
 static void cmp_timer_cb(lv_timer_t *t)
 {
     (void)t;
+    /* #14: a timer that outlives its page must not tick — the page cleared
+     * its captures in ui_compose_clear(), and a visibility check keeps the
+     * caller honest if a draft or capture is ever restored later. */
+    if (!g_root || !lv_obj_is_visible(g_root)) {
+        return;
+    }
     ui_compose_tick(lv_tick_get());
 }
 
