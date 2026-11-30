@@ -30,7 +30,7 @@ static const keymap_t km_msg = {
 
 static menu_item_t g_msg_items[N_MSG_ROWS] = {
     { .label = "Read receipts", .icon = I_COMMENT, .target = PAGE_NONE },
-    { .label = "Notification previews", .icon = I_BELL_OFF, .target = PAGE_NONE },
+    { .label = "Notification previews", .icon = I_BELL, .target = PAGE_NONE },
 };
 
 static menu_t g_msg_page = {
