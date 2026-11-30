@@ -224,7 +224,7 @@ t9-dict-he:
 #
 # Warm, this is about a minute and a half. `just check-desktop-only` is the fast
 # inner loop (build + frames + tests, exactly what this used to be).
-check: build-desktop test-asan build-s3 build-web t9-sample budget-check test-qemu-boot
+check: build-desktop test-asan build-s3 build-web t9-sample budget-check test-qemu-boot privacy-guard
     ./golden.sh check
     ./build-host/test-host
     ./build-host/test-waha
@@ -239,6 +239,12 @@ check-desktop-only: build-desktop t9-sample
 # Static ELF + stack-usage gate. Reads the real dumbphone.elf and docs/constraints.json.
 budget-check:
     . {{idf_export}} && python3 tools/budget_check.py
+
+# Privacy guard: fail if any committed file (fixtures, goldens, data files)
+# carries a real chat id — an E.164 number or an @c.us / @g.us jid. Known
+# synthetic test ids are quarantined in tools/privacy_guard.py.
+privacy-guard:
+    python3 tools/privacy_guard.py
 
 # Headless QEMU boot assertion (the 9.2.2-20261109 build this repo pins).
 test-qemu-boot:
