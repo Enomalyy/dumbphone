@@ -11,14 +11,21 @@ export IDF_PYTHON_ENV_PATH="${IDF_PYTHON_ENV_PATH:-$HOME/.espressif/python_env/i
 
 # Espressif's qemu-xtensa (idf.py qemu) is an *optional* tool; export.sh does not put
 # its bin/ on PATH, but idf.py requires qemu-system-xtensa to be findable.
-for _q in "$HOME"/.espressif/tools/qemu-xtensa/*/qemu/bin; do
-    [ -x "$_q/qemu-system-xtensa" ] || continue
+# Several qemu-xtensa builds can sit side by side; the newest one must win (9.2.2 builds
+# before espressif/qemu 013462106a mis-handle the PSRAM address wrap on an OTA table and
+# SEGV the host process — decisions.md §26). Pick the highest version, not glob order.
+_q_newest=$(
+    for _q in "$HOME"/.espressif/tools/qemu-xtensa/*/qemu/bin; do
+        [ -x "$_q/qemu-system-xtensa" ] && printf '%s\n' "$_q"
+    done | sort -V | tail -1
+)
+if [ -n "${_q_newest:-}" ]; then
     case ":${PATH}:" in
-        *":$_q:"*) ;;
-        *) PATH="$_q:$PATH" ;;
+        *":$_q_newest:"*) ;;
+        *) PATH="$_q_newest:$PATH" ;;
     esac
-done
-unset _q
+fi
+unset _q _q_newest
 
 # qemu-xtensa links against libslirp.so.0; this distro ships it only as a package we
 # can't install without root, so a local copy is used instead.
