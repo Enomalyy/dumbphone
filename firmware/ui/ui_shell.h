@@ -50,6 +50,7 @@ typedef enum {
     UI_SCREEN_STORAGE,       /* Settings > Storage: flash + SD device model (#50)   */
     UI_SCREEN_MESSAGING_SETTINGS, /* Settings > Messaging (issue #30)          */
     UI_SCREEN_MESSAGING_ABOUT,   /* Messaging sidebar > About (issue #28)     */
+    UI_SCREEN_MESSAGING_GROUPS,  /* Messaging sidebar > Groups (issue #28)      */
     UI_SCREEN_COUNT          /* not a screen — bound for coverage checks        */
 } ui_screen_id_t;
 

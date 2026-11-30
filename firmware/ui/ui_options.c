@@ -29,6 +29,7 @@ static const opt_entry_t opts_messaging[] = {
     { "Contacts",     I_USERS,     OPT_ACTION_PAGE, PAGE_CONTACTS },
     { "Messaging",    I_GEAR,      OPT_ACTION_PAGE, PAGE_MESSAGING_SETTINGS },
     { "About",        I_GEAR,      OPT_ACTION_PAGE, PAGE_MESSAGING_ABOUT },
+    { "Groups",      I_USERS,     OPT_ACTION_PAGE, PAGE_MESSAGING_GROUPS },
 };
 
 /* Main menu: its SETTINGS category is where settings live (spec §14.13) —
@@ -88,7 +89,7 @@ static const opt_entry_t opts_stub[] = {
 /* One accessor per page — the lock screen has no options: locked is a
  * state, not a page with actions. */
 const opt_entry_t *ui_opts_home(int *n)      { *n = 3; return opts_home; }
-const opt_entry_t *ui_opts_chatlist(int *n)  { *n = 5; return opts_messaging; }
+const opt_entry_t *ui_opts_chatlist(int *n)  { *n = 6; return opts_messaging; }
 const opt_entry_t *ui_opts_menu(int *n)      { *n = 1; return opts_menu; }
 const opt_entry_t *ui_opts_display(int *n)   { *n = 3; return opts_display; }
 const opt_entry_t *ui_opts_theme(int *n)     { *n = 2; return opts_theme; }
