@@ -61,6 +61,7 @@ typedef enum {
     PAGE_MESSAGING_SETTINGS, /* Settings > Messaging (issue #30)        */
     PAGE_MESSAGING_ABOUT,    /* Messaging sidebar > About (issue #28)      */
     PAGE_MESSAGING_GROUPS,   /* Messaging sidebar > Groups (issue #28)        */
+    PAGE_MESSAGING_CALLS,     /* Messaging sidebar > Calls (issue #28)        */
 } page_id_t;
 
 /* One row of a list page. `sub`, `meta` and `badge` are optional: the

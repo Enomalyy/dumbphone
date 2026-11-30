@@ -59,6 +59,7 @@
 #include "ui_messaging_settings.h"
 #include "ui_messaging_about.h"
 #include "ui_messaging_groups.h"
+#include "ui_messaging_calls.h"
 #include "ui_shortcuts.h"
 #include "ui_shell.h"
 #include "ui_text.h"
@@ -424,9 +425,9 @@ enum {
     ROW_CHATLIST = 0, ROW_HOME, ROW_MENU, ROW_DISPLAY, ROW_THEME,
     ROW_FONT, ROW_FONTDETAIL, ROW_SHORTCUTS, ROW_SHORTCUT_PICK, ROW_CALLHIST,
     ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV, ROW_FIELD, ROW_DIAL,
-    ROW_STORAGE, ROW_MESSAGING_SETTINGS, ROW_MESSAGING_ABOUT, ROW_MESSAGING_GROUPS,
+    ROW_STORAGE, ROW_MESSAGING_SETTINGS, ROW_MESSAGING_ABOUT, ROW_MESSAGING_GROUPS, ROW_MESSAGING_CALLS,
 };
-_Static_assert(ROW_MESSAGING_GROUPS + 1 == UI_SCREEN_COUNT, "one registry row per screen");
+_Static_assert(ROW_MESSAGING_CALLS + 1 == UI_SCREEN_COUNT, "one registry row per screen");
 
 /* Forward decls: the input entry point (the soft-key bar re-enters it) and
  * the leaf-page openers, all defined further down. */
@@ -945,12 +946,26 @@ static lv_obj_t *page_messaging_groups_build(void)
     page_lists[ROW_MESSAGING_GROUPS] = p;
     return p ? ui_list_root(p) : NULL;
 }
+static lv_obj_t *page_messaging_calls_build(void)
+{
+    list_page_t *p = ui_list_build(content_area, ui_messaging_calls_page());
+    page_lists[ROW_MESSAGING_CALLS] = p;
+    return p ? ui_list_root(p) : NULL;
+}
 static const keymap_t *page_messaging_groups_keymap(void) { return ui_messaging_groups_keymap(); }
 static void page_messaging_groups_activate(void)
 {
     list_page_t *p = page_lists[ROW_MESSAGING_GROUPS];
     ui_messaging_groups_activate(ui_list_sel(p));
     ui_messaging_groups_refresh();
+    ui_list_refresh(p);
+}
+static const keymap_t *page_messaging_calls_keymap(void) { return ui_messaging_calls_keymap(); }
+static void page_messaging_calls_activate(void)
+{
+    list_page_t *p = page_lists[ROW_MESSAGING_CALLS];
+    ui_messaging_calls_activate(ui_list_sel(p));
+    ui_messaging_calls_refresh();
     ui_list_refresh(p);
 }
 static const keymap_t *page_messaging_about_keymap(void) { return ui_messaging_about_keymap(); }
@@ -1277,6 +1292,7 @@ const ui_page_t ui_pages[] = {
     { "messaging",  PAGE_MESSAGING_SETTINGS, UI_SCREEN_MESSAGING_SETTINGS, page_messaging_settings_build, page_messaging_settings_keymap, page_messaging_settings_activate, NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
     { "about",      PAGE_MESSAGING_ABOUT,    UI_SCREEN_MESSAGING_ABOUT,  page_messaging_about_build,  page_messaging_about_keymap,  page_messaging_about_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
     { "groups",     PAGE_MESSAGING_GROUPS,   UI_SCREEN_MESSAGING_GROUPS, page_messaging_groups_build,  page_messaging_groups_keymap,  page_messaging_groups_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
+    { "calls",      PAGE_MESSAGING_CALLS,     UI_SCREEN_MESSAGING_CALLS,  page_messaging_calls_build,  page_messaging_calls_keymap,  page_messaging_calls_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,false,NULL },
 };
 const int ui_page_count = ARRAY_LEN(ui_pages);
 _Static_assert(ARRAY_LEN(ui_pages) == UI_PAGE_COUNT,
