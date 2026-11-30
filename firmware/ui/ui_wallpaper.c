@@ -439,6 +439,7 @@ static const double AUR_MID_P[AUR_MID][4] = {
 static void gen_city(uint8_t *grid, int W, int H, double t);
 static void gen_ember(uint8_t *grid, int W, int H, double t);
 static void gen_cinders(uint8_t *grid, int W, int H, double t);
+static void gen_servershed(uint8_t *grid, int W, int H, double t);
 static void aur_ridge(double xx, const double peaks[][4], int n, double freq,
                       double (*fn)(double), double *out_y, double *out_x0, double *out_y0)
 {
@@ -566,6 +567,8 @@ uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed)
         gen_ember(grid, 80, 120, t);
     } else if (type == UI_WP_CINDERS) {
         gen_cinders(grid, 80, 120, t);
+    } else if (type == UI_WP_SERVERSHED) {
+        gen_servershed(grid, 80, 120, t);
     } else {
         return 0;
     }
@@ -655,33 +658,31 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
     if (!g_canvas || ui_wallpaper_get() == UI_WP_NONE) return;
     int gx = cell_w(g_buf_w), gy = cell_h(g_buf_h);
     int quiet = quiet_cells(gy);
-    /* ARABIAN NIGHTS: one full-grid generation per draw, then per-cell lookup. */
-    static uint8_t aurora_grid[160 * 240];
-    bool aurora_ok = (ui_wallpaper_get() == UI_WP_ARABIAN_NIGHTS) &&
-                     (gx * gy <= 160 * 240);
-    if (aurora_ok) {
-        gen_aurora(aurora_grid, gx, gy, (double)now / 1000.0);
-    }
-    static uint8_t city_grid[160 * 240];
-    bool city_ok = (ui_wallpaper_get() == UI_WP_CITY) && (gx * gy <= 160 * 240);
-    if (city_ok) {
-        gen_city(city_grid, gx, gy, (double)now / 1000.0);
-    }
-    static uint8_t ember_grid[160 * 240];
-    bool ember_ok = (ui_wallpaper_get() == UI_WP_EMBER) && (gx * gy <= 160 * 240);
-    if (ember_ok) {
-        gen_ember(ember_grid, gx, gy, (double)now / 1000.0);
-    }
-    static uint8_t cinders_grid[160 * 240];
-    bool cinders_ok = (ui_wallpaper_get() == UI_WP_CINDERS) && (gx * gy <= 160 * 240);
-    if (cinders_ok) {
-        gen_cinders(cinders_grid, gx, gy, (double)now / 1000.0);
+    /* Full-grid generation per draw into one shared buffer (only one wallpaper
+     * type is active at a time), then per-cell lookup. */
+    static uint8_t full_grid[160 * 240];
+    bool full_ok = (gx * gy <= 160 * 240);
+    ui_wp_type_t wt = ui_wallpaper_get();
+    bool full_city = (wt == UI_WP_CITY) && full_ok;
+    bool full_ember = (wt == UI_WP_EMBER) && full_ok;
+    bool full_cinders = (wt == UI_WP_CINDERS) && full_ok;
+    bool full_servershed = (wt == UI_WP_SERVERSHED) && full_ok;
+    bool full_aurora = (wt == UI_WP_ARABIAN_NIGHTS) && full_ok;
+    if (full_city) {
+        gen_city(full_grid, gx, gy, (double)now / 1000.0);
+    } else if (full_ember) {
+        gen_ember(full_grid, gx, gy, (double)now / 1000.0);
+    } else if (full_cinders) {
+        gen_cinders(full_grid, gx, gy, (double)now / 1000.0);
+    } else if (full_servershed) {
+        gen_servershed(full_grid, gx, gy, (double)now / 1000.0);
+    } else if (full_aurora) {
+        gen_aurora(full_grid, gx, gy, (double)now / 1000.0);
     }
 
     for (int y = 0; y < gy; y++) {
         for (int x = 0; x < gx; x++) {
             lv_color_t c;
-            ui_wp_type_t wt = ui_wallpaper_get();
             if (wt == UI_WP_HORIZON) {
                 c = hcell_color(horizon_cell(gx, gy, x, y, quiet, seed, now));
             } else if (wt == UI_WP_AUTOMATA) {
@@ -694,38 +695,11 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
                 c = osc_cell(gx, gy, quiet, x, y, seed, now);
             } else if (wt == UI_WP_PET) {
                 c = pet_cell(gx, gy, quiet, x, y, seed, now);
-            } else if (wt == UI_WP_CITY) {
-                if (city_ok) {
-                    c = (city_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
-                        : (city_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
-                        : (city_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
-                        : ui_color(UI_ROLE_GROUND);
-                } else {
-                    c = ui_color(UI_ROLE_GROUND);
-                }
-            } else if (wt == UI_WP_EMBER) {
-                if (ember_ok) {
-                    c = (ember_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
-                        : (ember_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
-                        : (ember_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
-                        : ui_color(UI_ROLE_GROUND);
-                } else {
-                    c = ui_color(UI_ROLE_GROUND);
-                }
-            } else if (wt == UI_WP_CINDERS) {
-                if (cinders_ok) {
-                    c = (cinders_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
-                        : (cinders_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
-                        : (cinders_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
-                        : ui_color(UI_ROLE_GROUND);
-                } else {
-                    c = ui_color(UI_ROLE_GROUND);
-                }
-            } else if (wt == UI_WP_ARABIAN_NIGHTS) {
-                if (aurora_ok) {
-                    c = (aurora_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
-                        : (aurora_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
-                        : (aurora_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
+            } else if (wt == UI_WP_CITY || wt == UI_WP_EMBER || wt == UI_WP_CINDERS || wt == UI_WP_SERVERSHED || wt == UI_WP_ARABIAN_NIGHTS) {
+                if (full_ok) {
+                    c = (full_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
+                        : (full_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
+                        : (full_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
                         : ui_color(UI_ROLE_GROUND);
                 } else {
                     c = ui_color(UI_ROLE_GROUND);
@@ -761,6 +735,7 @@ static const char *name_for(ui_wp_type_t t)
     case UI_WP_CITY: return "CITY";
     case UI_WP_EMBER: return "EMBER";
     case UI_WP_CINDERS: return "CINDERS";
+    case UI_WP_SERVERSHED: return "SERVERSHED";
     case UI_WP_ARABIAN_NIGHTS: return "ARABIAN NIGHTS";
     default:             return "NONE";
     }
@@ -794,7 +769,7 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
     uint32_t seed = seed_day();
 
     ui_wp_type_t wt2 = ui_wallpaper_get();
-    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET || wt2 == UI_WP_ARABIAN_NIGHTS || wt2 == UI_WP_CITY || wt2 == UI_WP_EMBER) {
+    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET || wt2 == UI_WP_ARABIAN_NIGHTS || wt2 == UI_WP_CITY || wt2 == UI_WP_EMBER || wt2 == UI_WP_SERVERSHED) {
         /* Full-canvas redraw on any tick: clouds drift every 2 s, stars
          * toggle every 6 s, so a frame of cells can never be known-identical
          * ahead of time. The changed region is the whole canvas — honest. */
@@ -1166,6 +1141,287 @@ static void gen_cinders(uint8_t *grid, int W, int H, double t)
         }
     }
 }
+
+/* ---------------------------------------------------------------------- */
+/* SERVERSHED — crib3.py port (#54)                                    */
+/* ---------------------------------------------------------------------- */
+
+#define SSH_PLUSH_N 15
+static const char SSH_PLUSH[SSH_PLUSH_N][16] = {
+    "...11.....11...",
+    "..12211111221..",
+    ".1222222222221.",
+    ".1222222222221.",
+    "122222222222221",
+    "122222222222221",
+    "122222222222221",
+    "122202222202221",
+    "122202222202221",
+    "122222222222221",
+    "122222222222221",
+    "122222222222221",
+    ".1222222222221.",
+    "..12222222221..",
+    "...111111111...",
+};
+
+static uint32_t ssh_h(uint32_t n)
+{
+    /* Python _h(): all uint32, mod 2^32. */
+    n = ((n ^ 61u) ^ (n >> 16)) * 9u & 0xFFFFFFFFu;
+    n = (n ^ (n >> 4)) * 0x27D4EB2Du & 0xFFFFFFFFu;
+    return n ^ (n >> 15);
+}
+
+/* Python floor division for possibly-negative numerator (divisor > 0). */
+static int ssh_floordiv(int a, int b)
+{
+    int q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) q--;
+    return q;
+}
+
+
+static void ssh_rect(uint8_t *grid, int W, int H, int x0, int y0, int x1, int y1,
+                     uint8_t edge, uint8_t body)
+{
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            if (x >= 0 && x < W && y >= 0 && y < H)
+                grid[y * W + x] = (x == x0 || x == x1 || y == y0 || y == y1) ? edge : body;
+        }
+    }
+}
+
+static void gen_servershed(uint8_t *grid, int W, int H, double t)
+{
+    int tick = (int)(t * 2.0);
+    for (int y = 0; y < H; y++) {
+        uint8_t fill = (y >= 102) ? 1 : 0;
+        for (int x = 0; x < W; x++) grid[y * W + x] = fill;
+    }
+    if (W < 80 || H < 120) return;
+
+    /* Room frame: ceiling header (18..21), wall seams (30..99), baseboard (99), 2px shadow (100..101). */
+    for (int x = 0; x < W; x++) {
+        grid[18 * W + x] = grid[21 * W + x] = grid[99 * W + x] = 1;
+    }
+    for (int k = 0; k < 5; k++) {
+        int sx = (k == 0) ? 0 : (k == 1) ? 20 : (k == 2) ? 40 : (k == 3) ? 60 : 79;
+        grid[19 * W + sx] = grid[20 * W + sx] = 1;
+    }
+    for (int y = 22; y < 99; y++) {
+        grid[y * W + 0] = grid[y * W + 79] = 1;
+    }
+    for (int k = 0; k < 2; k++) {
+        int sx = k == 0 ? 46 : 52;
+        for (int y = 30; y < 99; y++) grid[y * W + sx] = 1;
+    }
+
+    /* 1. BRICK WALL on the right third (x 52..78), from y=60 to y=98. */
+    for (int y = 60; y < 99; y++) {
+        int dy = y - 60;
+        int course = dy / 3;
+        if (dy % 3 == 0) {
+            for (int x = 52; x < 79; x++) grid[y * W + x] = 1;
+        } else {
+            int stagger = (course & 1) * 3;
+            for (int x = 52; x < 79; x++) {
+                if ((x - 52 + stagger) % 6 == 0) grid[y * W + x] = 1;
+            }
+        }
+    }
+
+    /* 7. PIPES: horizontal pipe behind the racks at y=36 + one bracket + 1 px sensor. */
+    for (int x = 1; x < 47; x++) grid[36 * W + x] = 1;
+    grid[35 * W + 8] = 1;
+    int brk_on = ((tick + (ssh_h(719u) % 16u)) % 16) == 0;
+    grid[35 * W + 38] = brk_on ? 2 : 1;
+
+    /* 2. THREE RACK UNITS on the left. */
+    int seq = (tick * 2) % 12;
+    int racks_x0[3] = {1, 15, 32};
+    int racks_y0[3] = {44, 32, 42};
+    int racks_x1[3] = {14, 28, 45};
+    int led_a[3] = {0, 2, 0};
+    int led_b[3] = {1, 3, 2};
+    for (int ri = 0; ri < 3; ri++) {
+        int x0 = racks_x0[ri], y0 = racks_y0[ri], x1 = racks_x1[ri];
+        int la = led_a[ri], lb = led_b[ri];
+        ssh_rect(grid, W, H, x0, y0, x1, 100, 1, 0);
+        ssh_rect(grid, W, H, x0 + 1, y0 + 2, x1 - 1, 98, 1, 0);
+        int mid_y = (y0 + 100) / 2;
+        for (int x = x0 + 1; x < x1; x++) grid[mid_y * W + x] = 1;
+        for (int vi = 0; vi < 9; vi++) {
+            int vy = y0 + 5 + vi * 5;
+            if (vy == mid_y) vy += 1;
+            if (vy < 97) {
+                uint8_t vc = (vi == 1 || vi == 5) ? 2 : 1;
+                for (int x = x0 + 3; x < x1 - 4; x++) grid[vy * W + x] = vc;
+            }
+        }
+        int ca = (seq == 2 + la * 2 || seq == 3 + la * 2) ? 1 : 3;
+        int cb = (seq == 2 + lb * 2 || seq == 3 + lb * 2) ? 1 : 3;
+        int ly_a = y0 + 8;
+        int ly_b = mid_y + 6;
+        grid[ly_a * W + (x1 - 3)] = grid[ly_a * W + (x1 - 2)] = (uint8_t)ca;
+        grid[ly_b * W + (x1 - 3)] = grid[ly_b * W + (x1 - 2)] = (uint8_t)cb;
+    }
+
+    /* 3. LADDER between the middle and right rack. */
+    int lad_phase = ((tick / 2) + (ssh_h(727u) % 10u)) % 10;
+    int glint_y0 = 58 + lad_phase * 3;
+    for (int y = 56; y < 100; y++) {
+        grid[y * W + 29] = 1;
+        grid[y * W + 31] = (glint_y0 <= y && y < glint_y0 + 5) ? 2 : 1;
+    }
+    int rungs[4] = {62, 70, 78, 86};
+    for (int ri = 0; ri < 4; ri++) grid[rungs[ri] * W + 30] = 1;
+
+    /* 4. CEILING cables. */
+    for (int x = 2; x < 16; x++) {
+        int cy1 = 22 + ssh_floordiv(4 * (49 - (x - 9) * (x - 9)) + 24, 49);
+        grid[cy1 * W + x] = 1;
+    }
+    for (int x = 6; x < 22; x++) {
+        int cy2 = 22 + ssh_floordiv(6 * (64 - (x - 14) * (x - 14)) + 32, 64);
+        grid[cy2 * W + x] = 1;
+    }
+    for (int y = 22; y < 29; y++) grid[y * W + 4] = 1;
+    grid[29 * W + 4] = 2;
+
+    /* 5. THE GARLAND. */
+    grid[22 * W + 4] = grid[23 * W + 4] = grid[22 * W + 76] = grid[23 * W + 76] = 1;
+    static const int WP_X[9] = {4, 13, 22, 31, 40, 49, 58, 67, 76};
+    static const int WP_Y[9] = {24, 28, 25, 29, 26, 29, 25, 28, 24};
+    static int wire_y[80];
+    for (int i = 0; i < 8; i++) {
+        int wx0 = WP_X[i], wy0 = WP_Y[i], wx1 = WP_X[i + 1], wy1 = WP_Y[i + 1];
+        int span = wx1 - wx0;
+        for (int x = wx0; x <= wx1; x++) {
+            int wy = wy0 + ssh_floordiv((wy1 - wy0) * (x - wx0) + span / 2, span);
+            grid[wy * W + x] = 1;
+            wire_y[x] = wy;
+        }
+    }
+    static const int BULBS[7] = {13, 22, 31, 40, 49, 58, 67};
+    static int off[80];  /* -1 = not off */
+    for (int i = 0; i < 80; i++) off[i] = -1;
+    int want_n = 0;
+    int want_u[7]; int want_i2[7];
+    for (int i = 0; i < 7; i++) {
+        int per = 4 + (int)(ssh_h((uint32_t)(i + 11)) % 5u);
+        int u = (tick + (int)(ssh_h((uint32_t)(i + 37)) % (uint32_t)per)) % per;
+        if (u < 3) { want_u[want_n] = u; want_i2[want_n] = i; want_n++; }
+    }
+    /* sort by (u, i) ascending — insertion sort, stable */
+    for (int i = 1; i < want_n; i++) {
+        int pu = want_u[i], pi = want_i2[i];
+        int j = i - 1;
+        while (j >= 0 && (want_u[j] > pu || (want_u[j] == pu && want_i2[j] > pi))) {
+            want_u[j + 1] = want_u[j]; want_i2[j + 1] = want_i2[j]; j--;
+        }
+        want_u[j + 1] = pu; want_i2[j + 1] = pi;
+    }
+    int n_off = want_n < 4 ? want_n : 4;
+    for (int k = 0; k < n_off; k++) off[want_i2[k]] = 1;
+    for (int i = 0; i < 7; i++) {
+        int bx = BULBS[i];
+        int wy = wire_y[bx];
+        uint8_t v = (off[i] == 1) ? 1 : 3;
+        grid[(wy + 1) * W + bx] = v;
+        grid[(wy + 2) * W + bx] = v;
+    }
+
+    /* 6. SHELF & ITEMS. */
+    ssh_rect(grid, W, H, 46, 58, 77, 60, 1, 2);
+    grid[61 * W + 49] = grid[62 * W + 49] = 1;
+    grid[61 * W + 74] = grid[62 * W + 74] = 1;
+    grid[61 * W + 50] = grid[61 * W + 73] = 1;
+    /* Plant */
+    ssh_rect(grid, W, H, 48, 53, 52, 58, 1, 0);
+    grid[53 * W + 47] = grid[53 * W + 53] = 1;
+    static const int LEAVES[21][2] = {
+        {50,46},{50,47},{47,48},{50,48},{53,48},{47,49},{48,49},{50,49},{52,49},{53,49},
+        {48,50},{50,50},{52,50},{48,51},{49,51},{50,51},{51,51},{52,51},{49,52},{50,52},{51,52}
+    };
+    for (int i = 0; i < 21; i++) grid[LEAVES[i][1] * W + LEAVES[i][0]] = 2;
+    /* Bowl */
+    for (int x = 55; x < 61; x++) grid[55 * W + x] = 2;
+    grid[56 * W + 55] = grid[56 * W + 60] = 2;
+    for (int x = 56; x < 60; x++) { grid[56 * W + x] = 0; grid[57 * W + x] = 2; }
+    if ((tick + (ssh_h(701u) % 14u)) % 14 == 0) grid[55 * W + 56] = 3;
+    /* Box & mug */
+    ssh_rect(grid, W, H, 62, 50, 71, 58, 1, 0);
+    for (int x = 62; x < 72; x++) grid[52 * W + x] = 1;
+    for (int x = 63; x < 71; x++) grid[51 * W + x] = 2;
+    for (int x = 65; x < 68; x++) grid[54 * W + x] = 2;
+    ssh_rect(grid, W, H, 73, 52, 75, 58, 1, 2);
+    grid[53 * W + 76] = grid[56 * W + 76] = grid[54 * W + 77] = grid[55 * W + 77] = 1;
+
+    /* Round rug (x 47..62, y 96..101). */
+    for (int x = 50; x < 60; x++) { grid[96 * W + x] = 2; grid[101 * W + x] = 2; }
+    for (int k = 0; k < 2; k++) {
+        int y = k == 0 ? 97 : 100;
+        grid[y * W + 48] = grid[y * W + 49] = grid[y * W + 60] = grid[y * W + 61] = 2;
+        for (int x = 50; x < 60; x++) grid[y * W + x] = 0;
+    }
+    for (int k = 0; k < 2; k++) {
+        int y = k == 0 ? 98 : 99;
+        grid[y * W + 47] = grid[y * W + 62] = 2;
+        for (int x = 48; x < 62; x++) grid[y * W + x] = 0;
+    }
+    int rug_breath = (((tick / 3) + (ssh_h(709u) % 4u)) % 4) == 0 || (((tick / 3) + (ssh_h(709u) % 4u)) % 4) == 1;
+    for (int k = 0; k < 4; k++) {
+        int x = k == 0 ? 48 : (k == 1 ? 49 : (k == 2 ? 60 : 61));
+        grid[101 * W + x] = rug_breath ? 1 : 0;
+    }
+
+    /* Floor grate. */
+    ssh_rect(grid, W, H, 67, 95, 75, 100, 1, 2);
+    for (int k = 0; k < 3; k++) {
+        int gx = k == 0 ? 69 : (k == 1 ? 71 : 73);
+        for (int gy = 96; gy < 100; gy++) grid[gy * W + gx] = 0;
+    }
+
+    /* Plush (x 30..44, y 88..102). */
+    int bob = (tick / 3) % 2 != 0 ? 1 : 0;
+    int blink = (tick % 9) == 4;
+    int twitch = ((tick % 11) == 0 || (tick % 11) == 1);
+    for (int dy = 0; dy < SSH_PLUSH_N; dy++) {
+        for (int dx = 0; dx < 15; dx++) {
+            char ch = SSH_PLUSH[dy][dx];
+            if (ch == '.') continue;
+            int v = (int)(ch - '0');
+            if (blink && (dy == 7 || dy == 8) && (dx == 4 || dx == 10)) v = 2;
+            if (twitch && (dy == 0 || dy == 1) && (dx == 3 || dx == 11)) v = (dy == 0) ? 1 : 2;
+            int y = 88 + dy - bob;
+            if (y >= 0 && y < H) grid[y * W + (30 + dx)] = (uint8_t)v;
+        }
+    }
+    if (!bob) {
+        for (int x = 33; x < 42; x++) grid[102 * W + x] = 0;
+    }
+
+    /* 6 dust motes. */
+    int s3 = tick / 3;
+    static const int MOTES[6][4] = {
+        {46, 36, 15, 18}, {46, 63, 14, 18}, {54, 66, 20, 22},
+        {46, 44, 15, 12}, {44, 28, 20, 10}, {47, 84, 14, 10},
+    };
+    for (int i = 0; i < 6; i++) {
+        int x0 = MOTES[i][0], y0 = MOTES[i][1], mw = MOTES[i][2], mh = MOTES[i][3];
+        int mx = x0 + (int)(ssh_h((uint32_t)(i * 13 + 5)) % (uint32_t)mw);
+        int _r = (int)(ssh_h((uint32_t)(i * 19 + 9)) % (uint32_t)mh);
+        _r -= (int)(s3 % mh);
+        if (_r < 0) _r += mh;
+        int my = y0 + _r;
+        if (my >= 0 && my < H && mx >= 0 && mx < W && grid[my * W + mx] == 0) {
+            grid[my * W + mx] = 2;
+        }
+    }
+}
+
 /* ---------------------------------------------------------------------- */
 /* CITY — horizon_city.py port (#54)                                   */
 /* ---------------------------------------------------------------------- */

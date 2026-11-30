@@ -325,3 +325,4 @@ home-wp-arabian-nights   panel --screen home --data fixtures/chats.sample.json -
 home-wp-city    panel --screen home --data fixtures/chats.sample.json --wallpaper city --wallpaper-seed 42
 home-wp-ember   panel --screen home --data fixtures/chats.sample.json --wallpaper ember --wallpaper-seed 42
 home-wp-cinders panel --screen home --data fixtures/chats.sample.json --wallpaper cinders --wallpaper-seed 42
+home-wp-servershed panel --screen home --data fixtures/chats.sample.json --wallpaper servershed --wallpaper-seed 42
