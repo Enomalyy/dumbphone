@@ -359,6 +359,222 @@ static lv_color_t pet_cell(int gx, int gy, int quiet, int x, int y,
     return ui_color(UI_ROLE_GROUND);
 }
 
+
+/* ---------------------------------------------------------------------- */
+/* #54 shared integer grid helpers (Q1.15 sine table, grid hash)        */
+/* ---------------------------------------------------------------------- */
+
+static uint32_t wl_hash(uint32_t a, uint32_t b)
+{
+    /* Python _hash(): all uint32, wraps mod 2^32. */
+    uint32_t x = (a * 0x9E3779B9u) ^ (b * 0x85EBCA6Bu) ^ 0x27D4EB2Fu;
+    x = (x ^ (x >> 16)) * 0x7FEB352Du;
+    return (x ^ (x >> 15)) * 0x846CA68Bu ^ (x >> 16);
+}
+
+#define WL_SIN_N 256
+static uint16_t s_sin[WL_SIN_N];
+static bool s_sin_ready = false;
+
+static void wl_sin_init(void)
+{
+    if (s_sin_ready) return;
+    for (int i = 0; i < WL_SIN_N; i++) {
+        s_sin[i] = (uint16_t)(int)roundf(sinf(2.0f * M_PI * (double)i / WL_SIN_N) * 32768.0) & 0xFFFF;
+    }
+    s_sin_ready = true;
+}
+
+/* 256-entry Q1.15 sine table lookup (the Python's _sin, identical). */
+static double wl_sin(double x)
+{
+    wl_sin_init();
+    double w = fmod(x, 2.0 * M_PI);
+    if (w < 0.0) w += 2.0 * M_PI;
+    uint32_t idx = (uint32_t)(w * (WL_SIN_N / (2.0 * M_PI))) & 0xFF;
+    return (double)s_sin[idx] / 32768.0;
+}
+
+static double wl_cos(double x) { return wl_sin(x + M_PI / 2.0); }
+
+/* Python _ramp(): 4-level dither ramp (0..3). */
+static int wl_ramp(double v, double b)
+{
+    if (v <= 0.0) return 0;
+    if (v < 1.0) return (v > b) ? 1 : 0;
+    if (v < 2.0) return (v - 1.0 > b) ? 2 : 1;
+    return (v - 2.0 > b) ? 3 : 2;
+}
+
+static const int WL_BAYER[4][4] = {
+    {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}
+};
+
+/* 32-bit row-major grid hash (Python grid_hash, identical). */
+static uint32_t wl_grid_hash(const uint8_t *grid, int w, int h)
+{
+    uint32_t hash = 2166136261u;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            hash = (hash ^ grid[y * w + x]) * 16777619u;
+        }
+    }
+    return hash;
+}
+
+/* ---------------------------------------------------------------------- */
+/* ARABIAN NIGHTS — horizon_aurora.py port (#54)                        */
+/* ---------------------------------------------------------------------- */
+
+#define AUR_FAR 3
+static const double AUR_FAR_P[AUR_FAR][4] = {
+    {16.0, 56.0, 0.70, 0.56}, {47.0, 63.0, 0.62, 0.72}, {69.0, 54.0, 0.55, 0.80}
+};
+#define AUR_MID 3
+static const double AUR_MID_P[AUR_MID][4] = {
+    {7.0, 74.0, 0.68, 0.50}, {39.0, 66.0, 0.54, 0.60}, {73.0, 71.0, 0.56, 0.72}
+};
+
+/* returns (best y, best peak x0, best peak y0) for the best-matching layer. */
+static void gen_city(uint8_t *grid, int W, int H, double t);
+static void aur_ridge(double xx, const double peaks[][4], int n, double freq,
+                      double (*fn)(double), double *out_y, double *out_x0, double *out_y0)
+{
+    double best = 999.0;
+    double win_x0 = peaks[0][0], win_y0 = peaks[0][1];
+    for (int i = 0; i < n; i++) {
+        double hy = peaks[i][1] + fabs(xx - peaks[i][0]) * (xx < peaks[i][0] ? peaks[i][2] : peaks[i][3])
+                    + fn(xx * freq + peaks[i][0]);
+        if (hy < best) { best = hy; win_x0 = peaks[i][0]; win_y0 = peaks[i][1]; }
+    }
+    *out_y = best; *out_x0 = win_x0; *out_y0 = win_y0;
+}
+
+static void gen_aurora(uint8_t *grid, int W, int H, double t)
+{
+    double sx = (double)W / 80.0, sy = (double)H / 120.0;
+    double xx_arr[160], hl[160], lake_y[160], m_y[160], m_x0[160], m_y0[160], f_y[160], f_x0[160], f_y0[160];
+    if (W > 160) return;
+
+    for (int x = 0; x < W; x++) {
+        double xx = (double)x / sx;
+        double tree = 1.6 * fabs(wl_sin(xx * 1.15));
+        double hl_l = xx < 27.0 ? (90.0 + pow(xx / 25.0, 1.7) * 16.0 + tree) : 999.0;
+        double hl_r = xx > 53.0 ? (89.0 + pow((80.0 - xx) / 24.0, 1.7) * 16.0 + tree) : 999.0;
+        xx_arr[x] = xx;
+        hl[x] = fmin(hl_l, hl_r);
+        lake_y[x] = 100.0 + 0.8 * wl_sin(xx * 0.09);
+        aur_ridge(xx, AUR_MID_P, AUR_MID, 0.21, wl_sin, &m_y[x], &m_x0[x], &m_y0[x]);
+        aur_ridge(xx, AUR_FAR_P, AUR_FAR, 0.19, wl_cos, &f_y[x], &f_x0[x], &f_y0[x]);
+    }
+
+    for (int y = 0; y < H; y++) {
+        double yy = (double)y / sy;
+        uint8_t *row = &grid[y * W];
+        if (yy < 18.0) {
+            for (int x = 0; x < W; x++) row[x] = 0;
+            continue;
+        }
+        const int *b_row = WL_BAYER[y & 3];
+        for (int x = 0; x < W; x++) {
+            double xx = xx_arr[x];
+            double b = (b_row[x & 3] + 0.5) / 16.0;
+            if (yy >= hl[x]) {
+                row[x] = (yy - hl[x] < 1.1 && b < 0.6) ? 1 : 0;
+                continue;
+            }
+            if (yy >= lake_y[x]) {
+                double depth = (yy - lake_y[x]) / 20.0;
+                double rip = wl_sin(yy * 1.5 - t * 0.78 + xx * 0.14);
+                double v = (1.0 - depth * 0.82) * (0.55 + 0.60 * (0.55 + 0.45 * wl_sin(xx * 0.12 - t * 0.34)) + 0.38 * rip);
+                if (fabs(xx - 63.2) < 3.0 && rip > 0.25 && depth < 0.55) v += 1.0;
+                row[x] = (uint8_t)wl_ramp(fmin(2.45, fmax(0.0, v)), b);
+                continue;
+            }
+            if (yy >= m_y[x]) {
+                double dy = yy - m_y[x];
+                double mist = fmax(0.0, (yy - 94.5) * 0.22);
+                bool lit = xx >= m_x0[x] + 2.0 * wl_sin((yy - m_y0[x]) * 0.15 + m_x0[x]) + (yy - m_y0[x]) * 0.14;
+                double v = lit ? (1.95 - dy * 0.05 - mist) : (0.42 - dy * 0.025);
+                row[x] = (dy < 1.1) ? (lit ? 2 : 1) : (uint8_t)wl_ramp(fmax(lit ? 0.08 : 0.0, v), b);
+                continue;
+            }
+            if (yy >= f_y[x]) {
+                double dy = yy - f_y[x];
+                double mist = fmax(0.0, (yy - (m_y[x] - 5.0)) * 0.24);
+                bool lit = xx >= f_x0[x] - (yy - f_y0[x]) * 0.12 + 1.5 * wl_sin((yy - f_y0[x]) * 0.16);
+                row[x] = (dy < 1.0) ? (lit ? 2 : 1)
+                    : (uint8_t)wl_ramp(fmax(0.0, (lit ? (1.42 - dy * 0.04) : (0.62 - dy * 0.03)) - mist), b);
+                continue;
+            }
+            double d_moon = (xx - 63.2) * (xx - 63.2) + (yy - 25.5) * (yy - 25.5);
+            double d_cut = (xx - 65.1) * (xx - 65.1) + (yy - 24.8) * (yy - 24.8);
+            if (d_moon <= 17.5 && d_cut > 15.2) {
+                row[x] = (d_moon <= 11.5 && d_cut > 18.8) ? 3 : 2;
+                continue;
+            }
+            double val = 0.0;
+            double h1 = 15.5 + 5.5 * wl_sin(xx * 0.12 - t * 0.24);
+            double dy1 = 49.0 + 5.0 * wl_sin(xx * 0.075 - t * 0.30) + 2.3 * wl_cos(xx * 0.16 + t * 0.20) - yy;
+            if (-2.4 < dy1 && dy1 < h1) {
+                double ray1 = 0.52 + 0.48 * wl_sin(xx * 0.48 - t * 0.52 + 1.5 * wl_sin(xx * 0.11 + t * 0.22));
+                double prof1 = dy1 < 0.0 ? exp(-0.55 * dy1 * dy1) : pow(1.0 - dy1 / h1, 1.4);
+                val = (prof1 * (0.48 + 0.52 * ray1) + 0.72 * exp(-pow((dy1 - 0.8) / 1.7, 2.0)) * ray1)
+                      * (0.78 + 0.22 * wl_sin(xx * 0.09 - t * 0.36 + 1.0)) * 2.55;
+            }
+            if (xx < 50.0) {
+                double dy2 = 36.5 + 3.5 * wl_sin(xx * 0.11 + t * 0.26 + 2.0) - yy;
+                if (-2.0 < dy2 && dy2 < 11.5) {
+                    double tap = fmin(1.0, (50.0 - xx) / 13.0) * fmin(1.0, fmax(0.0, (yy - 18.5) / 5.0));
+                    double prof2 = dy2 < 0.0 ? exp(-0.7 * dy2 * dy2) : pow(1.0 - dy2 / 11.5, 1.55);
+                    val = fmax(val, prof2 * (0.45 + 0.55 * (0.5 + 0.5 * wl_sin(xx * 0.58 + t * 0.42))) * tap * 2.15);
+                }
+            }
+            if (yy < 22.0) val *= fmax(0.0, (yy - 18.0) / 4.0);
+            if (d_moon < 38.0) val *= fmax(0.0, (d_moon - 20.0) / 18.0);
+            if (val > 0.12) {
+                row[x] = (uint8_t)wl_ramp(fmin(2.90, val), b);
+                continue;
+            }
+            int gx_ = (int)xx / 11;
+            int gy_ = (int)yy / 9;
+            uint32_t sh = wl_hash((uint32_t)(gx_ + 3), (uint32_t)(gy_ + 7));
+            if ((sh & 7) < 4 && d_moon > 34.0
+                && (int)xx == gx_ * 11 + 2 + (int)((sh >> 4) % 7)
+                && (int)yy == gy_ * 9 + 2 + (int)((sh >> 9) % 5)
+                && yy >= 19.0) {
+                double tw = wl_sin(t * (0.42 + ((sh >> 14) & 7) * 0.04) + (sh & 31));
+                row[x] = tw > 0.70 ? 2 : (tw > -0.55 ? 1 : 0);
+            } else {
+                row[x] = 0;
+            }
+        }
+    }
+}
+
+uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed)
+{
+    (void)seed;   /* #54 designs are seed-invariant by design */
+    static uint8_t grid[80 * 120];
+    if (type == UI_WP_ARABIAN_NIGHTS) {
+        gen_aurora(grid, 80, 120, t);
+    } else if (type == UI_WP_CITY) {
+        gen_city(grid, 80, 120, t);
+    } else {
+        return 0;
+    }
+    return wl_grid_hash(grid, 80, 120);
+}
+
+uint32_t ui_wallpaper_grid_hash(double t, uint32_t seed)
+{
+    return ui_wallpaper_grid_hash_type(UI_WP_ARABIAN_NIGHTS, t, seed);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Canvas plumbing                                                     */
+/* ---------------------------------------------------------------------- */
+
 /* Canvas plumbing                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -433,6 +649,18 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
     if (!g_canvas || ui_wallpaper_get() == UI_WP_NONE) return;
     int gx = cell_w(g_buf_w), gy = cell_h(g_buf_h);
     int quiet = quiet_cells(gy);
+    /* ARABIAN NIGHTS: one full-grid generation per draw, then per-cell lookup. */
+    static uint8_t aurora_grid[160 * 240];
+    bool aurora_ok = (ui_wallpaper_get() == UI_WP_ARABIAN_NIGHTS) &&
+                     (gx * gy <= 160 * 240);
+    if (aurora_ok) {
+        gen_aurora(aurora_grid, gx, gy, (double)now / 1000.0);
+    }
+    static uint8_t city_grid[160 * 240];
+    bool city_ok = (ui_wallpaper_get() == UI_WP_CITY) && (gx * gy <= 160 * 240);
+    if (city_ok) {
+        gen_city(city_grid, gx, gy, (double)now / 1000.0);
+    }
 
     for (int y = 0; y < gy; y++) {
         for (int x = 0; x < gx; x++) {
@@ -450,6 +678,24 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
                 c = osc_cell(gx, gy, quiet, x, y, seed, now);
             } else if (wt == UI_WP_PET) {
                 c = pet_cell(gx, gy, quiet, x, y, seed, now);
+            } else if (wt == UI_WP_CITY) {
+                if (city_ok) {
+                    c = (city_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
+                        : (city_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
+                        : (city_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
+                        : ui_color(UI_ROLE_GROUND);
+                } else {
+                    c = ui_color(UI_ROLE_GROUND);
+                }
+            } else if (wt == UI_WP_ARABIAN_NIGHTS) {
+                if (aurora_ok) {
+                    c = (aurora_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
+                        : (aurora_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
+                        : (aurora_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
+                        : ui_color(UI_ROLE_GROUND);
+                } else {
+                    c = ui_color(UI_ROLE_GROUND);
+                }
             } else {
                 c = ui_color(UI_ROLE_GROUND);
             }
@@ -478,6 +724,8 @@ static const char *name_for(ui_wp_type_t t)
     case UI_WP_ARCHITECTURE: return "ARCHITECTURE";
     case UI_WP_OSCILLOSCOPE: return "OSCILLOSCOPE";
     case UI_WP_PET:      return "PET";
+    case UI_WP_CITY: return "CITY";
+    case UI_WP_ARABIAN_NIGHTS: return "ARABIAN NIGHTS";
     default:             return "NONE";
     }
 }
@@ -510,7 +758,7 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
     uint32_t seed = seed_day();
 
     ui_wp_type_t wt2 = ui_wallpaper_get();
-    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET) {
+    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET || wt2 == UI_WP_ARABIAN_NIGHTS || wt2 == UI_WP_CITY) {
         /* Full-canvas redraw on any tick: clouds drift every 2 s, stars
          * toggle every 6 s, so a frame of cells can never be known-identical
          * ahead of time. The changed region is the whole canvas — honest. */
@@ -563,5 +811,138 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
             *n_out = 1;
         }
         return;
+    }
+}
+
+/* ---------------------------------------------------------------------- */
+/* CITY — horizon_city.py port (#54)                                   */
+/* ---------------------------------------------------------------------- */
+
+static const double CITY_BAYER[4][4] = {
+    {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}
+};
+static const double CITY_BG[8][3] = {
+    {0, 9, 65}, {10, 18, 58}, {20, 29, 61}, {31, 41, 52},
+    {42, 48, 60}, {56, 64, 54}, {65, 73, 60}, {74, 80, 64}
+};
+static const double CITY_FG[10][3] = {
+    {0, 7, 72}, {8, 15, 63}, {15, 22, 55}, {24, 31, 69}, {32, 39, 59},
+    {40, 46, 67}, {47, 56, 46}, {57, 63, 64}, {64, 72, 57}, {73, 80, 70}
+};
+static const double CITY_POD[4][3] = {
+    {0, 23, 87}, {24, 46, 85}, {47, 63, 88}, {64, 80, 86}
+};
+/* (cy, sp, off, hw) */
+static const double CITY_WISPS[3][4] = {
+    {35.0, 0.85, 18.0, 14.0}, {45.0, -0.65, 55.0, 16.0}, {53.5, 1.05, 84.0, 13.0}
+};
+
+/* Python _block(): FG hit (0..9), POD hit (20..23), else -1. */
+static int city_block(int ix, int iy)
+{
+    for (int bi = 0; bi < 10; bi++) {
+        if (CITY_FG[bi][0] <= ix && ix < CITY_FG[bi][1] && iy >= (int)CITY_FG[bi][2]) return bi;
+    }
+    for (int bi = 0; bi < 4; bi++) {
+        if (CITY_POD[bi][0] <= ix && ix < CITY_POD[bi][1] && iy >= (int)CITY_POD[bi][2]) return 20 + bi;
+    }
+    return -1;
+}
+
+static void gen_city(uint8_t *grid, int W, int H, double t)
+{
+    double sx = (double)W / 80.0, sy = (double)H / 120.0;
+    for (int y = 0; y < H; y++) {
+        double yy = (double)y / sy;
+        uint8_t *row = &grid[y * W];
+        if (yy < 18.0) {
+            for (int x = 0; x < W; x++) row[x] = 0;
+            continue;
+        }
+        const double *b_row = CITY_BAYER[y & 3];
+        int iy = (int)yy;
+        for (int x = 0; x < W; x++) {
+            double xx = (double)x / sx;
+            double b = (b_row[x & 3] + 0.5) / 16.0;
+            int ix = (int)xx;
+            if (iy == 100) {
+                row[x] = (ix % 16 == 6) ? 2 : 1;
+                continue;
+            }
+            if (yy > 100.0) {
+                double depth = (yy - 100.0) / 19.0;
+                double rip = wl_sin(yy * 1.55 - t * 0.78 + xx * 0.20);
+                double cg = (47 <= ix && ix <= 56) || (15 <= ix && ix <= 22) || (64 <= ix && ix <= 72) ? 0.72 : 0.30;
+                double v = (1.0 - depth * 0.85) * (cg + 0.40 * rip)
+                           + (fabs(xx - 51.0) < 2.5 && rip > 0.35 && depth < 0.5 ? 0.95 : 0.0);
+                row[x] = (uint8_t)wl_ramp(fmax(0.0, fmin(2.4, v)), b);
+                continue;
+            }
+            if ((49 <= ix && ix <= 53 && 42 <= iy && iy < 46) || (ix == 51 && 36 <= iy && iy < 42)) {
+                row[x] = iy <= 42 ? 1 : 0;
+                continue;
+            }
+            if (fabs(xx - 51.0) <= 1.2 && fabs(yy - 35.0) <= 1.2) {
+                double pulse = 0.5 + 0.5 * wl_sin(t * 1.05);
+                if (ix == 51 && iy == 35) {
+                    row[x] = pulse > 0.52 ? 3 : (pulse > 0.18 ? 2 : 1);
+                    continue;
+                }
+                if (pulse > 0.68) {
+                    row[x] = (uint8_t)wl_ramp(1.05 * pulse, b);
+                    continue;
+                }
+            }
+            int hit_fg = city_block(ix, iy);
+            if (hit_fg >= 0) {
+                double f_x0, f_x1, f_top;
+                if (hit_fg < 20) {
+                    f_x0 = CITY_FG[hit_fg][0]; f_x1 = CITY_FG[hit_fg][1]; f_top = CITY_FG[hit_fg][2];
+                } else {
+                    f_x0 = CITY_POD[hit_fg - 20][0]; f_x1 = CITY_POD[hit_fg - 20][1]; f_top = CITY_POD[hit_fg - 20][2];
+                }
+                int wx = ix - (int)f_x0 - 1, wy = iy - (int)f_top - 2;
+                if (iy == (int)f_top || (ix == (int)f_x0 && iy < (int)f_top + 10)) {
+                    row[x] = 1;
+                } else if ((int)f_x0 + 1 <= ix && ix <= (int)f_x1 - 2 && (int)f_top + 2 <= iy && iy <= 96
+                           && wx % 2 == 0 && wy % 3 == 0) {
+                    uint32_t wh = wl_hash((uint32_t)(hit_fg * 37 + wx), (uint32_t)(wy * 23 + 11));
+                    double per = 60.0 + (double)(wh % 120);
+                    double duty = per * (0.42 + ((wh >> 8) & 3) * 0.09);
+                    double ph = fmod(t + (double)((wh >> 10) % 180), per);
+                    double fade = fmin(1.0, fmin(ph * 0.9, (duty - ph) * 0.9));
+                    row[x] = ((wh & 15) < 4 && ph < duty)
+                             ? ((fade > 0.55 ? ((wh >> 4 & 3) == 0 ? 3 : 2) : 1))
+                             : 0;
+                } else {
+                    row[x] = 0;
+                }
+                continue;
+            }
+            bool bg_hit = false;
+            for (int bi = 0; bi < 8; bi++) {
+                if (CITY_BG[bi][0] <= ix && ix < CITY_BG[bi][1] && iy >= (int)CITY_BG[bi][2]) {
+                    double v = iy == (int)CITY_BG[bi][2] ? 0.75 : (((ix + iy) & 1) == 0 ? 0.45 : 0.25);
+                    row[x] = (uint8_t)wl_ramp(v + fmax(0.0, (yy - 74.0) * 0.045), b);
+                    bg_hit = true;
+                    break;
+                }
+            }
+            if (bg_hit) continue;
+            if ((xx - 20.2) * (xx - 20.2) + (yy - 26.5) * (yy - 26.5) <= 21.8
+                && (xx - 21.7) * (xx - 21.7) + (yy - 26.1) * (yy - 26.1) > 19.6) {
+                row[x] = 2;
+                continue;
+            }
+            double haze = fmax(0.0, (yy - 28.0) / 38.0) * 1.55;
+            for (int i = 0; i < 3; i++) {
+                double cy0 = CITY_WISPS[i][0], sp = CITY_WISPS[i][1], off = CITY_WISPS[i][2], hw = CITY_WISPS[i][3];
+                double dx_w = (xx - (fmod(off + t * sp, 108.0) - 14.0)) / hw;
+                if (fabs(dx_w) < 1.0 && fabs(yy - cy0) < 3.0) {
+                    haze += (1.0 - dx_w * dx_w) * exp(-pow((yy - cy0) / 1.8, 2.0)) * 0.72;
+                }
+            }
+            row[x] = (uint8_t)wl_ramp(fmin(1.95, haze), b);
+        }
     }
 }

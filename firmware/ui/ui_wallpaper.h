@@ -34,7 +34,9 @@ typedef enum {
     UI_WP_ARCHITECTURE = 3,
     UI_WP_OSCILLOSCOPE = 4,
     UI_WP_PET = 5,
-    UI_WP_COUNT   /* = 6 */
+    UI_WP_ARABIAN_NIGHTS = 6,   /* #54: approved reference designs (port in progress) */
+    UI_WP_CITY = 7,             /* #54: port complete (horizon_city.py) */
+    UI_WP_COUNT   /* = 8 */
 } ui_wp_type_t;
 
 /* Human names for the picker ("NONE" ... "PET"). */
@@ -67,6 +69,11 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
 /* The seed used for the current draw (deterministic per-day, not from the
  * wall clock; see ui_wallpaper.c). Exposed for tests/diagnostics. */
 uint32_t ui_wallpaper_seed(void);
+
+/* Test/diagnostic hook: draw a #54 design into the 80x120 virtual grid at
+ * `t` seconds and return its 32-bit grid hash. Parity seam for the port. */
+uint32_t ui_wallpaper_grid_hash(double t, uint32_t seed);
+uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed);
 
 /* Pin the seed instead of the date-derived one (the golden scenes use this;
  * the device and the demo keep the date). 0 restores the date seed. */

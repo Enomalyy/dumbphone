@@ -133,7 +133,9 @@ typedef struct {
 #define MODEL_WALLPAPER_ARCHITECTURE 3
 #define MODEL_WALLPAPER_OSCILLOSCOPE 4
 #define MODEL_WALLPAPER_PET       5
-#define MODEL_WALLPAPER_COUNT     6
+#define MODEL_WALLPAPER_ARABIAN_NIGHTS 6
+#define MODEL_WALLPAPER_CITY 7
+#define MODEL_WALLPAPER_COUNT     8
 
 /* The live settings — one home for every value the user can change. Seeded
  * with the factory defaults at process start (the state every golden frame

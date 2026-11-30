@@ -321,3 +321,5 @@ storage-full            panel --screen storage --flash-size 4096 --key down 4 --
 home-wp-architecture  panel --screen home --data fixtures/chats.sample.json --wallpaper architecture --wallpaper-seed 42
 home-wp-oscilloscope  panel --screen home --data fixtures/chats.sample.json --wallpaper oscilloscope --wallpaper-seed 42
 home-wp-pet  panel --screen home --data fixtures/chats.sample.json --wallpaper pet --wallpaper-seed 42
+home-wp-arabian-nights   panel --screen home --data fixtures/chats.sample.json --wallpaper arabian-nights --wallpaper-seed 42
+home-wp-city    panel --screen home --data fixtures/chats.sample.json --wallpaper city --wallpaper-seed 42
