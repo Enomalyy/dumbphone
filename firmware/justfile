@@ -318,6 +318,17 @@ clean-all: clean
 picker: build-desktop
     python3 ../tools/geom-picker.py
 
+# ---- live demo (issue #33) -----------------------------------------------
+
+# Start the internal live demo: the real simulator on the WAHA transport
+# (live WhatsApp traffic, no chat fixture preload), plus a static server for
+# web/dist, and print the URLs. Nothing is published — this is the local
+# dev tool behind the #33 loop; the gh-pages page stays frozen.
+#   just demo-live           # live (WAHA)
+#   just demo-live --smoke   # fixture transport, no network, exits on its own
+demo-live *args: build-desktop
+    ./demo-live.sh {{args}}
+
 # Publish the live demo in one step: build the WebAssembly bundle and push it to
 # gh-pages. This is the only deployment that is not automatic — the repo mirror
 # follows every commit by itself (the post-commit hook runs dumbphone/publish.sh).

@@ -161,6 +161,15 @@ It binds to `127.0.0.1` by default. To reach it from a phone or tablet, bind it 
 this machine (a LAN or tailnet IP) or to all interfaces: `DUMBPHONE_SERVER_BIND=0.0.0.0 just
 run-desktop`, or `--server-bind 0.0.0.0`.
 
+### Live internal demo (issue #33)
+
+`just demo-live` starts the real simulator on the **WAHA transport** (live WhatsApp traffic — no chat
+fixture preload) and a static server for `web/dist`, then prints the URLs. Nothing is published;
+`web/dist` is only served, never deployed. `just demo-live --smoke` verifies the machinery with the
+fixture transport and no network (no WAHA key needed) and exits on its own. Panel touch forwarding in
+the demo case page lives in the `dumbphone-demo` worktree (owned by someone else); this recipe keeps
+the simulator itself in scope.
+
 The keyboard mirrors every physical key: arrows = d-pad, `Enter`/`Space` = OK, `C` = call,
 `E` = end, `Q`/`[` = shoulder-L, `W`/`]` = shoulder-R, `0`-`9` = keypad, `Shift+8` = `*`,
 `Shift+3` = `#`; legacy `H` home, `B` back, `M` menu, `P` = power (a phone key, no-op for now),
