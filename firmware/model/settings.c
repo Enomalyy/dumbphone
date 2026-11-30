@@ -35,6 +35,7 @@ static const model_settings_t g_factory = {
     .softkeys   = true,
     .msg_read_receipts = true,
     .msg_notify_preview = true,
+    .msg_media_wifi = true,
     .wallpaper  = MODEL_WALLPAPER_NONE,
     .wallpaper_animate = true,
     /* The shipped font roles — Silkscreen 24 / VT323 24 / Pixelify 16,
@@ -215,6 +216,12 @@ void model_settings_set_msg_notify_preview(bool on)
     save();
 }
 
+void model_settings_set_msg_media_wifi(bool on)
+{
+    g_settings.msg_media_wifi = on;
+    save();
+}
+
 void model_settings_set_softkeys(bool shown)
 {
     if (g_settings.softkeys == shown) {
@@ -321,6 +328,7 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "softkeys=%d\n", s->softkeys ? 1 : 0);
     app(buf, sizeof buf, &off, "msg_read_receipts=%d\n", s->msg_read_receipts ? 1 : 0);
     app(buf, sizeof buf, &off, "msg_notify_preview=%d\n", s->msg_notify_preview ? 1 : 0);
+    app(buf, sizeof buf, &off, "msg_media_wifi=%d\n", s->msg_media_wifi ? 1 : 0);
     app(buf, sizeof buf, &off, "wallpaper=%u\n", s->wallpaper);
     app(buf, sizeof buf, &off, "wallpaper_animate=%d\n", s->wallpaper_animate ? 1 : 0);
     for (int r = 0; r < MODEL_SETTINGS_FONT_ROLES; r++) {
@@ -405,6 +413,8 @@ int model_settings_load(void)
                 g_settings.msg_read_receipts = (atoi(val) != 0);
             } else if (strcmp(key, "msg_notify_preview") == 0) {
                 g_settings.msg_notify_preview = (atoi(val) != 0);
+            } else if (strcmp(key, "msg_media_wifi") == 0) {
+                g_settings.msg_media_wifi = (atoi(val) != 0);
             } else if (strcmp(key, "wallpaper") == 0) {
                 v = atoi(val);
                 if (v >= 0 && v < MODEL_WALLPAPER_COUNT) {
