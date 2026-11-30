@@ -224,7 +224,7 @@ t9-dict-he:
 #
 # Warm, this is about a minute and a half. `just check-desktop-only` is the fast
 # inner loop (build + frames + tests, exactly what this used to be).
-check: build-desktop test-asan build-s3 build-web t9-sample budget-check test-qemu-boot privacy-guard
+check: build-desktop test-asan build-s3 build-web t9-sample budget-check test-qemu-boot privacy-guard static-check
     ./golden.sh check
     ./build-host/test-host
     ./build-host/test-waha
@@ -245,6 +245,13 @@ budget-check:
 # synthetic test ids are quarantined in tools/privacy_guard.py.
 privacy-guard:
     python3 tools/privacy_guard.py
+
+# Static analysis gate (cppcheck, curated warning set: signedness, unchecked
+# returns, format strings, bounds). Today's hits are quarantined in
+# tools/static_baseline.txt — new findings fail the gate. Regenerate the
+# baseline only via tools/static_check.py --update-baseline.
+static-check:
+    python3 tools/static_check.py
 
 # Headless QEMU boot assertion (the 9.2.2-20261109 build this repo pins).
 test-qemu-boot:
