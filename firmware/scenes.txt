@@ -323,3 +323,4 @@ home-wp-oscilloscope  panel --screen home --data fixtures/chats.sample.json --wa
 home-wp-pet  panel --screen home --data fixtures/chats.sample.json --wallpaper pet --wallpaper-seed 42
 home-wp-arabian-nights   panel --screen home --data fixtures/chats.sample.json --wallpaper arabian-nights --wallpaper-seed 42
 home-wp-city    panel --screen home --data fixtures/chats.sample.json --wallpaper city --wallpaper-seed 42
+home-wp-ember   panel --screen home --data fixtures/chats.sample.json --wallpaper ember --wallpaper-seed 42

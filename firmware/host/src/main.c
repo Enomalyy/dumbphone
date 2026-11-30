@@ -463,7 +463,7 @@ int main(int argc, char **argv)
                     "[--key <name> [N] ...] [--activate N] "
                     "[--swipe up|down|left|right [dist] [y0] ...] [--tap x y ...] "
                     "[--hold <ms>] [--settle N] "
-                    "[--menu-style carousel|grid] [--wallpaper none|horizon|automata|architecture|oscilloscope|pet|arabian-nights|city] "
+                    "[--menu-style carousel|grid] [--wallpaper none|horizon|automata|architecture|oscilloscope|pet|arabian-nights|city|ember] "
             "[--wallpaper-seed N] "
                     "[--data <chats.json>] [--transport fixture|waha] "
                     "[--send-test <chat_id> <text>] "
@@ -609,7 +609,7 @@ int main(int argc, char **argv)
         static const struct { const char *name; int id; } walls[] = {
             { "none",     0 }, { "horizon",  1 }, { "automata", 2 },
             { "architecture", 3 }, { "oscilloscope", 4 }, { "pet", 5 },
-            { "arabian-nights", 6 }, { "city", 7 },
+            { "arabian-nights", 6 }, { "city", 7 }, { "ember", 8 },
         };
         int w = -1;
         for (size_t i = 0; i < sizeof walls / sizeof walls[0]; i++) {

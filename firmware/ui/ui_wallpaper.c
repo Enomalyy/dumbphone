@@ -437,6 +437,7 @@ static const double AUR_MID_P[AUR_MID][4] = {
 
 /* returns (best y, best peak x0, best peak y0) for the best-matching layer. */
 static void gen_city(uint8_t *grid, int W, int H, double t);
+static void gen_ember(uint8_t *grid, int W, int H, double t);
 static void aur_ridge(double xx, const double peaks[][4], int n, double freq,
                       double (*fn)(double), double *out_y, double *out_x0, double *out_y0)
 {
@@ -560,6 +561,8 @@ uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed)
         gen_aurora(grid, 80, 120, t);
     } else if (type == UI_WP_CITY) {
         gen_city(grid, 80, 120, t);
+    } else if (type == UI_WP_EMBER) {
+        gen_ember(grid, 80, 120, t);
     } else {
         return 0;
     }
@@ -661,6 +664,11 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
     if (city_ok) {
         gen_city(city_grid, gx, gy, (double)now / 1000.0);
     }
+    static uint8_t ember_grid[160 * 240];
+    bool ember_ok = (ui_wallpaper_get() == UI_WP_EMBER) && (gx * gy <= 160 * 240);
+    if (ember_ok) {
+        gen_ember(ember_grid, gx, gy, (double)now / 1000.0);
+    }
 
     for (int y = 0; y < gy; y++) {
         for (int x = 0; x < gx; x++) {
@@ -683,6 +691,15 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
                     c = (city_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
                         : (city_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
                         : (city_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
+                        : ui_color(UI_ROLE_GROUND);
+                } else {
+                    c = ui_color(UI_ROLE_GROUND);
+                }
+            } else if (wt == UI_WP_EMBER) {
+                if (ember_ok) {
+                    c = (ember_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
+                        : (ember_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
+                        : (ember_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
                         : ui_color(UI_ROLE_GROUND);
                 } else {
                     c = ui_color(UI_ROLE_GROUND);
@@ -725,6 +742,7 @@ static const char *name_for(ui_wp_type_t t)
     case UI_WP_OSCILLOSCOPE: return "OSCILLOSCOPE";
     case UI_WP_PET:      return "PET";
     case UI_WP_CITY: return "CITY";
+    case UI_WP_EMBER: return "EMBER";
     case UI_WP_ARABIAN_NIGHTS: return "ARABIAN NIGHTS";
     default:             return "NONE";
     }
@@ -758,7 +776,7 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
     uint32_t seed = seed_day();
 
     ui_wp_type_t wt2 = ui_wallpaper_get();
-    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET || wt2 == UI_WP_ARABIAN_NIGHTS || wt2 == UI_WP_CITY) {
+    if (wt2 == UI_WP_HORIZON || wt2 == UI_WP_ARCHITECTURE || wt2 == UI_WP_OSCILLOSCOPE || wt2 == UI_WP_PET || wt2 == UI_WP_ARABIAN_NIGHTS || wt2 == UI_WP_CITY || wt2 == UI_WP_EMBER) {
         /* Full-canvas redraw on any tick: clouds drift every 2 s, stars
          * toggle every 6 s, so a frame of cells can never be known-identical
          * ahead of time. The changed region is the whole canvas — honest. */
@@ -811,6 +829,81 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
             *n_out = 1;
         }
         return;
+    }
+}
+
+/* ---------------------------------------------------------------------- */
+/* EMBER — automata_ember.py port (#54)                                  */
+/* ---------------------------------------------------------------------- */
+
+static void gen_ember(uint8_t *grid, int W, int H, double t)
+{
+    double sx = (double)W / 80.0, sy = (double)H / 120.0;
+    for (int y = 0; y < H; y++) {
+        double yy = (double)y / sy;
+        uint8_t *row = &grid[y * W];
+        if (yy < 18.0) {
+            for (int x = 0; x < W; x++) row[x] = 0;
+            continue;
+        }
+        for (int x = 0; x < W; x++) {
+            double xx = (double)x / sx;
+            double b = (WL_BAYER[y & 3][x & 3] + 0.5) / 16.0;
+            double wob = 4.0 * wl_sin(xx * 0.075 + t * 0.22)
+                         + 2.2 * wl_cos(xx * 0.14 - t * 0.17);
+            double g = (yy - 44.0 + 6.5 * exp(-pow((xx - 40.0) / 28.0, 2.0)) - wob) / 76.0;
+            if (g <= 0.0) {
+                row[x] = 0;
+            } else {
+                double coal = 0.32 * fmax(0.0, wl_sin(xx * 0.19 + t * 0.52))
+                              * fmax(0.0, (yy - 108.0) / 12.0);
+                row[x] = (uint8_t)wl_ramp(fmin(1.42, pow(g, 1.35) * 1.25 + coal), b);
+            }
+        }
+    }
+    for (int i = 0; i < 34; i++) {
+        uint32_t h1 = wl_hash((uint32_t)i, 1u);
+        uint32_t h2 = wl_hash((uint32_t)i, 2u);
+        double per = 18.0 + (double)(h1 % 13u);
+        double u = fmod(t + (double)(h2 % 240u) * 0.15, per) / per;
+        double ey = 117.5 - u * (86.0 + (double)((h1 >> 8) % 11u));
+        if (ey < 20.0) continue;
+        double sway = (2.2 + (double)(i & 3) * 0.6)
+                      * wl_sin(t * (0.40 + (double)(i % 5) * 0.06) + (double)(h1 & 31u));
+        double ex = 12.0 + (double)((h1 >> 16) % 57u)
+                    + ((double)((h2 >> 8) & 1u) * 2.0 - 1.0) * u * 7.5 + sway;
+        double life = fmin(1.0, fmin(u / 0.12, (1.0 - u) / 0.26))
+                      * fmin(1.0, (ey - 19.0) / 5.0);
+        double amp, rad;
+        if (i < 10) {
+            double flick = pow(fmax(0.0, wl_sin(t * (0.65 + (double)i * 0.07) + (double)i * 2.1)), 1.3);
+            amp = life * (0.45 + 1.05 * flick) * 2.85;
+            rad = 4.2;
+        } else {
+            amp = life * (0.68 + 0.32 * wl_sin(t * (0.50 + (double)(i & 3) * 0.10) + (double)i * 1.7)) * 2.25;
+            rad = 2.2;
+        }
+        if (amp < 0.2) continue;
+        int x0 = fmax(0.0, (double)(int)((ex - rad) * sx));
+        int x1 = fmin((double)(W - 1), (double)((int)((ex + rad) * sx) + 1));
+        int y0 = fmax((int)(18.0 * sy), (int)((ey - rad) * sy));
+        int y1 = fmin(H - 1, (int)((ey + rad + 1.4) * sy) + 1);
+        for (int py = y0; py <= y1; py++) {
+            double yy = (double)py / sy;
+            double dy = (yy - ey) * (yy > ey ? 0.70 : 1.0);
+            for (int pxi = x0; pxi <= x1; pxi++) {
+                double xx = (double)pxi / sx;
+                double d = 0.65 * hypot(xx - ex, dy) + 0.35 * (fabs(xx - ex) + fabs(dy));
+                if (d < rad) {
+                    double ev = amp * pow(1.0 - d / rad, 1.3);
+                    double b = (WL_BAYER[py & 3][pxi & 3] + 0.5) / 16.0;
+                    int c = (d < 1.15 && amp > 2.2)
+                            ? 3
+                            : wl_ramp(fmin(2.92, ev), b);
+                    if (c > grid[py * W + pxi]) grid[py * W + pxi] = (uint8_t)c;
+                }
+            }
+        }
     }
 }
 

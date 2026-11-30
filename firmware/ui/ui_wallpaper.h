@@ -36,7 +36,8 @@ typedef enum {
     UI_WP_PET = 5,
     UI_WP_ARABIAN_NIGHTS = 6,   /* #54: approved reference designs (port in progress) */
     UI_WP_CITY = 7,             /* #54: port complete (horizon_city.py) */
-    UI_WP_COUNT   /* = 8 */
+    UI_WP_EMBER = 8,             /* #54: port complete (automata_ember.py) */
+    UI_WP_COUNT   /* = 9 */
 } ui_wp_type_t;
 
 /* Human names for the picker ("NONE" ... "PET"). */
