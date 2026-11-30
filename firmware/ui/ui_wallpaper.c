@@ -438,6 +438,7 @@ static const double AUR_MID_P[AUR_MID][4] = {
 /* returns (best y, best peak x0, best peak y0) for the best-matching layer. */
 static void gen_city(uint8_t *grid, int W, int H, double t);
 static void gen_ember(uint8_t *grid, int W, int H, double t);
+static void gen_cinders(uint8_t *grid, int W, int H, double t);
 static void aur_ridge(double xx, const double peaks[][4], int n, double freq,
                       double (*fn)(double), double *out_y, double *out_x0, double *out_y0)
 {
@@ -563,6 +564,8 @@ uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed)
         gen_city(grid, 80, 120, t);
     } else if (type == UI_WP_EMBER) {
         gen_ember(grid, 80, 120, t);
+    } else if (type == UI_WP_CINDERS) {
+        gen_cinders(grid, 80, 120, t);
     } else {
         return 0;
     }
@@ -669,6 +672,11 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
     if (ember_ok) {
         gen_ember(ember_grid, gx, gy, (double)now / 1000.0);
     }
+    static uint8_t cinders_grid[160 * 240];
+    bool cinders_ok = (ui_wallpaper_get() == UI_WP_CINDERS) && (gx * gy <= 160 * 240);
+    if (cinders_ok) {
+        gen_cinders(cinders_grid, gx, gy, (double)now / 1000.0);
+    }
 
     for (int y = 0; y < gy; y++) {
         for (int x = 0; x < gx; x++) {
@@ -700,6 +708,15 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
                     c = (ember_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
                         : (ember_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
                         : (ember_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
+                        : ui_color(UI_ROLE_GROUND);
+                } else {
+                    c = ui_color(UI_ROLE_GROUND);
+                }
+            } else if (wt == UI_WP_CINDERS) {
+                if (cinders_ok) {
+                    c = (cinders_grid[y * gx + x] == 3) ? ui_color(UI_ROLE_ACCENT)
+                        : (cinders_grid[y * gx + x] == 2) ? ui_color(UI_ROLE_TEXT_DIM)
+                        : (cinders_grid[y * gx + x] == 1) ? ui_color(UI_ROLE_BORDER)
                         : ui_color(UI_ROLE_GROUND);
                 } else {
                     c = ui_color(UI_ROLE_GROUND);
@@ -743,6 +760,7 @@ static const char *name_for(ui_wp_type_t t)
     case UI_WP_PET:      return "PET";
     case UI_WP_CITY: return "CITY";
     case UI_WP_EMBER: return "EMBER";
+    case UI_WP_CINDERS: return "CINDERS";
     case UI_WP_ARABIAN_NIGHTS: return "ARABIAN NIGHTS";
     default:             return "NONE";
     }
@@ -907,6 +925,247 @@ static void gen_ember(uint8_t *grid, int W, int H, double t)
     }
 }
 
+
+/* ---------------------------------------------------------------------- */
+/* CINDERS — ember2.py port (#54)                                        */
+/* ---------------------------------------------------------------------- */
+
+/* Field of rising embers and sparks at dusk over a quiet ground line. */
+
+static uint32_t cinders_hash(uint32_t a, uint32_t b)
+{
+    /* Python _hash(): all uint32, wraps mod 2^32. */
+    uint32_t x = ((a * 0x9E3779B9u) ^ (b * 0x85EBCA6Bu) ^ 0x27D4EB2Fu);
+    x = (x ^ (x >> 16)) * 0x7FEB352Du;
+    return ((x ^ (x >> 15)) * 0x846CA68Bu ^ (x >> 16));
+}
+
+static double cinders_unit(uint32_t a, uint32_t b)
+{
+    return (double)(cinders_hash(a, b) & 16777215u) / 16777216.0;
+}
+
+typedef struct {
+    int   i, stages, max_sz, shape2, peak_col;
+    double vy_ps, per, phase, omega, phi;
+} cinders_spec_t;
+
+/* _GROUPS: (count, stages) pairs. */
+#define CIN_GROUPS_N 5
+#define CIN_HERO3_N 4
+#define CIN_ACCENT_N 8
+
+static const int CIN_HERO3[CIN_HERO3_N] = {0, 1, 2, 30};
+static const int CIN_ACCENT[CIN_ACCENT_N] = {0, 46, 1, 31, 2, 47, 30, 3};
+static const int CIN_HALO3[8][2] = {
+    {-1,-1},{1,-1},{-1,1},{1,1},{-2,0},{2,0},{0,-2},{0,2}
+};
+static const int CIN_CORE3[5][2] = {
+    {0,0},{-1,0},{1,0},{0,-1},{0,1}
+};
+static const int CIN_DOTS2[3][4][2] = {
+    {{0,0},{1,0},{0,1},{1,1}},
+    {{0,0},{0,-1}},
+    {{0,0},{1,0}}
+};
+static const int CIN_DOTS2_N[3] = {4, 2, 2};
+
+static const int CIN_GROUP_CNT[CIN_GROUPS_N]    = {30, 16, 22, 26, 14};
+static const int CIN_GROUP_STAGE[CIN_GROUPS_N]   = {1, 2, 3, 5, 6};
+
+static int cinders_hero_idx(int i)
+{
+    for (int k = 0; k < CIN_HERO3_N; k++) if (CIN_HERO3[k] == i) return k;
+    return -1;
+}
+
+static int cinders_accent_idx(int i)
+{
+    for (int k = 0; k < CIN_ACCENT_N; k++) if (CIN_ACCENT[k] == i) return k;
+    return -1;
+}
+
+/* static specs: 78 embers (30+16+22+26+14 = 108? no — 30+16+22+26+14 = 108) */
+#define CIN_SPECS_N 108
+static cinders_spec_t cinders_specs[CIN_SPECS_N];
+static bool cinders_specs_ready = false;
+
+static void cinders_specs_init(void)
+{
+    if (cinders_specs_ready) return;
+    /* r1..r4 are _unit(i, 1..4) */
+    int i = 0;
+    for (int g_idx = 0; g_idx < CIN_GROUPS_N; g_idx++) {
+        int cnt = CIN_GROUP_CNT[g_idx];
+        int stages = CIN_GROUP_STAGE[g_idx];
+        for (int k = 0; k < cnt; k++) {
+            double r1 = cinders_unit((uint32_t)i, 1u);
+            double r2 = cinders_unit((uint32_t)i, 2u);
+            double r3 = cinders_unit((uint32_t)i, 3u);
+            double r4 = cinders_unit((uint32_t)i, 4u);
+            int max_sz, shape2, peak_col, st_off;
+            double vy_pf, per;
+            int hero_idx = cinders_hero_idx(i);
+            if (hero_idx >= 0) {
+                max_sz = 3; shape2 = 0;
+                vy_pf = 0.25 + 0.10 * r1;
+                per = 6.9 + 0.3 * r2;
+            } else if ((g_idx == 0 && k < 18) || (g_idx == 1 && k < 8)
+                       || (g_idx == 2 && k < 5) || (g_idx == 3 && k < 3)) {
+                max_sz = 2;
+                vy_pf = 0.36 + 0.28 * r1;
+                per = (stages <= 2) ? (4.5 + 3.4 * r2) : (6.6 + 2.0 * r2);
+                if (stages == 1) shape2 = (k % 2 == 0) ? 0 : 2;
+                else shape2 = (i & 1) ? 1 : 2;
+            } else {
+                max_sz = 1; shape2 = 1;
+                if (stages == 1) { vy_pf = 0.64 + 0.14 * r1; per = 4.4 + 1.8 * r2; }
+                else if (stages == 2) { vy_pf = 0.68 + 0.20 * r1; per = 5.8 + 2.5 * r2; }
+                else if (stages == 3) { vy_pf = 0.78 + 0.20 * r1; per = 6.8 + 2.0 * r2; }
+                else if (stages == 5) { vy_pf = 0.88 + 0.18 * r1; per = 7.6 + 1.2 * r2; }
+                else { vy_pf = 0.99 + 0.11 * r1; per = 8.1 + 0.9 * r2; }
+            }
+            int accent_idx = cinders_accent_idx(i);
+            double sub;
+            if (accent_idx >= 0) {
+                sub = accent_idx / 8.0 + 0.03 * (r3 - 0.5); sub -= floor(sub);
+                st_off = 0; peak_col = 3;
+            } else {
+                sub = (double)k / (double)cnt + 0.18 * (r3 - 0.5); sub -= floor(sub);
+                st_off = k % stages;
+                if (stages == 1) peak_col = (k % 2 == 1) ? 1 : 2;
+                else if (stages >= 5) peak_col = (k % 3 == 0) ? 1 : 2;
+                else peak_col = (k % 4 == 0) ? 1 : 2;
+            }
+            double phase = (st_off + sub) * per;
+            double omega = 0.56 + 0.46 * r4;
+            double phi = cinders_unit((uint32_t)i, 5u) * 6.283185307179586;
+            cinders_specs[i] = (cinders_spec_t){i, stages, max_sz, shape2, peak_col,
+                                              vy_pf * 2.0, per, phase, omega, phi};
+            i++;
+        }
+    }
+    cinders_specs_ready = true;
+}
+
+static void gen_cinders(uint8_t *grid, int W, int H, double t)
+{
+    cinders_specs_init();
+    int gy = H - 6; if (gy < 0) gy = 0;
+    for (int y = 0; y < H; y++) {
+        uint8_t fill = (y >= gy) ? 1 : 0;
+        for (int x = 0; x < W; x++) grid[y * W + x] = fill;
+    }
+    if (W < 8 || H < 24) return;
+
+    int top_y = H < 18 ? H : 18;
+    double sx = (double)W / 80.0, sy = (double)H / 120.0;
+
+    for (int i = 0; i < CIN_SPECS_N; i++) {
+        const cinders_spec_t *sp = &cinders_specs[i];
+        int stages = sp->stages, max_sz = sp->max_sz, shape2 = sp->shape2,
+            peak_col = sp->peak_col;
+        double vy_ps = sp->vy_ps, per = sp->per, phase = sp->phase,
+               omega = sp->omega, phi = sp->phi;
+
+        double tot = (t + phase) / per;
+        double cyc_d = floor(tot);
+        int cyc = (int)cyc_d;
+        double u = tot - cyc_d;
+        if (u < 0.04 || u > 0.96) continue;
+        double env = wl_sin(((u - 0.04) / 0.92) * M_PI);
+
+        int st = cyc % stages;
+        int journey = cyc / stages;
+        uint32_t j_seed = (uint32_t)((uint32_t)journey * 0x517CC1B7u);
+        double rx = cinders_unit((uint32_t)(sp->i * 131 + 7), j_seed);
+
+        int xj;
+        if (max_sz == 3) {
+            int lane = cinders_hero_idx(sp->i);
+            int lw = (W - 12) / 4; if (lw < 1) lw = 1;
+            xj = 6 + lane * lw + (int)(rx * lw);
+        } else if (stages == 1) {
+            int zone = (sp->i + journey * 2) % 5;
+            double zw = (W - 6) / 5.0; if (zw < 1.0) zw = 1.0;
+            xj = 3 + (int)(zone * zw + rx * zw);
+        } else if (cinders_unit((uint32_t)(sp->i * 53 + 3), j_seed) < 0.38) {
+            int x14 = (int)(14.0 * sx);
+            xj = (int)(7.0 * sx)
+               + (int)(rx * fmax(1.0, (double)(W - x14)));
+        } else {
+            int n = W - 4; if (n < 1) n = 1;
+            xj = 2 + (int)(rx * n);
+        }
+        /* NOTE: Python used max(1, W - int(14*sx)) for the int case; kept as */
+        /* the same; W-4 path kept equivalent. */
+
+        int eddy = 0;
+        for (int s_idx = 1; s_idx <= st; s_idx++) {
+            eddy += (int)((cinders_unit((uint32_t)(sp->i * 97 + s_idx * 13), j_seed) - 0.5)
+                          * 14.0 * sx);
+        }
+        int x0 = xj + eddy;
+        if (x0 < 2) x0 = 2;
+        if (x0 > W - 3) x0 = W - 3;
+
+        double ry = cinders_unit((uint32_t)(sp->i * 71 + 11), j_seed);
+        double y_base;
+        if (stages == 1) {
+            if (peak_col == 1) y_base = (double)gy + (1.5 - ry * 2.3) * sy;
+            else               y_base = (double)gy + (3.2 - ry * 3.6) * sy;
+        } else {
+            y_base = (double)gy + (2.6 - ry * 3.0) * sy;
+        }
+
+        double y = y_base - (st * 0.94 + (u - 0.04)) * per * vy_ps * sy;
+        int iy = (int)y;
+        if (iy < top_y || iy >= H - 1) continue;
+
+        double sw = wl_sin(t * omega + phi);
+        int dx = (sw > 0.5) ? 1 : (sw < -0.5 ? -1 : 0);
+        int ix = x0 + dx;
+        if (ix < 1) ix = 1;
+        if (ix > W - 2) ix = W - 2;
+
+        double alt = (y / sy - 22.0) / 56.0;
+        if (alt < 0.32) alt = 0.32;
+        if (alt > 1.0) alt = 1.0;
+        double val = env * alt;
+
+        int col;
+        if (peak_col == 3 && val > 0.50) col = 3;
+        else if (peak_col >= 2 && val > 0.44) col = 2;
+        else col = 1;
+
+        if (iy >= gy && col == 1) continue;
+
+        if (col == 3 && max_sz == 3 && val > 0.58 && iy <= H - 4) {
+            for (int k = 0; k < 8; k++) {
+                int xx = ix + CIN_HALO3[k][0], yy = iy + CIN_HALO3[k][1];
+                if (0 <= xx && xx < W && top_y <= yy && yy < H && grid[yy * W + xx] < 1) {
+                    grid[yy * W + xx] = 1;
+                }
+            }
+            for (int k = 0; k < 5; k++) {
+                int xx = ix + CIN_CORE3[k][0], yy = iy + CIN_CORE3[k][1];
+                if (0 <= xx && xx < W && top_y <= yy && yy < H && grid[yy * W + xx] < 3) {
+                    grid[yy * W + xx] = 3;
+                }
+            }
+        } else if (max_sz >= 2 && val > 0.42) {
+            int n = CIN_DOTS2_N[shape2];
+            for (int k = 0; k < n; k++) {
+                int xx = ix + CIN_DOTS2[shape2][k][0], yy = iy + CIN_DOTS2[shape2][k][1];
+                if (0 <= xx && xx < W && top_y <= yy && yy < H && col > grid[yy * W + xx]) {
+                    grid[yy * W + xx] = (uint8_t)col;
+                }
+            }
+        } else if (col > grid[iy * W + ix]) {
+            grid[iy * W + ix] = (uint8_t)col;
+        }
+    }
+}
 /* ---------------------------------------------------------------------- */
 /* CITY — horizon_city.py port (#54)                                   */
 /* ---------------------------------------------------------------------- */
