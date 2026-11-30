@@ -2390,6 +2390,8 @@ static void appearance_apply(void)
     ui_fieldlab_restyle();
     ui_dial_restyle();   /* the dial's number line (#22) */
     ui_quick_restyle();  /* the quick-actions sheet (#24) */
+    ui_compose_restyle();      /* the composer holds TEXT + ICON faces */
+    ui_flavourtext_restyle();  /* the flavour line holds CHROME_S + TEXT  */
 }
 
 /* Soft-key bar shown/hidden (spec §14.9): the content area takes the bar's

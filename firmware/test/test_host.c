@@ -5233,7 +5233,6 @@ static void test_storage_device_sd(void);
 static void test_storage_device_full(void);
 static void test_storage_device_sd_sparse(void);
 
-
 #if !__has_feature(address_sanitizer)
 /* Phase 0 gate (roadmap §4, Work Item 7/Gate): cycle all 23 screens and
  * every face x size Settings offers, then assert the three memory invariants:

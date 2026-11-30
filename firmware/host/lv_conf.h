@@ -33,6 +33,14 @@
 /* ---- font engine -------------------------------------------------- */
 #define LV_USE_TINY_TTF         1           /* stb_truetype, bundled */
 #define LV_TINY_TTF_FILE_SUPPORT 1
+/* Kerning is computed per pair, not cached (decisions.md §<phase-0-gate>).
+ * LVGL 9.4.0's kerning cache comparator returns glyph-index *differences*
+ * through an int8_t (lv_cache_compare_res_t), so any pair whose indices
+ * differ by >127 orders wrongly and the red-black tree becomes inconsistent:
+ * lv_cache's evict path then loops forever on a victim its own rb_find()
+ * cannot find. A cache of 0 takes ttf_get_glyph_pair_kerning_width()'s
+ * direct path — identical widths, no tree. */
+#define LV_TINY_TTF_CACHE_KERNING_CNT 0
 
 /* ---- bidirectional text -------------------------------------------
  * Required for Hebrew chat data: the label draw pass reorders each

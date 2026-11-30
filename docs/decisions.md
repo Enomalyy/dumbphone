@@ -652,3 +652,54 @@ commits on the public mirror (which do contain frames shot from his real chat li
 because that also makes the frames unreproducible — but a chat name or two surviving in an old screenshot is
 acceptable and not worth rewriting published history over. Do not re-raise this as a blocker; do keep writing
 new frames from fixtures, and keep gh-pages frozen (a separate, unchanged rule).
+
+---
+
+## 29. Phase 0 gate: the LVGL kerning cache is off, and the appearance pass now covers
+every page that holds a role face (1/12, leg 3 of the roadmap relay)
+
+Writing `test_mem_budget_and_font_lru` (roadmap §4 Work Item 7/Gate) — 23 screens, then every
+face × size the Settings rings offer, then the three invariants — surfaced two bugs the app could
+not reach by hand and would have reached on the device.
+
+**A. LVGL 9.4.0's tiny_ttf kerning cache corrupts its own red-black tree.** `lv_cache_compare_res_t`
+is `int8_t`, and `tiny_ttf_kerning_cache_compare_cb()` returns *glyph-index differences* rather than a
+sign. Any pair whose indices differ by more than 127 is ordered wrongly (`300 - 100 = 200` → `-56`), and
+a difference of exactly 256 compares *equal*, so `lv_rb_find()` can miss a node that is in the tree.
+`lv_cache`'s add path then evicts forever: `remove_cb()` cannot find the victim, so `cache->size` never
+drops, `get_victim_cb()` hands back the same entry, its `free_cb` runs again — the host test hung after
+256 kerning pairs and drowned in double frees. Diagnosed by sampling the live process (`eu-stack`
+showed `cache_add_internal_no_lock` → `remove_cb` → `lv_rb_find`), then by patching the comparator to a
+sign in the local vendor clone (hang gone, and the frame deltas below proved the cache had been returning
+*wrong* kerning entries). `firmware/vendor/lvgl/` is a gitignored clone, so a patch there would not
+survive a fresh clone.
+
+**Decision: `LV_TINY_TTF_CACHE_KERNING_CNT 0` in both tracked `lv_conf.h` files** (host and device) — the
+cache is not built at all, and `ttf_get_glyph_pair_kerning_width()` takes its own uncached branch, which
+runs the *same* `stbtt_GetGlyphKernAdvance` math. Consequences: correct widths for every pair (three
+frames moved and are named below), no rb tree to corrupt, and ~21 KB of LVGL heap per cached face
+reclaimed (256 entries × entry+node+rb node) — which is what brings the peak under the 512 KB ceiling
+(435,330 B with 8 faces live). Cost: a kern lookup per adjacent glyph pair per text layout instead of a
+hash hit; stb_truetype's kerning lookup is a short binary search, and the device's text layout is not hot
+enough for that to matter. Rejected: shrinking the kerning count (still truncates), patching the vendor
+clone (not reproducible from a clone), and leaving `max_size` at 256 with a bigger LVGL ceiling (hides
+the bug and spends the whole budget).
+
+**B. `appearance_apply()` skipped two pages that hold role faces.** `ui_compose_restyle()` and
+`ui_flavourtext_restyle()` existed but were never called, so after a font change the composer's TEXT/
+ICON labels and the flavour line's CHROME_S labels kept the *old* face pointer. Once the 8-slot LRU
+evicted and `lv_tiny_ttf_destroy()`ed that face, those labels pointed into freed memory — the test
+segfaulted on the next draw. Both calls are now in the pass, in module order after `ui_quick_restyle()`.
+This is a live bug on the device, not a test artifact: change a font in Settings, cycle enough faces to
+evict, open the composer → use-after-free.
+
+**Frames moved (both are the kerning fix, verified by rebuilding with the cache re-enabled: `menu-grid-maps`
+returns byte-identical at 256):** `menu-grid-maps` (272 px, a 20×23 box at 41,99 — the maps pin rasterises
+at a corrected advance), `quick-tap-sound` and `quick-silent` (153 px each, a 26×20 box at 265,166 — the
+speaker/× icon pair). All three rewritten through `golden.sh update`; the other 148 frames re-shot
+byte-identical, so the move is exactly these three. `dp_lv_malloc()` stays PSRAM-tagged per roadmap §4
+item 7, which is why the internal-SRAM assertion reads 0 on the host model.
+
+Measured: `just check` green — test-host 1465 passed (1343 in the ASan build, where this full-app test is
+excluded like the other view tests), test-waha 23, `budget_check` PASS (SRAM +20,173 B, PSRAM +2,386,912 B),
+151 goldens OK, qemu boot `internal_sram_free >= 65536`, S3 + web builds clean.

@@ -146,6 +146,10 @@ void *dp_psram_alloc(dp_mem_subsys_t subsys, size_t bytes)
 
 void *dp_lv_malloc(size_t bytes)
 {
+    /* Roadmap §4 item 7: every LVGL allocation counts against PSRAM on the
+     * model. The chip's ALWAYSINTERNAL=256 rule is applied to *untagged*
+     * allocations (dp_mem_alloc) only; LVGL's heap is the PSRAM working set
+     * the lvgl_heap_max_bytes ceiling measures. */
     return tracked_malloc(bytes, DP_MEM_REGION_PSRAM, DP_MEM_SUBSYS_LVGL);
 }
 

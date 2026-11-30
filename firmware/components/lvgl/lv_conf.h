@@ -48,6 +48,10 @@
 #define LV_USE_TINY_TTF             1
 #define LV_TINY_TTF_FILE_SUPPORT    0
 #define LV_TINY_TTF_CACHE_GLYPH_CNT 128
+/* No kerning cache: LVGL 9.4.0's kerning comparator truncates glyph-index
+ * differences into an int8_t and corrupts its rb tree; 0 takes the direct
+ * (uncached) path with identical widths. See firmware/host/lv_conf.h. */
+#define LV_TINY_TTF_CACHE_KERNING_CNT 0
 
 /* ---- bidirectional text (Hebrew chat data, spec §5) -------------- */
 #define LV_USE_BIDI                 1
