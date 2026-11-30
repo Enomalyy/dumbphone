@@ -18,6 +18,7 @@ enum {
     MSG_ROW_NOTIFY_PREVIEW,
     MSG_ROW_MEDIA_WIFI,
     MSG_ROW_KEEP_MEDIA,
+    MSG_ROW_SOUND,
     N_MSG_ROWS
 };
 
@@ -35,6 +36,7 @@ static menu_item_t g_msg_items[N_MSG_ROWS] = {
     { .label = "Notification previews", .icon = I_BELL, .target = PAGE_NONE },
     { .label = "Media on WiFi", .icon = I_WIFI, .target = PAGE_NONE },
     { .label = "Keep media", .icon = I_ARCHIVE, .target = PAGE_NONE },
+    { .label = "Sounds", .icon = I_VOLUME, .target = PAGE_NONE },
 };
 
 static menu_t g_msg_page = {
@@ -58,6 +60,8 @@ static void refresh(void)
         model_settings()->msg_media_wifi ? "ON" : "OFF";
     g_msg_items[MSG_ROW_KEEP_MEDIA].meta =
         model_settings()->msg_keep_media ? "ON" : "OFF";
+    g_msg_items[MSG_ROW_SOUND].meta =
+        model_settings()->msg_sound ? "ON" : "OFF";
 }
 
 menu_t *ui_messaging_settings_page(void)
@@ -83,6 +87,9 @@ void ui_messaging_settings_activate(uint8_t sel)
         break;
     case MSG_ROW_KEEP_MEDIA:
         model_settings_set_msg_keep_media(!model_settings()->msg_keep_media);
+        break;
+    case MSG_ROW_SOUND:
+        model_settings_set_msg_sound(!model_settings()->msg_sound);
         break;
     }
 }

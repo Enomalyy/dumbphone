@@ -451,6 +451,7 @@ static void test_model_settings(void)
     CHECK(s->msg_notify_preview == true, "settings: factory notify previews on");
     CHECK(s->msg_media_wifi == true, "settings: factory media-on-wifi on");
     CHECK(s->msg_keep_media == true, "settings: factory keep-media on");
+    CHECK(s->msg_sound == true, "settings: factory sound on");
     CHECK(s->menu_style == MODEL_MENU_CAROUSEL, "settings: factory menu carousel");
     CHECK(s->shortcut[4].kind == MODEL_SK_CONTACT && s->shortcut[4].value == 0,
           "settings: factory T9-1 dials contact 0 (Mom)");
@@ -465,6 +466,7 @@ static void test_model_settings(void)
     model_settings_set_msg_notify_preview(false);
     model_settings_set_msg_media_wifi(false);
     model_settings_set_msg_keep_media(false);
+    model_settings_set_msg_sound(false);
     model_settings_set_font(0, 3, 32);   /* Headers  Jersey 32 */
     model_settings_set_font(1, 3, 20);   /* Text     Jersey 20 */
     model_settings_set_font(2, 0, 20);   /* Subtext  VT323  20 */
@@ -489,6 +491,7 @@ static void test_model_settings(void)
     CHECK(s->msg_notify_preview == false, "settings: notify previews round-trip");
     CHECK(s->msg_media_wifi == false, "settings: media-on-wifi round-trip");
     CHECK(s->msg_keep_media == false, "settings: keep-media round-trip");
+    CHECK(s->msg_sound == false, "settings: sound round-trip");
     CHECK(s->fonts[0].face == 3 && s->fonts[0].px == 32,
           "settings: header font round-trip");
     CHECK(s->fonts[1].face == 3 && s->fonts[1].px == 20,
