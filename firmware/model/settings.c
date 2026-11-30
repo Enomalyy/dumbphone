@@ -117,9 +117,9 @@ void model_settings_set_keyboard_lang(uint8_t lang)
 
 void model_settings_set_wallpaper(uint8_t type)
 {
-    if (type >= MODEL_WALLPAPER_COUNT) {
-        return;
-    }
+    /* Retired ids 1..5 (leg 58) are invalid; NONE (0) and the six #54 designs (6..11) are valid. */
+    if (type >= 1 && type < 6) return;
+    if (type >= MODEL_WALLPAPER_COUNT) return;
     g_settings.wallpaper = type;
     save();
 }
@@ -437,6 +437,11 @@ int model_settings_load(void)
                 g_settings.msg_sound = (atoi(val) != 0);
             } else if (strcmp(key, "wallpaper") == 0) {
                 v = atoi(val);
+                if (v >= 1 && v < 6) {
+                    /* Retired in leg 58 (Horizon/Automata/Architecture/Oscilloscope/Pet):
+                     * fall back to NONE honestly. */
+                    v = 0;
+                }
                 if (v >= 0 && v < MODEL_WALLPAPER_COUNT) {
                     g_settings.wallpaper = (uint8_t)v;
                 }

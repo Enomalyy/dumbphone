@@ -49,7 +49,7 @@ typedef enum {
     DISPLAY_MENU_STYLE,       /* CAROUSEL | GRID                */
     DISPLAY_SOFTKEYS,         /* SHOWN | HIDDEN                 */
     DISPLAY_BRIGHTNESS,       /* backlight 100 | 75 | 50 | 25 %  */
-    DISPLAY_WALLPAPER,        /* NONE | HORIZON | AUTOMATA (#31)  */
+    DISPLAY_WALLPAPER,        /* NONE | the six #54 designs (ARABIAN NIGHTS .. BATTLESTATION) */
     DISPLAY_ANIMATION,        /* ON | OFF (#31)                   */
     N_DISPLAY_SETTINGS
 } display_setting_id_t;

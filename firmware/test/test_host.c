@@ -70,23 +70,35 @@ static void test_ui_wallpaper(void)
 {
     CHECK(strcmp(ui_wallpaper_name(UI_WP_NONE), "NONE") == 0,
           "wallpaper: NONE name");
-    CHECK(strcmp(ui_wallpaper_name(UI_WP_HORIZON), "HORIZON") == 0,
-          "wallpaper: HORIZON name");
-    CHECK(strcmp(ui_wallpaper_name(UI_WP_AUTOMATA), "AUTOMATA") == 0,
-          "wallpaper: AUTOMATA name");
-    CHECK(strcmp(ui_wallpaper_name(UI_WP_ARCHITECTURE), "ARCHITECTURE") == 0,
-          "wallpaper: ARCHITECTURE name");
-    CHECK(strcmp(ui_wallpaper_name(UI_WP_OSCILLOSCOPE), "OSCILLOSCOPE") == 0,
-          "wallpaper: OSCILLOSCOPE name");
-    CHECK(strcmp(ui_wallpaper_name(UI_WP_PET), "PET") == 0,
-          "wallpaper: PET name");
     CHECK(strcmp(ui_wallpaper_name(UI_WP_ARABIAN_NIGHTS), "ARABIAN NIGHTS") == 0,
           "wallpaper: ARABIAN NIGHTS name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_CITY), "CITY") == 0,
+          "wallpaper: CITY name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_EMBER), "EMBER") == 0,
+          "wallpaper: EMBER name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_CINDERS), "CINDERS") == 0,
+          "wallpaper: CINDERS name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_SERVERSHED), "SERVERSHED") == 0,
+          "wallpaper: SERVERSHED name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_BATTLESTATION), "BATTLESTATION") == 0,
+          "wallpaper: BATTLESTATION name");
 
-    ui_wallpaper_set(UI_WP_HORIZON);
-    CHECK(ui_wallpaper_get() == UI_WP_HORIZON, "wallpaper: select horizon");
+    /* Retired ids report "NONE". */
+    CHECK(strcmp(ui_wallpaper_name(1), "NONE") == 0, "wallpaper: retired id reports NONE");
+    CHECK(ui_wallpaper_valid(1) == false, "wallpaper: retired id refused");
+    CHECK(ui_wallpaper_valid(5) == false, "wallpaper: retired id refused");
+
+    ui_wallpaper_set(UI_WP_CITY);
+    CHECK(ui_wallpaper_get() == UI_WP_CITY, "wallpaper: select city");
     ui_wallpaper_set(99);   /* out of range: refused */
-    CHECK(ui_wallpaper_get() == UI_WP_HORIZON, "wallpaper: out-of-range refused");
+    CHECK(ui_wallpaper_get() == UI_WP_CITY, "wallpaper: out-of-range refused");
+    ui_wallpaper_set(3);    /* retired: refused */
+    CHECK(ui_wallpaper_get() == UI_WP_CITY, "wallpaper: retired id refused");
+
+    /* Cycling row: NONE -> ARABIAN NIGHTS -> CITY -> EMBER -> CINDERS ->
+     * SERVERSHED -> BATTLESTATION -> NONE. */
+    CHECK(ui_wallpaper_next(UI_WP_NONE) == UI_WP_ARABIAN_NIGHTS, "wallpaper: next NONE");
+    CHECK(ui_wallpaper_next(UI_WP_BATTLESTATION) == UI_WP_NONE, "wallpaper: next battlestation wraps");
 
     ui_wallpaper_set_seed(1234);
     CHECK(ui_wallpaper_seed() == 1234u, "wallpaper: seed pin applied");
@@ -96,10 +108,6 @@ static void test_ui_wallpaper(void)
      * in a row: no LVGL object, no double free, no crash (#31 fix). */
     ui_wallpaper_detach();
     ui_wallpaper_detach();
-
-    /* Set automata without a canvas: must not touch LVGL or crash. */
-    ui_wallpaper_set(UI_WP_AUTOMATA);
-    CHECK(ui_wallpaper_get() == UI_WP_AUTOMATA, "wallpaper: select automata");
 
     /* Tick with no canvas: a no-op that reports zero rects. */
     int rects[4][4];
@@ -658,16 +666,19 @@ static void test_model_settings(void)
     /* Wallpaper (#31): factory NONE; round-trips through storage. */
     CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_NONE,
           "settings: factory wallpaper none");
-    model_settings_set_wallpaper(MODEL_WALLPAPER_HORIZON);
-    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_HORIZON,
-          "settings: wallpaper horizon set");
+    model_settings_set_wallpaper(MODEL_WALLPAPER_CITY);
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_CITY,
+          "settings: wallpaper city set");
     model_settings_set_wallpaper(99);   /* refused */
-    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_HORIZON,
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_CITY,
           "settings: out-of-range wallpaper refused");
+    model_settings_set_wallpaper(3);    /* retired id refused */
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_CITY,
+          "settings: retired wallpaper refused");
     model_settings_save();
     model_settings_reset();
     model_settings_load();
-    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_HORIZON,
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_CITY,
           "settings: wallpaper round-trip");
     model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
     /* Animation toggle (#31): factory ON; round-trips through storage. */

@@ -1,10 +1,9 @@
 /*
- * ui_wallpaper.h — procedural, theme-derived HOME backgrounds (#31).
+ * ui_wallpaper.h — procedural, theme-derived HOME backgrounds (#54).
  *
- * The five write-up types (Horizon / Automata / Architecture / Oscilloscope /
- * Pet) are drawn as a coarse virtual grid at 4 device px per virtual cell
- * (320x480 -> 80x120), never scaled, never interpolated. This file implements
- * the framework + the five generators (Horizon, Automata, Architecture, Oscilloscope, Pet).
+ * The six reference designs (ARABIAN NIGHTS, CITY, EMBER, CINDERS, SERVERSHED,
+ * BATTLESTATION) are drawn as a coarse virtual grid at 4 device px per
+ * virtual cell (320x480 -> 80x120), never scaled, never interpolated.
  *
  * Rules the generator honours:
  *   - Palette comes from UI_ROLE_* only (just check-colours fails the build
@@ -29,21 +28,17 @@
 
 typedef enum {
     UI_WP_NONE = 0,
-    UI_WP_HORIZON = 1,
-    UI_WP_AUTOMATA = 2,
-    UI_WP_ARCHITECTURE = 3,
-    UI_WP_OSCILLOSCOPE = 4,
-    UI_WP_PET = 5,
-    UI_WP_ARABIAN_NIGHTS = 6,   /* #54: approved reference designs (port in progress) */
-    UI_WP_CITY = 7,             /* #54: port complete (horizon_city.py) */
-    UI_WP_EMBER = 8,             /* #54: port complete (automata_ember.py) */
-    UI_WP_CINDERS = 9,           /* #54: port complete (ember2.py) */
-    UI_WP_SERVERSHED = 10,        /* #54: port complete (crib3.py) */
-    UI_WP_BATTLESTATION = 11,     /* #54: port complete (retro_lab.py) */
+    /* retired in leg 58: ids 1..5 (Horizon/Automata/Architecture/Oscilloscope/Pet) are invalid */
+    UI_WP_ARABIAN_NIGHTS = 6,   /* #54: horizon_aurora.py port */
+    UI_WP_CITY = 7,             /* #54: horizon_city.py port */
+    UI_WP_EMBER = 8,             /* #54: automata_ember.py port */
+    UI_WP_CINDERS = 9,           /* #54: ember2.py port */
+    UI_WP_SERVERSHED = 10,      /* #54: crib3.py port */
+    UI_WP_BATTLESTATION = 11,    /* #54: retro_lab.py port */
     UI_WP_COUNT   /* = 12 */
 } ui_wp_type_t;
 
-/* Human names for the picker ("NONE" ... "PET"). */
+/* Human names for the picker ("NONE" ... "BATTLESTATION"). Retired ids report "NONE". */
 const char *ui_wallpaper_name(int type);
 
 /* The selected type (0 = NONE). */
@@ -52,6 +47,12 @@ ui_wp_type_t ui_wallpaper_get(void);
 /* Select a type (invalid values ignored). No-op until a canvas exists —
  * the HOME build attaches one. */
 void ui_wallpaper_set(int type);
+
+/* Is `type` a selectable id? (NONE or the six #54 designs; retired ids are rejected.) */
+bool ui_wallpaper_valid(int type);
+
+/* Next id in the cycling row (NONE -> ... -> BATTLESTATION -> NONE). */
+int ui_wallpaper_next(int type);
 
 /* Attach/reuse the wallpaper canvas as the first child of home_root (behind
  * the widgets). Returns the canvas, or NULL if parent is NULL. Safe to call

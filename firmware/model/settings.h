@@ -128,11 +128,7 @@ typedef struct {
 /* The wallpaper choice (#31): the type id is numerically identical to
  * ui_wallpaper's UI_WP_* (the UI casts at the boundary, like theme). */
 #define MODEL_WALLPAPER_NONE      0
-#define MODEL_WALLPAPER_HORIZON   1
-#define MODEL_WALLPAPER_AUTOMATA  2
-#define MODEL_WALLPAPER_ARCHITECTURE 3
-#define MODEL_WALLPAPER_OSCILLOSCOPE 4
-#define MODEL_WALLPAPER_PET       5
+/* retired in leg 58: ids 1..5 (Horizon/Automata/Architecture/Oscilloscope/Pet) — invalid */
 #define MODEL_WALLPAPER_ARABIAN_NIGHTS 6
 #define MODEL_WALLPAPER_CITY 7
 #define MODEL_WALLPAPER_EMBER 8

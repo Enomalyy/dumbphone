@@ -318,7 +318,7 @@ int main(int argc, char **argv)
     int hold_ms = 0;                /* how long --key presses stay down */
     const char *menu_style = NULL;   /* "carousel" | "grid"         */
     const char *theme_name = NULL;    /* dark|light|amber|slate|mono  */
-    const char *wallpaper_name = NULL;    /* none|horizon|automata (#31) */
+    const char *wallpaper_name = NULL;    /* none|arabian-nights|city|ember|cinders|servershed|battlestation (#54) */
     const char *wallpaper_seed = NULL;    /* golden pin: numeric seed       */
     const char *font_prefs = NULL;    /* "role:face[:px][,role:face[:px]]" */
     const char *data_path = NULL;
@@ -463,7 +463,7 @@ int main(int argc, char **argv)
                     "[--key <name> [N] ...] [--activate N] "
                     "[--swipe up|down|left|right [dist] [y0] ...] [--tap x y ...] "
                     "[--hold <ms>] [--settle N] "
-                    "[--menu-style carousel|grid] [--wallpaper none|horizon|automata|architecture|oscilloscope|pet|arabian-nights|city|ember|cinders|servershed|battlestation] "
+                    "[--menu-style carousel|grid] [--wallpaper none|arabian-nights|city|ember|cinders|servershed|battlestation] "
             "[--wallpaper-seed N] "
                     "[--data <chats.json>] [--transport fixture|waha] "
                     "[--send-test <chat_id> <text>] "
@@ -607,8 +607,7 @@ int main(int argc, char **argv)
     }
     if (wallpaper_name) {
         static const struct { const char *name; int id; } walls[] = {
-            { "none",     0 }, { "horizon",  1 }, { "automata", 2 },
-            { "architecture", 3 }, { "oscilloscope", 4 }, { "pet", 5 },
+            { "none",     0 },
             { "arabian-nights", 6 }, { "city", 7 }, { "ember", 8 }, { "cinders", 9 }, { "servershed", 10 }, { "battlestation", 11 },
         };
         int w = -1;

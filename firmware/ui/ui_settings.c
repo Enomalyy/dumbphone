@@ -88,8 +88,9 @@ static menu_item_t g_disp_items[N_DISPLAY_SETTINGS] = {
      * column is the duty the HAL reports. No glyph yet: the icon set has none
      * that reads as a lamp and #40 re-cuts the font anyway. */
     { .label = "Brightness",  .icon = "",        .target = PAGE_NONE },
-    /* Wallpaper cycles NONE -> HORIZON -> AUTOMATA (#31). The value column
-     * shows the current type; HOME re-wears on the effect. */
+    /* Wallpaper cycles NONE -> ARABIAN NIGHTS -> CITY -> EMBER -> CINDERS ->
+     * SERVERSHED -> BATTLESTATION (#54). The value column shows the current
+     * type; HOME re-wears on the effect. */
     { .label = "Wallpaper",   .icon = "",        .target = PAGE_NONE },
     /* Animation toggles on/off (#31): off = the deterministic date-seeded
      * still, no tick loop at all. */
@@ -351,9 +352,9 @@ ui_setting_effect_t ui_settings_display_activate(uint8_t sel)
         (void)hal_display_set_backlight(s->brightness);
         break;
     case DISPLAY_WALLPAPER:
-        /* Cycles NONE -> HORIZON -> AUTOMATA. The model is the one home for
+        /* Cycles NONE -> the six #54 designs. The model is the one home for
          * the choice; ui_wallpaper_set() writes it through there. */
-        ui_wallpaper_set((s->wallpaper + 1u) % MODEL_WALLPAPER_COUNT);
+        ui_wallpaper_set(ui_wallpaper_next(s->wallpaper));
         refresh_values();
         effect = UI_SETTING_EFFECT_WALLPAPER;
         return effect;

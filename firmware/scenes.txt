@@ -306,21 +306,14 @@ quick-bar-vibrate panel --screen menu --key digit-0 --key down 2 --key right 3 -
 quick-bar-silent  panel --screen menu --key digit-0 --key down 2 --key right 3 --key ok --key back --data fixtures/chats.sample.json
 quick-swipe-close panel --screen menu --key digit-0 --swipe up 200 --data fixtures/chats.sample.json
 
-# Wallpaper picker (#31): Horizon + Automata at 320x480 and one at 240x320,
+# Wallpaper picker (#54): the six approved reference designs at 320x480,
 # all pinned to the same goldens-stable seed so the frames reproduce.
-home-wp-horizon    panel --screen home --data fixtures/chats.sample.json --wallpaper horizon --wallpaper-seed 42
-home-wp-automata   panel --screen home --data fixtures/chats.sample.json --wallpaper automata --wallpaper-seed 42
-home-wp-horizon-240x320 panel --screen home --geom 240x320 --data fixtures/chats.sample.json --wallpaper horizon --wallpaper-seed 42
-home-wp-horizon-light  panel --screen home --theme light --data fixtures/chats.sample.json --wallpaper horizon --wallpaper-seed 42
 # Settings > Storage (issue #50): the device model's honest numbers on a
 # canonical list page. The FILL row is a dev action — these three scenes
 # show the empty page, the absent SD, and the full-flash state.
 settings-storage        panel --screen storage
 storage-sd-absent       panel --screen storage --sd-present 0
 storage-full            panel --screen storage --flash-size 4096 --key down 4 --key ok 3
-home-wp-architecture  panel --screen home --data fixtures/chats.sample.json --wallpaper architecture --wallpaper-seed 42
-home-wp-oscilloscope  panel --screen home --data fixtures/chats.sample.json --wallpaper oscilloscope --wallpaper-seed 42
-home-wp-pet  panel --screen home --data fixtures/chats.sample.json --wallpaper pet --wallpaper-seed 42
 home-wp-arabian-nights   panel --screen home --data fixtures/chats.sample.json --wallpaper arabian-nights --wallpaper-seed 42
 home-wp-city    panel --screen home --data fixtures/chats.sample.json --wallpaper city --wallpaper-seed 42
 home-wp-ember   panel --screen home --data fixtures/chats.sample.json --wallpaper ember --wallpaper-seed 42
