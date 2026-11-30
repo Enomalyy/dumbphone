@@ -51,6 +51,7 @@
 #define I_VOLUME_OFF u8"\uF6A9"   /* volume-xmark (no sound)  */
 #define I_PHONE_VIBR u8"\uF3CD"   /* mobile-screen-button (vibration) */
 #define I_BELL_OFF   u8"\uF1F6"   /* bell-slash (do not disturb) */
+#define I_BELL       u8"\uF0F3"   /* bell (popup previews)            */
 #define I_WIFI       u8"\uF1EB"   /* wifi                 */
 #define I_TORCH      u8"\uF0EB"   /* lightbulb (torch)    */
 #define I_MOON       u8"\u23FE"   /* moon (sleep)         */

@@ -115,6 +115,7 @@ typedef struct {
     uint8_t volume;                  /* media/ringer volume percent, 0..100 */
     bool    softkeys;                /* action bar shown   */
     bool    msg_read_receipts;       /* #30: WhatsApp read receipts */
+    bool    msg_notify_preview;      /* #30: notification popup previews */
     model_font_pref_t fonts[MODEL_SETTINGS_FONT_ROLES];
     model_shortcut_t shortcut[MODEL_SETTINGS_SHORTCUT_N];
     uint8_t wallpaper;                   /* model_wallpaper_t (0 = NONE) */
@@ -167,6 +168,7 @@ void model_settings_set_volume(uint8_t percent);
 void model_settings_set_softkeys(bool shown);
 /* #30: the Messaging settings page's toggle. Out-of-range impossible; saves. */
 void model_settings_set_msg_read_receipts(bool on);
+void model_settings_set_msg_notify_preview(bool on);
 void model_settings_set_font(int role, uint8_t face, uint8_t px);
 
 /** Assign a shortcut slot (issue #23). Out-of-range slots, kinds, page

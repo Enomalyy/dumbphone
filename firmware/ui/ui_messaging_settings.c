@@ -15,6 +15,7 @@
 /* Row enum — value rows. */
 enum {
     MSG_ROW_READ_RECEIPTS = 0,
+    MSG_ROW_NOTIFY_PREVIEW,
     N_MSG_ROWS
 };
 
@@ -29,6 +30,7 @@ static const keymap_t km_msg = {
 
 static menu_item_t g_msg_items[N_MSG_ROWS] = {
     { .label = "Read receipts", .icon = I_COMMENT, .target = PAGE_NONE },
+    { .label = "Notification previews", .icon = I_BELL_OFF, .target = PAGE_NONE },
 };
 
 static menu_t g_msg_page = {
@@ -46,6 +48,8 @@ static void refresh(void)
 {
     g_msg_items[MSG_ROW_READ_RECEIPTS].meta =
         model_settings()->msg_read_receipts ? "ON" : "OFF";
+    g_msg_items[MSG_ROW_NOTIFY_PREVIEW].meta =
+        model_settings()->msg_notify_preview ? "ON" : "OFF";
 }
 
 menu_t *ui_messaging_settings_page(void)
@@ -62,6 +66,9 @@ void ui_messaging_settings_activate(uint8_t sel)
     switch (sel) {
     case MSG_ROW_READ_RECEIPTS:
         model_settings_set_msg_read_receipts(!model_settings()->msg_read_receipts);
+        break;
+    case MSG_ROW_NOTIFY_PREVIEW:
+        model_settings_set_msg_notify_preview(!model_settings()->msg_notify_preview);
         break;
     }
 }
