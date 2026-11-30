@@ -91,9 +91,9 @@ uint32_t ui_wallpaper_seed(void);
 /* Test/diagnostic hook: draw a #54 design into a caller-supplied `w * h`
  * virtual grid (palette indices 0..3) at `t` seconds, or return the 32-bit
  * grid hash of the canonical 80x120 render. Parity seam for the port. */
-void ui_wallpaper_render_grid(int type, uint8_t *grid, int w, int h, double t);
-uint32_t ui_wallpaper_grid_hash(double t, uint32_t seed);
-uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed);
+void ui_wallpaper_render_grid(int type, uint8_t *grid, int w, int h, float t);
+uint32_t ui_wallpaper_grid_hash(float t, uint32_t seed);
+uint32_t ui_wallpaper_grid_hash_type(int type, float t, uint32_t seed);
 
 /* Pin the seed instead of the date-derived one (the golden scenes use this;
  * the device and the demo keep the date). 0 restores the date seed. */

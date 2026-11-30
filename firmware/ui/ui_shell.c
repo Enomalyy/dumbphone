@@ -2012,14 +2012,60 @@ static void chain_fallbacks(lv_font_t *base, const lv_font_t *builtin, int px)
  * three roles, five faces — a long test session converges well inside this
  * bound, and the S3 build ships the default faces only until Settings moves
  * them. */
-/* 5 faces x 6 sizes for role faces, plus softkey faces = ~35 (#16). */
-#define FONT_CACHE_MAX 40
+/* 8-slot LRU (roadmap §4 item 5 / issue #16): 5 faces x 6 sizes x 3 roles
+ * is ~90 combinations, but at any instant only a handful are live. Faces
+ * currently bound to the three role globals or the current soft-key face
+ * are never evicted. The baked Pixelify 16 face is a static descriptor,
+ * never cached. */
+#define FONT_CACHE_MAX 8
 static struct {
     lv_font_t *font;
     uint8_t    face;
     uint8_t    px;
+    uint32_t   last_used_seq;
 } g_font_cache[FONT_CACHE_MAX];
 static int g_font_cache_n = 0;
+static uint32_t g_font_cache_seq = 0;
+
+/* The bound soft-key face, recorded by softkey_face() itself — compared here
+ * rather than resolving it, because resolving re-enters role_face() -> the
+ * cache -> font_cache_evict() (a recursion if the cache is full). */
+static lv_font_t *g_bound_softkey;
+
+/* A face is "bound" when it backs the three role faces, the baked subtext
+ * descriptor, or the soft-key face right now — none of those is evictable. */
+static bool font_is_bound(const lv_font_t *f)
+{
+    if (f == (const lv_font_t *)f_title) return true;
+    if (f == (const lv_font_t *)f_body_l) return true;
+    if (f == (const lv_font_t *)f_body_m) return true;
+    if (f == (const lv_font_t *)&body_m_copy) return true;
+    if (f == (const lv_font_t *)g_bound_softkey) return true;
+    return false;
+}
+
+static void font_cache_evict(void)
+{
+    int victim = -1;
+    uint32_t oldest = UINT32_MAX;
+    for (int i = 0; i < g_font_cache_n; i++) {
+        if (font_is_bound(g_font_cache[i].font)) continue;
+        uint32_t seq = g_font_cache[i].last_used_seq;
+        if (seq < oldest) { oldest = seq; victim = i; }
+    }
+    if (victim < 0) return;      /* everything is bound: leave the slot in place */
+    lv_font_t *dead = g_font_cache[victim].font;
+    g_font_cache[victim] = g_font_cache[--g_font_cache_n];
+    /* The dead face is a tiny_ttf allocation: free it. (The baked
+     * Pixelify descriptor is never in the cache.) */
+    lv_tiny_ttf_destroy(dead);
+}
+
+/* Live cached faces, for the host test (test_mem_budget_and_font_lru). */
+int ui_shell_font_cache_live(void)
+{
+    return g_font_cache_n;
+}
 
 static const lv_font_t *role_builtin(ui_font_role_t role)
 {
@@ -2038,6 +2084,7 @@ static lv_font_t *role_face(ui_font_role_t role, uint8_t face, uint8_t px)
 {
     for (int i = 0; i < g_font_cache_n; i++) {
         if (g_font_cache[i].face == face && g_font_cache[i].px == px) {
+            g_font_cache[i].last_used_seq = ++g_font_cache_seq;
             return g_font_cache[i].font;
         }
     }
@@ -2058,15 +2105,20 @@ static lv_font_t *role_face(ui_font_role_t role, uint8_t face, uint8_t px)
         chain_fallbacks(f, role_builtin(role), px);
     }
 
-    if (g_font_cache_n < FONT_CACHE_MAX) {
-        g_font_cache[g_font_cache_n].font = f;
-        g_font_cache[g_font_cache_n].face = face;
-        g_font_cache[g_font_cache_n].px   = px;
-        g_font_cache_n++;
-    } else {
-        printf("ui_shell: font cache full (%d) — face %s %d px not cached\n",
-               FONT_CACHE_MAX, ui_face_short((ui_face_t)face), px);
+    if (g_font_cache_n >= FONT_CACHE_MAX) {
+        font_cache_evict();
+        if (g_font_cache_n >= FONT_CACHE_MAX) {
+            /* Everything in the cache is bound — nothing is evictable. */
+            printf("ui_shell: font cache full (%d) — face %s %d px not cached\n",
+                   FONT_CACHE_MAX, ui_face_short((ui_face_t)face), px);
+            return f;
+        }
     }
+    g_font_cache[g_font_cache_n].font = f;
+    g_font_cache[g_font_cache_n].face = face;
+    g_font_cache[g_font_cache_n].px   = px;
+    g_font_cache[g_font_cache_n].last_used_seq = ++g_font_cache_seq;
+    g_font_cache_n++;
     return f;
 }
 
@@ -2140,7 +2192,8 @@ static lv_font_t *softkey_face(void)
         px = fit > 8 ? fit : 8;
     }
     lv_font_t *f = role_face(UI_FONT_HEADER, p.face, px);
-    return f ? f : f_chrome;
+    g_bound_softkey = f ? f : f_chrome;
+    return g_bound_softkey;
 }
 
 lv_font_t *ui_font_icon(void)     { return f_icon; }

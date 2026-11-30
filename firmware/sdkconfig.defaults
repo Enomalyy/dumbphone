@@ -24,3 +24,10 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 
 # Panics decoded to UART, then halt (readable in `idf.py qemu monitor`).
 CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y
+
+# PSRAM layout/speed (roadmap §4 item 2): 80 MHz, tiny internal threshold,
+# 64 KB internal reserve so Wi-Fi/LWIP/mbedTLS keep SRAM headroom.
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=256
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=65536
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y

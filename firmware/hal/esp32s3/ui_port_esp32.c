@@ -72,15 +72,16 @@ int ui_port_init(void)
     panel_w = info.width;
     panel_h = info.height;
 
-    size_t bytes = (size_t)panel_w * panel_h * 2;   /* RGB565, 2 bytes/px */
+    /* Fixed 48-line partial buffer (320*48*2 = 30,720 B) in internal DMA SRAM
+     * (roadmap §4 item 3: kills the 307,200 B PSRAM full-frame draw buffer).
+     * LVGL renders into it in partial mode and hands dirty rectangles to the
+     * backend's own bounce buffer, so only this one needs internal memory. */
+    size_t line_count = 48;
+    size_t bytes = (size_t)panel_w * line_count * 2;   /* RGB565, 2 bytes/px */
 
-    /* The draw buffer must come from PSRAM: a full frame does not fit in
-     * internal RAM, and the display backend's DMA reads from its own buffer, so
-     * this one only has to hold LVGL's drawing. If PSRAM is missing the seam
-     * fails loudly rather than shrinking its own contract. */
-    draw_buf = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+    draw_buf = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     if (!draw_buf) {
-        ESP_LOGE(TAG, "draw buffer: %zu bytes in PSRAM failed", bytes);
+        ESP_LOGE(TAG, "draw buffer: %zu bytes in internal DMA SRAM failed", bytes);
         return -1;
     }
 
@@ -90,8 +91,8 @@ int ui_port_init(void)
                            LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(port_display, ui_port_flush);
 
-    ESP_LOGI(TAG, "port: %dx%d bpp=%d, draw buffer %zu bytes (PSRAM)",
-            panel_w, panel_h, info.bpp, bytes);
+    ESP_LOGI(TAG, "port: %dx%d bpp=%d, draw buffer %zu bytes (%zu lines, internal DMA)",
+            panel_w, panel_h, info.bpp, bytes, line_count);
     return 0;
 }
 

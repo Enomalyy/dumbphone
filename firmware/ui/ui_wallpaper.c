@@ -60,7 +60,7 @@ static int cell_w(int w) { return w / WL_CELL_PX; }
 static int cell_h(int h) { return h / WL_CELL_PX; }
 
 /* ---------------------------------------------------------------------- */
-/* #54 shared integer grid helpers (Q1.15 sine table, grid hash)        */
+/* #54 shared integer grid helpers (Q1.15f sine table, grid hash)        */
 /* ---------------------------------------------------------------------- */
 
 static uint32_t wl_hash(uint32_t a, uint32_t b)
@@ -79,30 +79,30 @@ static void wl_sin_init(void)
 {
     if (s_sin_ready) return;
     for (int i = 0; i < WL_SIN_N; i++) {
-        s_sin[i] = (int16_t)floor(sin(2.0 * M_PI * (double)i / (double)WL_SIN_N) * 32767.0 + 0.5);
+        s_sin[i] = (int16_t)floorf(sinf(2.0f * 3.14159265358979323846f * (float)i / (float)WL_SIN_N) * 32767.0f + 0.5f);
     }
     s_sin_ready = true;
 }
 
-/* 256-entry signed Q1.15 sine table lookup (the Python's _sin, identical). */
-static double wl_sin(double x)
+/* 256-entry signed Q1.15f sine table lookup (the Python's _sin, identical). */
+static float wl_sin(float x)
 {
     wl_sin_init();
-    double w = fmod(x, 2.0 * M_PI);
-    if (w < 0.0) w += 2.0 * M_PI;
-    uint32_t idx = (uint32_t)(w * (WL_SIN_N / (2.0 * M_PI))) & 0xFFu;
-    return (double)s_sin[idx] / 32767.0;
+    float w = fmodf(x, 6.28318530717958647692f);
+    if (w < 0.0f) w += 6.28318530717958647692f;
+    uint32_t idx = (uint32_t)(w * (WL_SIN_N / 6.28318530717958647692f)) & 0xFFu;
+    return (float)s_sin[idx] / 32767.0f;
 }
 
-static double wl_cos(double x) { return wl_sin(x + M_PI / 2.0); }
+static float wl_cos(float x) { return wl_sin(x + 1.57079632679489661923f); }
 
 /* Python _ramp(): 4-level dither ramp (0..3). */
-static int wl_ramp(double v, double b)
+static int wl_ramp(float v, float b)
 {
-    if (v <= 0.0) return 0;
-    if (v < 1.0) return (v > b) ? 1 : 0;
-    if (v < 2.0) return (v - 1.0 > b) ? 2 : 1;
-    return (v - 2.0 > b) ? 3 : 2;
+    if (v <= 0.0f) return 0;
+    if (v < 1.0f) return (v > b) ? 1 : 0;
+    if (v < 2.0f) return (v - 1.0f > b) ? 2 : 1;
+    return (v - 2.0f > b) ? 3 : 2;
 }
 
 static const int WL_BAYER[4][4] = {
@@ -126,27 +126,27 @@ static uint32_t wl_grid_hash(const uint8_t *grid, int w, int h)
 /* ---------------------------------------------------------------------- */
 
 #define AUR_FAR 3
-static const double AUR_FAR_P[AUR_FAR][4] = {
-    {16.0, 56.0, 0.70, 0.56}, {47.0, 63.0, 0.62, 0.72}, {69.0, 54.0, 0.55, 0.80}
+static const float AUR_FAR_P[AUR_FAR][4] = {
+    {16.0f, 56.0f, 0.70f, 0.56f}, {47.0f, 63.0f, 0.62f, 0.72f}, {69.0f, 54.0f, 0.55f, 0.80f}
 };
 #define AUR_MID 3
-static const double AUR_MID_P[AUR_MID][4] = {
-    {7.0, 74.0, 0.68, 0.50}, {39.0, 66.0, 0.54, 0.60}, {73.0, 71.0, 0.56, 0.72}
+static const float AUR_MID_P[AUR_MID][4] = {
+    {7.0f, 74.0f, 0.68f, 0.50f}, {39.0f, 66.0f, 0.54f, 0.60f}, {73.0f, 71.0f, 0.56f, 0.72f}
 };
 
 /* returns (best y, best peak x0, best peak y0) for the best-matching layer. */
-static void gen_city(uint8_t *grid, int W, int H, double t);
-static void gen_ember(uint8_t *grid, int W, int H, double t);
-static void gen_cinders(uint8_t *grid, int W, int H, double t);
-static void gen_servershed(uint8_t *grid, int W, int H, double t);
-static void gen_battlestation(uint8_t *grid, int W, int H, double t);
-static void aur_ridge(double xx, const double peaks[][4], int n, double freq,
-                      double (*fn)(double), double *out_y, double *out_x0, double *out_y0)
+static void gen_city(uint8_t *grid, int W, int H, float t);
+static void gen_ember(uint8_t *grid, int W, int H, float t);
+static void gen_cinders(uint8_t *grid, int W, int H, float t);
+static void gen_servershed(uint8_t *grid, int W, int H, float t);
+static void gen_battlestation(uint8_t *grid, int W, int H, float t);
+static void aur_ridge(float xx, const float peaks[][4], int n, float freq,
+                      float (*fn)(float), float *out_y, float *out_x0, float *out_y0)
 {
-    double best = 999.0;
-    double win_x0 = peaks[0][0], win_y0 = peaks[0][1];
+    float best = 999.0f;
+    float win_x0 = peaks[0][0], win_y0 = peaks[0][1];
     for (int i = 0; i < n; i++) {
-        double hy = peaks[i][1] + fabs(xx - peaks[i][0]) * (xx < peaks[i][0] ? peaks[i][2] : peaks[i][3])
+        float hy = peaks[i][1] + fabsf(xx - peaks[i][0]) * (xx < peaks[i][0] ? peaks[i][2] : peaks[i][3])
                     + fn(xx * freq + peaks[i][0]);
         if (hy < best) { best = hy; win_x0 = peaks[i][0]; win_y0 = peaks[i][1]; }
     }
@@ -156,128 +156,128 @@ static void aur_ridge(double xx, const double peaks[][4], int n, double freq,
 /* Stack budget: ESP32-S3's ui_task runs on an 8,192 B FreeRTOS stack
  * (main/main.c). The 9 original double[160] column arrays alone were 11,520 B
  * (3.3 KB over the entire task stack); with hoisted per-column trig terms the
- * scratch is 16 * 160 * 8 = 20,480 B. Keeping it in file-static DP_BIG_BSS
- * puts it in PSRAM on S3 (0 B stack, 0 B internal SRAM); wallpapers are only
- * ever drawn from the single UI thread. */
+ * scratch is 16 * 160 * 4 = 10,240 B now (float, roadmap §4 item 6). Keeping
+ * it in file-static DP_BIG_BSS puts it in PSRAM on S3 (0 B stack, 0 B internal
+ * SRAM); wallpapers are only ever drawn from the single UI thread. */
 #define AUR_MAX_W 160
 static DP_BIG_BSS struct {
-    double xx[AUR_MAX_W];
-    double hl[AUR_MAX_W];
-    double lake_y[AUR_MAX_W];
-    double lake_mod[AUR_MAX_W];
-    double m_y[AUR_MAX_W], m_x0[AUR_MAX_W], m_y0[AUR_MAX_W];
-    double f_y[AUR_MAX_W], f_x0[AUR_MAX_W], f_y0[AUR_MAX_W];
-    double h1[AUR_MAX_W], base_y1[AUR_MAX_W], ray1[AUR_MAX_W], mod1[AUR_MAX_W];
-    double base_y2[AUR_MAX_W], ray2[AUR_MAX_W];
+    float xx[AUR_MAX_W];
+    float hl[AUR_MAX_W];
+    float lake_y[AUR_MAX_W];
+    float lake_mod[AUR_MAX_W];
+    float m_y[AUR_MAX_W], m_x0[AUR_MAX_W], m_y0[AUR_MAX_W];
+    float f_y[AUR_MAX_W], f_x0[AUR_MAX_W], f_y0[AUR_MAX_W];
+    float h1[AUR_MAX_W], base_y1[AUR_MAX_W], ray1[AUR_MAX_W], mod1[AUR_MAX_W];
+    float base_y2[AUR_MAX_W], ray2[AUR_MAX_W];
 } s_aur;
 
-static void gen_aurora(uint8_t *grid, int W, int H, double t)
+static void gen_aurora(uint8_t *grid, int W, int H, float t)
 {
     if (W <= 0 || H <= 0) return;
     if (W > AUR_MAX_W) {
         memset(grid, 0, (size_t)W * (size_t)H);
         return;
     }
-    double sx = (double)W / 80.0, sy = (double)H / 120.0;
+    float sx = (float)W / 80.0f, sy = (float)H / 120.0f;
 
     for (int x = 0; x < W; x++) {
-        double xx = (double)x / sx;
-        double tree = 1.6 * fabs(wl_sin(xx * 1.15));
-        double hl_l = xx < 27.0 ? (90.0 + pow(xx / 25.0, 1.7) * 16.0 + tree) : 999.0;
-        double hl_r = xx > 53.0 ? (89.0 + pow((80.0 - xx) / 24.0, 1.7) * 16.0 + tree) : 999.0;
+        float xx = (float)x / sx;
+        float tree = 1.6f * fabsf(wl_sin(xx * 1.15f));
+        float hl_l = xx < 27.0f ? (90.0f + powf(xx / 25.0f, 1.7f) * 16.0f + tree) : 999.0f;
+        float hl_r = xx > 53.0f ? (89.0f + powf((80.0f - xx) / 24.0f, 1.7f) * 16.0f + tree) : 999.0f;
         s_aur.xx[x] = xx;
-        s_aur.hl[x] = fmin(hl_l, hl_r);
-        s_aur.lake_y[x] = 100.0 + 0.8 * wl_sin(xx * 0.09);
-        s_aur.lake_mod[x] = 0.55 + 0.60 * (0.55 + 0.45 * wl_sin(xx * 0.12 - t * 0.34));
-        aur_ridge(xx, AUR_MID_P, AUR_MID, 0.21, wl_sin, &s_aur.m_y[x], &s_aur.m_x0[x], &s_aur.m_y0[x]);
-        aur_ridge(xx, AUR_FAR_P, AUR_FAR, 0.19, wl_cos, &s_aur.f_y[x], &s_aur.f_x0[x], &s_aur.f_y0[x]);
-        s_aur.h1[x] = 15.5 + 5.5 * wl_sin(xx * 0.12 - t * 0.24);
-        s_aur.base_y1[x] = 49.0 + 5.0 * wl_sin(xx * 0.075 - t * 0.30) + 2.3 * wl_cos(xx * 0.16 + t * 0.20);
-        s_aur.ray1[x] = 0.52 + 0.48 * wl_sin(xx * 0.48 - t * 0.52 + 1.5 * wl_sin(xx * 0.11 + t * 0.22));
-        s_aur.mod1[x] = 0.78 + 0.22 * wl_sin(xx * 0.09 - t * 0.36 + 1.0);
-        if (xx < 50.0) {
-            s_aur.base_y2[x] = 36.5 + 3.5 * wl_sin(xx * 0.11 + t * 0.26 + 2.0);
-            s_aur.ray2[x] = 0.45 + 0.55 * (0.5 + 0.5 * wl_sin(xx * 0.58 + t * 0.42));
+        s_aur.hl[x] = fminf(hl_l, hl_r);
+        s_aur.lake_y[x] = 100.0f + 0.8f * wl_sin(xx * 0.09f);
+        s_aur.lake_mod[x] = 0.55f + 0.60f * (0.55f + 0.45f * wl_sin(xx * 0.12f - t * 0.34f));
+        aur_ridge(xx, AUR_MID_P, AUR_MID, 0.21f, wl_sin, &s_aur.m_y[x], &s_aur.m_x0[x], &s_aur.m_y0[x]);
+        aur_ridge(xx, AUR_FAR_P, AUR_FAR, 0.19f, wl_cos, &s_aur.f_y[x], &s_aur.f_x0[x], &s_aur.f_y0[x]);
+        s_aur.h1[x] = 15.5f + 5.5f * wl_sin(xx * 0.12f - t * 0.24f);
+        s_aur.base_y1[x] = 49.0f + 5.0f * wl_sin(xx * 0.075f - t * 0.30f) + 2.3f * wl_cos(xx * 0.16f + t * 0.20f);
+        s_aur.ray1[x] = 0.52f + 0.48f * wl_sin(xx * 0.48f - t * 0.52f + 1.5f * wl_sin(xx * 0.11f + t * 0.22f));
+        s_aur.mod1[x] = 0.78f + 0.22f * wl_sin(xx * 0.09f - t * 0.36f + 1.0f);
+        if (xx < 50.0f) {
+            s_aur.base_y2[x] = 36.5f + 3.5f * wl_sin(xx * 0.11f + t * 0.26f + 2.0f);
+            s_aur.ray2[x] = 0.45f + 0.55f * (0.5f + 0.5f * wl_sin(xx * 0.58f + t * 0.42f));
         }
     }
 
     for (int y = 0; y < H; y++) {
-        double yy = (double)y / sy;
+        float yy = (float)y / sy;
         uint8_t *row = &grid[y * W];
-        if (yy < 18.0) {
+        if (yy < 18.0f) {
             memset(row, 0, (size_t)W);
             continue;
         }
         const int *b_row = WL_BAYER[y & 3];
         for (int x = 0; x < W; x++) {
-            double xx = s_aur.xx[x];
-            double b = (b_row[x & 3] + 0.5) / 16.0;
+            float xx = s_aur.xx[x];
+            float b = (b_row[x & 3] + 0.5f) / 16.0f;
             if (yy >= s_aur.hl[x]) {
-                row[x] = (yy - s_aur.hl[x] < 1.1 && b < 0.6) ? 1 : 0;
+                row[x] = (yy - s_aur.hl[x] < 1.1f && b < 0.6f) ? 1 : 0;
                 continue;
             }
             if (yy >= s_aur.lake_y[x]) {
-                double depth = (yy - s_aur.lake_y[x]) / 20.0;
-                double rip = wl_sin(yy * 1.5 - t * 0.78 + xx * 0.14);
-                double v = (1.0 - depth * 0.82) * (s_aur.lake_mod[x] + 0.38 * rip);
-                if (fabs(xx - 63.2) < 3.0 && rip > 0.25 && depth < 0.55) v += 1.0;
-                row[x] = (uint8_t)wl_ramp(fmin(2.45, fmax(0.0, v)), b);
+                float depth = (yy - s_aur.lake_y[x]) / 20.0f;
+                float rip = wl_sin(yy * 1.5f - t * 0.78f + xx * 0.14f);
+                float v = (1.0f - depth * 0.82f) * (s_aur.lake_mod[x] + 0.38f * rip);
+                if (fabsf(xx - 63.2f) < 3.0f && rip > 0.25f && depth < 0.55f) v += 1.0f;
+                row[x] = (uint8_t)wl_ramp(fminf(2.45f, fmaxf(0.0f, v)), b);
                 continue;
             }
             if (yy >= s_aur.m_y[x]) {
-                double dy = yy - s_aur.m_y[x];
-                double mist = fmax(0.0, (yy - 94.5) * 0.22);
-                bool lit = xx >= s_aur.m_x0[x] + 2.0 * wl_sin((yy - s_aur.m_y0[x]) * 0.15 + s_aur.m_x0[x]) + (yy - s_aur.m_y0[x]) * 0.14;
-                double v = lit ? (1.95 - dy * 0.05 - mist) : (0.42 - dy * 0.025);
-                row[x] = (dy < 1.1) ? (lit ? 2 : 1) : (uint8_t)wl_ramp(fmax(lit ? 0.08 : 0.0, v), b);
+                float dy = yy - s_aur.m_y[x];
+                float mist = fmaxf(0.0f, (yy - 94.5f) * 0.22f);
+                bool lit = xx >= s_aur.m_x0[x] + 2.0f * wl_sin((yy - s_aur.m_y0[x]) * 0.15f + s_aur.m_x0[x]) + (yy - s_aur.m_y0[x]) * 0.14f;
+                float v = lit ? (1.95f - dy * 0.05f - mist) : (0.42f - dy * 0.025f);
+                row[x] = (dy < 1.1f) ? (lit ? 2 : 1) : (uint8_t)wl_ramp(fmaxf(lit ? 0.08f : 0.0f, v), b);
                 continue;
             }
             if (yy >= s_aur.f_y[x]) {
-                double dy = yy - s_aur.f_y[x];
-                double mist = fmax(0.0, (yy - (s_aur.m_y[x] - 5.0)) * 0.24);
-                bool lit = xx >= s_aur.f_x0[x] - (yy - s_aur.f_y0[x]) * 0.12 + 1.5 * wl_sin((yy - s_aur.f_y0[x]) * 0.16);
-                row[x] = (dy < 1.0) ? (lit ? 2 : 1)
-                    : (uint8_t)wl_ramp(fmax(0.0, (lit ? (1.42 - dy * 0.04) : (0.62 - dy * 0.03)) - mist), b);
+                float dy = yy - s_aur.f_y[x];
+                float mist = fmaxf(0.0f, (yy - (s_aur.m_y[x] - 5.0f)) * 0.24f);
+                bool lit = xx >= s_aur.f_x0[x] - (yy - s_aur.f_y0[x]) * 0.12f + 1.5f * wl_sin((yy - s_aur.f_y0[x]) * 0.16f);
+                row[x] = (dy < 1.0f) ? (lit ? 2 : 1)
+                    : (uint8_t)wl_ramp(fmaxf(0.0f, (lit ? (1.42f - dy * 0.04f) : (0.62f - dy * 0.03f)) - mist), b);
                 continue;
             }
-            double d_moon = (xx - 63.2) * (xx - 63.2) + (yy - 25.5) * (yy - 25.5);
-            double d_cut = (xx - 65.1) * (xx - 65.1) + (yy - 24.8) * (yy - 24.8);
-            if (d_moon <= 17.5 && d_cut > 15.2) {
-                row[x] = (d_moon <= 11.5 && d_cut > 18.8) ? 3 : 2;
+            float d_moon = (xx - 63.2f) * (xx - 63.2f) + (yy - 25.5f) * (yy - 25.5f);
+            float d_cut = (xx - 65.1f) * (xx - 65.1f) + (yy - 24.8f) * (yy - 24.8f);
+            if (d_moon <= 17.5f && d_cut > 15.2f) {
+                row[x] = (d_moon <= 11.5f && d_cut > 18.8f) ? 3 : 2;
                 continue;
             }
-            double val = 0.0;
-            double h1 = s_aur.h1[x];
-            double dy1 = s_aur.base_y1[x] - yy;
-            if (-2.4 < dy1 && dy1 < h1) {
-                double ray1 = s_aur.ray1[x];
-                double prof1 = dy1 < 0.0 ? exp(-0.55 * dy1 * dy1) : pow(1.0 - dy1 / h1, 1.4);
-                val = (prof1 * (0.48 + 0.52 * ray1) + 0.72 * exp(-pow((dy1 - 0.8) / 1.7, 2.0)) * ray1)
-                      * s_aur.mod1[x] * 2.55;
+            float val = 0.0f;
+            float h1 = s_aur.h1[x];
+            float dy1 = s_aur.base_y1[x] - yy;
+            if (-2.4f < dy1 && dy1 < h1) {
+                float ray1 = s_aur.ray1[x];
+                float prof1 = dy1 < 0.0f ? expf(-0.55f * dy1 * dy1) : powf(1.0f - dy1 / h1, 1.4f);
+                val = (prof1 * (0.48f + 0.52f * ray1) + 0.72f * expf(-powf((dy1 - 0.8f) / 1.7f, 2.0f)) * ray1)
+                      * s_aur.mod1[x] * 2.55f;
             }
-            if (xx < 50.0) {
-                double dy2 = s_aur.base_y2[x] - yy;
-                if (-2.0 < dy2 && dy2 < 11.5) {
-                    double tap = fmin(1.0, (50.0 - xx) / 13.0) * fmin(1.0, fmax(0.0, (yy - 18.5) / 5.0));
-                    double prof2 = dy2 < 0.0 ? exp(-0.7 * dy2 * dy2) : pow(1.0 - dy2 / 11.5, 1.55);
-                    val = fmax(val, prof2 * s_aur.ray2[x] * tap * 2.15);
+            if (xx < 50.0f) {
+                float dy2 = s_aur.base_y2[x] - yy;
+                if (-2.0f < dy2 && dy2 < 11.5f) {
+                    float tap = fminf(1.0f, (50.0f - xx) / 13.0f) * fminf(1.0f, fmaxf(0.0f, (yy - 18.5f) / 5.0f));
+                    float prof2 = dy2 < 0.0f ? expf(-0.7f * dy2 * dy2) : powf(1.0f - dy2 / 11.5f, 1.55f);
+                    val = fmaxf(val, prof2 * s_aur.ray2[x] * tap * 2.15f);
                 }
             }
-            if (yy < 22.0) val *= fmax(0.0, (yy - 18.0) / 4.0);
-            if (d_moon < 38.0) val *= fmax(0.0, (d_moon - 20.0) / 18.0);
-            if (val > 0.12) {
-                row[x] = (uint8_t)wl_ramp(fmin(2.90, val), b);
+            if (yy < 22.0f) val *= fmaxf(0.0f, (yy - 18.0f) / 4.0f);
+            if (d_moon < 38.0f) val *= fmaxf(0.0f, (d_moon - 20.0f) / 18.0f);
+            if (val > 0.12f) {
+                row[x] = (uint8_t)wl_ramp(fminf(2.90f, val), b);
                 continue;
             }
             int gx_ = (int)xx / 11;
             int gy_ = (int)yy / 9;
             uint32_t sh = wl_hash((uint32_t)(gx_ + 3), (uint32_t)(gy_ + 7));
-            if ((sh & 7) < 4 && d_moon > 34.0
+            if ((sh & 7) < 4 && d_moon > 34.0f
                 && (int)xx == gx_ * 11 + 2 + (int)((sh >> 4) % 7)
                 && (int)yy == gy_ * 9 + 2 + (int)((sh >> 9) % 5)
-                && yy >= 19.0) {
-                double tw = wl_sin(t * (0.42 + ((sh >> 14) & 7) * 0.04) + (sh & 31));
-                row[x] = tw > 0.70 ? 2 : (tw > -0.55 ? 1 : 0);
+                && yy >= 19.0f) {
+                float tw = wl_sin(t * (0.42f + ((sh >> 14) & 7) * 0.04f) + (sh & 31));
+                row[x] = tw > 0.70f ? 2 : (tw > -0.55f ? 1 : 0);
             } else {
                 row[x] = 0;
             }
@@ -285,7 +285,7 @@ static void gen_aurora(uint8_t *grid, int W, int H, double t)
     }
 }
 
-void ui_wallpaper_render_grid(int type, uint8_t *grid, int w, int h, double t)
+void ui_wallpaper_render_grid(int type, uint8_t *grid, int w, int h, float t)
 {
     if (!grid || w <= 0 || h <= 0) return;
     switch (type) {
@@ -299,7 +299,7 @@ void ui_wallpaper_render_grid(int type, uint8_t *grid, int w, int h, double t)
     }
 }
 
-uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed)
+uint32_t ui_wallpaper_grid_hash_type(int type, float t, uint32_t seed)
 {
     (void)seed;   /* #54 designs are seed-invariant by design */
     if (!ui_wallpaper_valid(type) || type == UI_WP_NONE) return 0;
@@ -308,7 +308,7 @@ uint32_t ui_wallpaper_grid_hash_type(int type, double t, uint32_t seed)
     return wl_grid_hash(grid, 80, 120);
 }
 
-uint32_t ui_wallpaper_grid_hash(double t, uint32_t seed)
+uint32_t ui_wallpaper_grid_hash(float t, uint32_t seed)
 {
     return ui_wallpaper_grid_hash_type(UI_WP_ARABIAN_NIGHTS, t, seed);
 }
@@ -386,7 +386,7 @@ static void draw_canvas_full(uint32_t seed, uint32_t now)
     bool full_ok = (gx > 0 && gy > 0 && gx * gy <= (int)sizeof(full_grid)
                     && ui_wallpaper_valid((int)wt));
     if (full_ok) {
-        ui_wallpaper_render_grid((int)wt, full_grid, gx, gy, (double)now / 1000.0);
+        ui_wallpaper_render_grid((int)wt, full_grid, gx, gy, (float)now / 1000.0f);
     }
 
     const uint16_t pal565[4] = {
@@ -548,94 +548,94 @@ void ui_wallpaper_tick(uint32_t now_ms, int max_rects, int rects[][4], int *n_ou
 /* ---------------------------------------------------------------------- */
 
 static DP_BIG_BSS struct {
-    double bump[AUR_MAX_W];
-    double coal[AUR_MAX_W];
+    float bump[AUR_MAX_W];
+    float coal[AUR_MAX_W];
 } s_ember;
 
-static void gen_ember(uint8_t *grid, int W, int H, double t)
+static void gen_ember(uint8_t *grid, int W, int H, float t)
 {
     if (W <= 0 || H <= 0) return;
-    double sx = (double)W / 80.0, sy = (double)H / 120.0;
+    float sx = (float)W / 80.0f, sy = (float)H / 120.0f;
     bool col_ok = (W <= AUR_MAX_W);
     if (col_ok) {
         for (int x = 0; x < W; x++) {
-            double xx = (double)x / sx;
-            double wob = 4.0 * wl_sin(xx * 0.075 + t * 0.22)
-                         + 2.2 * wl_cos(xx * 0.14 - t * 0.17);
-            s_ember.bump[x] = 6.5 * exp(-pow((xx - 40.0) / 28.0, 2.0)) - wob;
-            s_ember.coal[x] = 0.32 * fmax(0.0, wl_sin(xx * 0.19 + t * 0.52));
+            float xx = (float)x / sx;
+            float wob = 4.0f * wl_sin(xx * 0.075f + t * 0.22f)
+                         + 2.2f * wl_cos(xx * 0.14f - t * 0.17f);
+            s_ember.bump[x] = 6.5f * expf(-powf((xx - 40.0f) / 28.0f, 2.0f)) - wob;
+            s_ember.coal[x] = 0.32f * fmaxf(0.0f, wl_sin(xx * 0.19f + t * 0.52f));
         }
     }
     for (int y = 0; y < H; y++) {
-        double yy = (double)y / sy;
+        float yy = (float)y / sy;
         uint8_t *row = &grid[y * W];
-        if (yy < 18.0) {
+        if (yy < 18.0f) {
             memset(row, 0, (size_t)W);
             continue;
         }
         const int *b_row = WL_BAYER[y & 3];
-        double coal_y = fmax(0.0, (yy - 108.0) / 12.0);
+        float coal_y = fmaxf(0.0f, (yy - 108.0f) / 12.0f);
         for (int x = 0; x < W; x++) {
-            double b = (b_row[x & 3] + 0.5) / 16.0;
-            double bump_x, coal_x;
+            float b = (b_row[x & 3] + 0.5f) / 16.0f;
+            float bump_x, coal_x;
             if (col_ok) {
                 bump_x = s_ember.bump[x];
                 coal_x = s_ember.coal[x];
             } else {
-                double xx = (double)x / sx;
-                double wob = 4.0 * wl_sin(xx * 0.075 + t * 0.22)
-                             + 2.2 * wl_cos(xx * 0.14 - t * 0.17);
-                bump_x = 6.5 * exp(-pow((xx - 40.0) / 28.0, 2.0)) - wob;
-                coal_x = 0.32 * fmax(0.0, wl_sin(xx * 0.19 + t * 0.52));
+                float xx = (float)x / sx;
+                float wob = 4.0f * wl_sin(xx * 0.075f + t * 0.22f)
+                             + 2.2f * wl_cos(xx * 0.14f - t * 0.17f);
+                bump_x = 6.5f * expf(-powf((xx - 40.0f) / 28.0f, 2.0f)) - wob;
+                coal_x = 0.32f * fmaxf(0.0f, wl_sin(xx * 0.19f + t * 0.52f));
             }
-            double g = (yy - 44.0 + bump_x) / 76.0;
-            if (g <= 0.0) {
+            float g = (yy - 44.0f + bump_x) / 76.0f;
+            if (g <= 0.0f) {
                 row[x] = 0;
             } else {
-                double coal = coal_x * coal_y;
-                row[x] = (uint8_t)wl_ramp(fmin(1.42, pow(g, 1.35) * 1.25 + coal), b);
+                float coal = coal_x * coal_y;
+                row[x] = (uint8_t)wl_ramp(fminf(1.42f, powf(g, 1.35f) * 1.25f + coal), b);
             }
         }
     }
     for (int i = 0; i < 34; i++) {
         uint32_t h1 = wl_hash((uint32_t)i, 1u);
         uint32_t h2 = wl_hash((uint32_t)i, 2u);
-        double per = 18.0 + (double)(h1 % 13u);
-        double u = fmod(t + (double)(h2 % 240u) * 0.15, per) / per;
-        double ey = 117.5 - u * (86.0 + (double)((h1 >> 8) % 11u));
-        if (ey < 20.0) continue;
-        double sway = (2.2 + (double)(i & 3) * 0.6)
-                      * wl_sin(t * (0.40 + (double)(i % 5) * 0.06) + (double)(h1 & 31u));
-        double ex = 12.0 + (double)((h1 >> 16) % 57u)
-                    + ((double)((h2 >> 8) & 1u) * 2.0 - 1.0) * u * 7.5 + sway;
-        double life = fmin(1.0, fmin(u / 0.12, (1.0 - u) / 0.26))
-                      * fmin(1.0, (ey - 19.0) / 5.0);
-        double amp, rad;
+        float per = 18.0f + (float)(h1 % 13u);
+        float u = fmodf(t + (float)(h2 % 240u) * 0.15f, per) / per;
+        float ey = 117.5f - u * (86.0f + (float)((h1 >> 8) % 11u));
+        if (ey < 20.0f) continue;
+        float sway = (2.2f + (float)(i & 3) * 0.6f)
+                      * wl_sin(t * (0.40f + (float)(i % 5) * 0.06f) + (float)(h1 & 31u));
+        float ex = 12.0f + (float)((h1 >> 16) % 57u)
+                    + ((float)((h2 >> 8) & 1u) * 2.0f - 1.0f) * u * 7.5f + sway;
+        float life = fminf(1.0f, fminf(u / 0.12f, (1.0f - u) / 0.26f))
+                      * fminf(1.0f, (ey - 19.0f) / 5.0f);
+        float amp, rad;
         if (i < 10) {
-            double flick = pow(fmax(0.0, wl_sin(t * (0.65 + (double)i * 0.07) + (double)i * 2.1)), 1.3);
-            amp = life * (0.45 + 1.05 * flick) * 2.85;
-            rad = 4.2;
+            float flick = powf(fmaxf(0.0f, wl_sin(t * (0.65f + (float)i * 0.07f) + (float)i * 2.1f)), 1.3f);
+            amp = life * (0.45f + 1.05f * flick) * 2.85f;
+            rad = 4.2f;
         } else {
-            amp = life * (0.68 + 0.32 * wl_sin(t * (0.50 + (double)(i & 3) * 0.10) + (double)i * 1.7)) * 2.25;
-            rad = 2.2;
+            amp = life * (0.68f + 0.32f * wl_sin(t * (0.50f + (float)(i & 3) * 0.10f) + (float)i * 1.7f)) * 2.25f;
+            rad = 2.2f;
         }
-        if (amp < 0.2) continue;
-        int x0 = fmax(0.0, (double)(int)((ex - rad) * sx));
-        int x1 = fmin((double)(W - 1), (double)((int)((ex + rad) * sx) + 1));
-        int y0 = fmax((int)(18.0 * sy), (int)((ey - rad) * sy));
-        int y1 = fmin(H - 1, (int)((ey + rad + 1.4) * sy) + 1);
+        if (amp < 0.2f) continue;
+        int x0 = fmaxf(0.0f, (float)(int)((ex - rad) * sx));
+        int x1 = fminf((float)(W - 1), (float)((int)((ex + rad) * sx) + 1));
+        int y0 = fmaxf((int)(18.0f * sy), (int)((ey - rad) * sy));
+        int y1 = fminf(H - 1, (int)((ey + rad + 1.4f) * sy) + 1);
         for (int py = y0; py <= y1; py++) {
-            double yy = (double)py / sy;
-            double dy = (yy - ey) * (yy > ey ? 0.70 : 1.0);
+            float yy = (float)py / sy;
+            float dy = (yy - ey) * (yy > ey ? 0.70f : 1.0f);
             for (int pxi = x0; pxi <= x1; pxi++) {
-                double xx = (double)pxi / sx;
-                double d = 0.65 * hypot(xx - ex, dy) + 0.35 * (fabs(xx - ex) + fabs(dy));
+                float xx = (float)pxi / sx;
+                float d = 0.65f * hypotf(xx - ex, dy) + 0.35f * (fabsf(xx - ex) + fabsf(dy));
                 if (d < rad) {
-                    double ev = amp * pow(1.0 - d / rad, 1.3);
-                    double b = (WL_BAYER[py & 3][pxi & 3] + 0.5) / 16.0;
-                    int c = (d < 1.15 && amp > 2.2)
+                    float ev = amp * powf(1.0f - d / rad, 1.3f);
+                    float b = (WL_BAYER[py & 3][pxi & 3] + 0.5f) / 16.0f;
+                    int c = (d < 1.15f && amp > 2.2f)
                             ? 3
-                            : wl_ramp(fmin(2.92, ev), b);
+                            : wl_ramp(fminf(2.92f, ev), b);
                     if (c > grid[py * W + pxi]) grid[py * W + pxi] = (uint8_t)c;
                 }
             }
@@ -658,14 +658,14 @@ static uint32_t cinders_hash(uint32_t a, uint32_t b)
     return ((x ^ (x >> 15)) * 0x846CA68Bu ^ (x >> 16));
 }
 
-static double cinders_unit(uint32_t a, uint32_t b)
+static float cinders_unit(uint32_t a, uint32_t b)
 {
-    return (double)(cinders_hash(a, b) & 16777215u) / 16777216.0;
+    return (float)(cinders_hash(a, b) & 16777215u) / 16777216.0f;
 }
 
 typedef struct {
     int   i, stages, max_sz, shape2, peak_col;
-    double vy_ps, per, phase, omega, phi;
+    float vy_ps, per, phase, omega, phi;
 } cinders_spec_t;
 
 /* _GROUPS: (count, stages) pairs. */
@@ -717,56 +717,56 @@ static void cinders_specs_init(void)
         int cnt = CIN_GROUP_CNT[g_idx];
         int stages = CIN_GROUP_STAGE[g_idx];
         for (int k = 0; k < cnt; k++) {
-            double r1 = cinders_unit((uint32_t)i, 1u);
-            double r2 = cinders_unit((uint32_t)i, 2u);
-            double r3 = cinders_unit((uint32_t)i, 3u);
-            double r4 = cinders_unit((uint32_t)i, 4u);
+            float r1 = cinders_unit((uint32_t)i, 1u);
+            float r2 = cinders_unit((uint32_t)i, 2u);
+            float r3 = cinders_unit((uint32_t)i, 3u);
+            float r4 = cinders_unit((uint32_t)i, 4u);
             int max_sz, shape2, peak_col, st_off;
-            double vy_pf, per;
+            float vy_pf, per;
             int hero_idx = cinders_hero_idx(i);
             if (hero_idx >= 0) {
                 max_sz = 3; shape2 = 0;
-                vy_pf = 0.25 + 0.10 * r1;
-                per = 6.9 + 0.3 * r2;
+                vy_pf = 0.25f + 0.10f * r1;
+                per = 6.9f + 0.3f * r2;
             } else if ((g_idx == 0 && k < 18) || (g_idx == 1 && k < 8)
                        || (g_idx == 2 && k < 5) || (g_idx == 3 && k < 3)) {
                 max_sz = 2;
-                vy_pf = 0.36 + 0.28 * r1;
-                per = (stages <= 2) ? (4.5 + 3.4 * r2) : (6.6 + 2.0 * r2);
+                vy_pf = 0.36f + 0.28f * r1;
+                per = (stages <= 2) ? (4.5f + 3.4f * r2) : (6.6f + 2.0f * r2);
                 if (stages == 1) shape2 = (k % 2 == 0) ? 0 : 2;
                 else shape2 = (i & 1) ? 1 : 2;
             } else {
                 max_sz = 1; shape2 = 1;
-                if (stages == 1) { vy_pf = 0.64 + 0.14 * r1; per = 4.4 + 1.8 * r2; }
-                else if (stages == 2) { vy_pf = 0.68 + 0.20 * r1; per = 5.8 + 2.5 * r2; }
-                else if (stages == 3) { vy_pf = 0.78 + 0.20 * r1; per = 6.8 + 2.0 * r2; }
-                else if (stages == 5) { vy_pf = 0.88 + 0.18 * r1; per = 7.6 + 1.2 * r2; }
-                else { vy_pf = 0.99 + 0.11 * r1; per = 8.1 + 0.9 * r2; }
+                if (stages == 1) { vy_pf = 0.64f + 0.14f * r1; per = 4.4f + 1.8f * r2; }
+                else if (stages == 2) { vy_pf = 0.68f + 0.20f * r1; per = 5.8f + 2.5f * r2; }
+                else if (stages == 3) { vy_pf = 0.78f + 0.20f * r1; per = 6.8f + 2.0f * r2; }
+                else if (stages == 5) { vy_pf = 0.88f + 0.18f * r1; per = 7.6f + 1.2f * r2; }
+                else { vy_pf = 0.99f + 0.11f * r1; per = 8.1f + 0.9f * r2; }
             }
             int accent_idx = cinders_accent_idx(i);
-            double sub;
+            float sub;
             if (accent_idx >= 0) {
-                sub = accent_idx / 8.0 + 0.03 * (r3 - 0.5); sub -= floor(sub);
+                sub = accent_idx / 8.0f + 0.03f * (r3 - 0.5f); sub -= floorf(sub);
                 st_off = 0; peak_col = 3;
             } else {
-                sub = (double)k / (double)cnt + 0.18 * (r3 - 0.5); sub -= floor(sub);
+                sub = (float)k / (float)cnt + 0.18f * (r3 - 0.5f); sub -= floorf(sub);
                 st_off = k % stages;
                 if (stages == 1) peak_col = (k % 2 == 1) ? 1 : 2;
                 else if (stages >= 5) peak_col = (k % 3 == 0) ? 1 : 2;
                 else peak_col = (k % 4 == 0) ? 1 : 2;
             }
-            double phase = (st_off + sub) * per;
-            double omega = 0.56 + 0.46 * r4;
-            double phi = cinders_unit((uint32_t)i, 5u) * 6.283185307179586;
+            float phase = (st_off + sub) * per;
+            float omega = 0.56f + 0.46f * r4;
+            float phi = cinders_unit((uint32_t)i, 5u) * 6.283185307179586f;
             cinders_specs[i] = (cinders_spec_t){i, stages, max_sz, shape2, peak_col,
-                                              vy_pf * 2.0, per, phase, omega, phi};
+                                              vy_pf * 2.0f, per, phase, omega, phi};
             i++;
         }
     }
     cinders_specs_ready = true;
 }
 
-static void gen_cinders(uint8_t *grid, int W, int H, double t)
+static void gen_cinders(uint8_t *grid, int W, int H, float t)
 {
     cinders_specs_init();
     int gy = H - 6; if (gy < 0) gy = 0;
@@ -777,26 +777,26 @@ static void gen_cinders(uint8_t *grid, int W, int H, double t)
     if (W < 8 || H < 24) return;
 
     int top_y = H < 18 ? H : 18;
-    double sx = (double)W / 80.0, sy = (double)H / 120.0;
+    float sx = (float)W / 80.0f, sy = (float)H / 120.0f;
 
     for (int i = 0; i < CIN_SPECS_N; i++) {
         const cinders_spec_t *sp = &cinders_specs[i];
         int stages = sp->stages, max_sz = sp->max_sz, shape2 = sp->shape2,
             peak_col = sp->peak_col;
-        double vy_ps = sp->vy_ps, per = sp->per, phase = sp->phase,
+        float vy_ps = sp->vy_ps, per = sp->per, phase = sp->phase,
                omega = sp->omega, phi = sp->phi;
 
-        double tot = (t + phase) / per;
-        double cyc_d = floor(tot);
+        float tot = (t + phase) / per;
+        float cyc_d = floorf(tot);
         int cyc = (int)cyc_d;
-        double u = tot - cyc_d;
-        if (u < 0.04 || u > 0.96) continue;
-        double env = wl_sin(((u - 0.04) / 0.92) * M_PI);
+        float u = tot - cyc_d;
+        if (u < 0.04f || u > 0.96f) continue;
+        float env = wl_sin(((u - 0.04f) / 0.92f) * 3.14159265358979323846f);
 
         int st = cyc % stages;
         int journey = cyc / stages;
         uint32_t j_seed = (uint32_t)((uint32_t)journey * 0x517CC1B7u);
-        double rx = cinders_unit((uint32_t)(sp->i * 131 + 7), j_seed);
+        float rx = cinders_unit((uint32_t)(sp->i * 131 + 7), j_seed);
 
         int xj;
         if (max_sz == 3) {
@@ -805,12 +805,12 @@ static void gen_cinders(uint8_t *grid, int W, int H, double t)
             xj = 6 + lane * lw + (int)(rx * lw);
         } else if (stages == 1) {
             int zone = (sp->i + journey * 2) % 5;
-            double zw = (W - 6) / 5.0; if (zw < 1.0) zw = 1.0;
+            float zw = (W - 6) / 5.0f; if (zw < 1.0f) zw = 1.0f;
             xj = 3 + (int)(zone * zw + rx * zw);
-        } else if (cinders_unit((uint32_t)(sp->i * 53 + 3), j_seed) < 0.38) {
-            int x14 = (int)(14.0 * sx);
-            xj = (int)(7.0 * sx)
-               + (int)(rx * fmax(1.0, (double)(W - x14)));
+        } else if (cinders_unit((uint32_t)(sp->i * 53 + 3), j_seed) < 0.38f) {
+            int x14 = (int)(14.0f * sx);
+            xj = (int)(7.0f * sx)
+               + (int)(rx * fmaxf(1.0f, (float)(W - x14)));
         } else {
             int n = W - 4; if (n < 1) n = 1;
             xj = 2 + (int)(rx * n);
@@ -820,45 +820,45 @@ static void gen_cinders(uint8_t *grid, int W, int H, double t)
 
         int eddy = 0;
         for (int s_idx = 1; s_idx <= st; s_idx++) {
-            eddy += (int)((cinders_unit((uint32_t)(sp->i * 97 + s_idx * 13), j_seed) - 0.5)
-                          * 14.0 * sx);
+            eddy += (int)((cinders_unit((uint32_t)(sp->i * 97 + s_idx * 13), j_seed) - 0.5f)
+                          * 14.0f * sx);
         }
         int x0 = xj + eddy;
         if (x0 < 2) x0 = 2;
         if (x0 > W - 3) x0 = W - 3;
 
-        double ry = cinders_unit((uint32_t)(sp->i * 71 + 11), j_seed);
-        double y_base;
+        float ry = cinders_unit((uint32_t)(sp->i * 71 + 11), j_seed);
+        float y_base;
         if (stages == 1) {
-            if (peak_col == 1) y_base = (double)gy + (1.5 - ry * 2.3) * sy;
-            else               y_base = (double)gy + (3.2 - ry * 3.6) * sy;
+            if (peak_col == 1) y_base = (float)gy + (1.5f - ry * 2.3f) * sy;
+            else               y_base = (float)gy + (3.2f - ry * 3.6f) * sy;
         } else {
-            y_base = (double)gy + (2.6 - ry * 3.0) * sy;
+            y_base = (float)gy + (2.6f - ry * 3.0f) * sy;
         }
 
-        double y = y_base - (st * 0.94 + (u - 0.04)) * per * vy_ps * sy;
+        float y = y_base - (st * 0.94f + (u - 0.04f)) * per * vy_ps * sy;
         int iy = (int)y;
         if (iy < top_y || iy >= H - 1) continue;
 
-        double sw = wl_sin(t * omega + phi);
-        int dx = (sw > 0.5) ? 1 : (sw < -0.5 ? -1 : 0);
+        float sw = wl_sin(t * omega + phi);
+        int dx = (sw > 0.5f) ? 1 : (sw < -0.5f ? -1 : 0);
         int ix = x0 + dx;
         if (ix < 1) ix = 1;
         if (ix > W - 2) ix = W - 2;
 
-        double alt = (y / sy - 22.0) / 56.0;
-        if (alt < 0.32) alt = 0.32;
-        if (alt > 1.0) alt = 1.0;
-        double val = env * alt;
+        float alt = (y / sy - 22.0f) / 56.0f;
+        if (alt < 0.32f) alt = 0.32f;
+        if (alt > 1.0f) alt = 1.0f;
+        float val = env * alt;
 
         int col;
-        if (peak_col == 3 && val > 0.50) col = 3;
-        else if (peak_col >= 2 && val > 0.44) col = 2;
+        if (peak_col == 3 && val > 0.50f) col = 3;
+        else if (peak_col >= 2 && val > 0.44f) col = 2;
         else col = 1;
 
         if (iy >= gy && col == 1) continue;
 
-        if (col == 3 && max_sz == 3 && val > 0.58 && iy <= H - 4) {
+        if (col == 3 && max_sz == 3 && val > 0.58f && iy <= H - 4) {
             for (int k = 0; k < 8; k++) {
                 int xx = ix + CIN_HALO3[k][0], yy = iy + CIN_HALO3[k][1];
                 if (0 <= xx && xx < W && top_y <= yy && yy < H && grid[yy * W + xx] < 1) {
@@ -871,7 +871,7 @@ static void gen_cinders(uint8_t *grid, int W, int H, double t)
                     grid[yy * W + xx] = 3;
                 }
             }
-        } else if (max_sz >= 2 && val > 0.42) {
+        } else if (max_sz >= 2 && val > 0.42f) {
             int n = CIN_DOTS2_N[shape2];
             for (int k = 0; k < n; k++) {
                 int xx = ix + CIN_DOTS2[shape2][k][0], yy = iy + CIN_DOTS2[shape2][k][1];
@@ -951,7 +951,7 @@ static void sample_room_grid(uint8_t *dst, int W, int H, const uint8_t *src, int
     }
 }
 
-static void gen_servershed(uint8_t *grid, int W, int H, double t)
+static void gen_servershed(uint8_t *grid, int W, int H, float t)
 {
     if (W <= 0 || H <= 0) return;
     if (W != 80 || H < 96 || H > 120) {
@@ -973,7 +973,7 @@ static void gen_servershed(uint8_t *grid, int W, int H, double t)
     int up_rk = up / 2;              /* 0..7: side rack tops */
     int pipe_y = 36 - (up / 4);      /* 36..33: stays clear below garland (31) and above side racks */
 
-    int64_t tick = (int64_t)floor(t * 2.0);
+    int64_t tick = (int64_t)floorf(t * 2.0f);
     for (int y = 0; y < H; y++) {
         uint8_t fill = (y >= 102 - up) ? 1 : 0;
         memset(&grid[y * W], fill, (size_t)W);
@@ -1279,7 +1279,7 @@ static int64_t bt_floordiv64(int64_t a, int64_t b)
     return q;
 }
 
-static void gen_battlestation(uint8_t *grid, int W, int H, double t)
+static void gen_battlestation(uint8_t *grid, int W, int H, float t)
 {
     if (W <= 0 || H <= 0) return;
     if (W != 80 || H < 96 || H > 120) {
@@ -1304,14 +1304,14 @@ static void gen_battlestation(uint8_t *grid, int W, int H, double t)
     int up_tpc = (up > 10) ? 10 : up;/* 0..10: tower PC top (avoids shelf brackets at H=96) */
     int up_wire = up / 2;            /* 0..7: mid-wall wire bend + connector box */
 
-    int64_t ms = (int64_t)floor(t * 1000.0);
+    int64_t ms = (int64_t)floorf(t * 1000.0f);
     for (int y = 0; y < H; y++) {
         uint8_t fill = (y >= 101 - up) ? 1 : 0;
         memset(&grid[y * W], fill, (size_t)W);
     }
 
     /* Room frame: quiet top band (0..17), ceiling header (18..20), wall (18..98-up) with seams,
-     * 2 px index-0 shadow (99-up..100-up), flat index-1 floor (101-up..H-1) with a 1 px floor seam. */
+     * 2 px index-0 shadow (99-up..100-up), flat index-1 floorf(101-up..H-1) with a 1 px floor seam. */
     for (int x = 0; x < W; x++) {
         grid[18 * W + x] = grid[20 * W + x] = grid[(98 - up) * W + x] = 1;
     }
@@ -1493,7 +1493,7 @@ static void gen_battlestation(uint8_t *grid, int W, int H, double t)
     bt_rect(grid, W, H, 22, 60 - up, 42, 80 - up, 1, 0);
     grid[(81 - up) * W + 38] = grid[(81 - up) * W + 41] = 3;
 
-    /* CRT flicker: 4 scanline bands at index 1 shifting down 1 px on 0.7..1.3 s periods + 1 glint every ~2 s. */
+    /* CRT flicker: 4 scanline bands at index 1 shifting down 1 px on 0.7f..1.3f s periods + 1 glint every ~2 s. */
     int crt_shift = 0;
     for (int i = 0; i < 4; i++) {
         int base_y = ((i == 0) ? 63 : (i == 1) ? 67 : (i == 2) ? 71 : 75) - up;
@@ -1582,23 +1582,23 @@ static void gen_battlestation(uint8_t *grid, int W, int H, double t)
 /* CITY — horizon_city.py port (#54)                                   */
 /* ---------------------------------------------------------------------- */
 
-static const double CITY_BAYER[4][4] = {
+static const float CITY_BAYER[4][4] = {
     {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}
 };
-static const double CITY_BG[8][3] = {
+static const float CITY_BG[8][3] = {
     {0, 9, 65}, {10, 18, 58}, {20, 29, 61}, {31, 41, 52},
     {42, 48, 60}, {56, 64, 54}, {65, 73, 60}, {74, 80, 64}
 };
-static const double CITY_FG[10][3] = {
+static const float CITY_FG[10][3] = {
     {0, 7, 72}, {8, 15, 63}, {15, 22, 55}, {24, 31, 69}, {32, 39, 59},
     {40, 46, 67}, {47, 56, 46}, {57, 63, 64}, {64, 72, 57}, {73, 80, 70}
 };
-static const double CITY_POD[4][3] = {
+static const float CITY_POD[4][3] = {
     {0, 23, 87}, {24, 46, 85}, {47, 63, 88}, {64, 80, 86}
 };
 /* (cy, sp, off, hw) */
-static const double CITY_WISPS[3][4] = {
-    {35.0, 0.85, 18.0, 14.0}, {45.0, -0.65, 55.0, 16.0}, {53.5, 1.05, 84.0, 13.0}
+static const float CITY_WISPS[3][4] = {
+    {35.0f, 0.85f, 18.0f, 14.0f}, {45.0f, -0.65f, 55.0f, 16.0f}, {53.5f, 1.05f, 84.0f, 13.0f}
 };
 
 /* Python _block(): FG hit (0..9), POD hit (20..23), else -1. */
@@ -1613,68 +1613,68 @@ static int city_block(int ix, int iy)
     return -1;
 }
 
-static void gen_city(uint8_t *grid, int W, int H, double t)
+static void gen_city(uint8_t *grid, int W, int H, float t)
 {
     if (W <= 0 || H <= 0) return;
-    double sx = (double)W / 80.0, sy = (double)H / 120.0;
-    double pulse = 0.5 + 0.5 * wl_sin(t * 1.05);
-    double wisp_cx[3];
+    float sx = (float)W / 80.0f, sy = (float)H / 120.0f;
+    float pulse = 0.5f + 0.5f * wl_sin(t * 1.05f);
+    float wisp_cx[3];
     for (int i = 0; i < 3; i++) {
-        double wx = fmod(CITY_WISPS[i][2] + t * CITY_WISPS[i][1], 108.0);
-        if (wx < 0.0) wx += 108.0;
-        wisp_cx[i] = wx - 14.0;
+        float wx = fmodf(CITY_WISPS[i][2] + t * CITY_WISPS[i][1], 108.0f);
+        if (wx < 0.0f) wx += 108.0f;
+        wisp_cx[i] = wx - 14.0f;
     }
 
     for (int y = 0; y < H; y++) {
-        double yy = (double)y / sy;
+        float yy = (float)y / sy;
         uint8_t *row = &grid[y * W];
-        if (yy < 18.0) {
+        if (yy < 18.0f) {
             memset(row, 0, (size_t)W);
             continue;
         }
-        const double *b_row = CITY_BAYER[y & 3];
+        const float *b_row = CITY_BAYER[y & 3];
         int iy = (int)yy;
-        double wisp_ey[3];
+        float wisp_ey[3];
         bool wisp_in_y[3];
         for (int i = 0; i < 3; i++) {
-            double cy0 = CITY_WISPS[i][0];
-            wisp_in_y[i] = (fabs(yy - cy0) < 3.0);
-            wisp_ey[i] = wisp_in_y[i] ? (exp(-pow((yy - cy0) / 1.8, 2.0)) * 0.72) : 0.0;
+            float cy0 = CITY_WISPS[i][0];
+            wisp_in_y[i] = (fabsf(yy - cy0) < 3.0f);
+            wisp_ey[i] = wisp_in_y[i] ? (expf(-powf((yy - cy0) / 1.8f, 2.0f)) * 0.72f) : 0.0f;
         }
         for (int x = 0; x < W; x++) {
-            double xx = (double)x / sx;
-            double b = (b_row[x & 3] + 0.5) / 16.0;
+            float xx = (float)x / sx;
+            float b = (b_row[x & 3] + 0.5f) / 16.0f;
             int ix = (int)xx;
             if (iy == 100) {
                 row[x] = (ix % 16 == 6) ? 2 : 1;
                 continue;
             }
-            if (yy > 100.0) {
-                double depth = (yy - 100.0) / 19.0;
-                double rip = wl_sin(yy * 1.55 - t * 0.78 + xx * 0.20);
-                double cg = (47 <= ix && ix <= 56) || (15 <= ix && ix <= 22) || (64 <= ix && ix <= 72) ? 0.72 : 0.30;
-                double v = (1.0 - depth * 0.85) * (cg + 0.40 * rip)
-                           + (fabs(xx - 51.0) < 2.5 && rip > 0.35 && depth < 0.5 ? 0.95 : 0.0);
-                row[x] = (uint8_t)wl_ramp(fmax(0.0, fmin(2.4, v)), b);
+            if (yy > 100.0f) {
+                float depth = (yy - 100.0f) / 19.0f;
+                float rip = wl_sin(yy * 1.55f - t * 0.78f + xx * 0.20f);
+                float cg = (47 <= ix && ix <= 56) || (15 <= ix && ix <= 22) || (64 <= ix && ix <= 72) ? 0.72f : 0.30f;
+                float v = (1.0f - depth * 0.85f) * (cg + 0.40f * rip)
+                           + (fabsf(xx - 51.0f) < 2.5f && rip > 0.35f && depth < 0.5f ? 0.95f : 0.0f);
+                row[x] = (uint8_t)wl_ramp(fmaxf(0.0f, fminf(2.4f, v)), b);
                 continue;
             }
             if ((49 <= ix && ix <= 53 && 42 <= iy && iy < 46) || (ix == 51 && 36 <= iy && iy < 42)) {
                 row[x] = iy <= 42 ? 1 : 0;
                 continue;
             }
-            if (fabs(xx - 51.0) <= 1.2 && fabs(yy - 35.0) <= 1.2) {
+            if (fabsf(xx - 51.0f) <= 1.2f && fabsf(yy - 35.0f) <= 1.2f) {
                 if (ix == 51 && iy == 35) {
-                    row[x] = pulse > 0.52 ? 3 : (pulse > 0.18 ? 2 : 1);
+                    row[x] = pulse > 0.52f ? 3 : (pulse > 0.18f ? 2 : 1);
                     continue;
                 }
-                if (pulse > 0.68) {
-                    row[x] = (uint8_t)wl_ramp(1.05 * pulse, b);
+                if (pulse > 0.68f) {
+                    row[x] = (uint8_t)wl_ramp(1.05f * pulse, b);
                     continue;
                 }
             }
             int hit_fg = city_block(ix, iy);
             if (hit_fg >= 0) {
-                double f_x0, f_x1, f_top;
+                float f_x0, f_x1, f_top;
                 if (hit_fg < 20) {
                     f_x0 = CITY_FG[hit_fg][0]; f_x1 = CITY_FG[hit_fg][1]; f_top = CITY_FG[hit_fg][2];
                 } else {
@@ -1686,12 +1686,12 @@ static void gen_city(uint8_t *grid, int W, int H, double t)
                 } else if ((int)f_x0 + 1 <= ix && ix <= (int)f_x1 - 2 && (int)f_top + 2 <= iy && iy <= 96
                            && wx % 2 == 0 && wy % 3 == 0) {
                     uint32_t wh = wl_hash((uint32_t)(hit_fg * 37 + wx), (uint32_t)(wy * 23 + 11));
-                    double per = 60.0 + (double)(wh % 120);
-                    double duty = per * (0.42 + ((wh >> 8) & 3) * 0.09);
-                    double ph = fmod(t + (double)((wh >> 10) % 180), per);
-                    double fade = fmin(1.0, fmin(ph * 0.9, (duty - ph) * 0.9));
+                    float per = 60.0f + (float)(wh % 120);
+                    float duty = per * (0.42f + ((wh >> 8) & 3) * 0.09f);
+                    float ph = fmodf(t + (float)((wh >> 10) % 180), per);
+                    float fade = fminf(1.0f, fminf(ph * 0.9f, (duty - ph) * 0.9f));
                     row[x] = ((wh & 15) < 4 && ph < duty)
-                             ? ((fade > 0.55 ? ((wh >> 4 & 3) == 0 ? 3 : 2) : 1))
+                             ? ((fade > 0.55f ? ((wh >> 4 & 3) == 0 ? 3 : 2) : 1))
                              : 0;
                 } else {
                     row[x] = 0;
@@ -1701,27 +1701,27 @@ static void gen_city(uint8_t *grid, int W, int H, double t)
             bool bg_hit = false;
             for (int bi = 0; bi < 8; bi++) {
                 if (CITY_BG[bi][0] <= ix && ix < CITY_BG[bi][1] && iy >= (int)CITY_BG[bi][2]) {
-                    double v = iy == (int)CITY_BG[bi][2] ? 0.75 : (((ix + iy) & 1) == 0 ? 0.45 : 0.25);
-                    row[x] = (uint8_t)wl_ramp(v + fmax(0.0, (yy - 74.0) * 0.045), b);
+                    float v = iy == (int)CITY_BG[bi][2] ? 0.75f : (((ix + iy) & 1) == 0 ? 0.45f : 0.25f);
+                    row[x] = (uint8_t)wl_ramp(v + fmaxf(0.0f, (yy - 74.0f) * 0.045f), b);
                     bg_hit = true;
                     break;
                 }
             }
             if (bg_hit) continue;
-            if ((xx - 20.2) * (xx - 20.2) + (yy - 26.5) * (yy - 26.5) <= 21.8
-                && (xx - 21.7) * (xx - 21.7) + (yy - 26.1) * (yy - 26.1) > 19.6) {
+            if ((xx - 20.2f) * (xx - 20.2f) + (yy - 26.5f) * (yy - 26.5f) <= 21.8f
+                && (xx - 21.7f) * (xx - 21.7f) + (yy - 26.1f) * (yy - 26.1f) > 19.6f) {
                 row[x] = 2;
                 continue;
             }
-            double haze = fmax(0.0, (yy - 28.0) / 38.0) * 1.55;
+            float haze = fmaxf(0.0f, (yy - 28.0f) / 38.0f) * 1.55f;
             for (int i = 0; i < 3; i++) {
                 if (!wisp_in_y[i]) continue;
-                double dx_w = (xx - wisp_cx[i]) / CITY_WISPS[i][3];
-                if (fabs(dx_w) < 1.0) {
-                    haze += (1.0 - dx_w * dx_w) * wisp_ey[i];
+                float dx_w = (xx - wisp_cx[i]) / CITY_WISPS[i][3];
+                if (fabsf(dx_w) < 1.0f) {
+                    haze += (1.0f - dx_w * dx_w) * wisp_ey[i];
                 }
             }
-            row[x] = (uint8_t)wl_ramp(fmin(1.95, haze), b);
+            row[x] = (uint8_t)wl_ramp(fminf(1.95f, haze), b);
         }
     }
 }

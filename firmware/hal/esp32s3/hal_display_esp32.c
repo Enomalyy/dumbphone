@@ -9,10 +9,16 @@
  * LVGL hands a dirty rectangle, the backend sends only that window — so the
  * region path is the real path here, not a full-frame fallback.
  *
- * Two buffers, both in PSRAM:
- *   - the draw buffer the port allocates (ui_port_esp32.c), which LVGL renders
- *     into and may reuse as soon as the flush returns;
- *   - this backend's own shadow panel, which is what the DMA reads.
+ * Three buffers:
+ *   - the port's 48-line internal DMA draw buffer (ui_port_esp32.c), which
+ *     LVGL renders into;
+ *   - this backend's own shadow panel (PSRAM, 320 x 480 x 2 = 307,200 B),
+ *     the readback source for hal_display_framebuffer() — the DMA no longer
+ *     reads from it;
+ *   - a fixed 15,360 B internal DMA bounce buffer (s_dma_bounce), which the
+ *     SPI layer actually reads: every blit copies its region out of the
+ *     shadow into 24-row strips of this buffer and queues one window + one
+ *     tx_color per strip (psram_dma_direct is off).
  * The region is copied (and byte-swapped: the controller takes RGB565 MSB-first
  * while LVGL's buffer is native-endian) into the shadow before the transaction
  * is queued, so LVGL is free to overwrite its buffer immediately. The shadow
@@ -94,10 +100,10 @@ _Static_assert(DP_PIN_CS < 0, "DP_PIN_CS: no verified CS GPIO on this module");
 
 /* SPI clock: the vendor BSP's CONFIG_BSP_LCD_SPI_CLOCK_HZ default (80 MHz,
  * Kconfig range 10-80 MHz); the older example hard-codes the same number.
- * This is the vendor's number, not a measured one for our path: they DMA from
- * small internal buffers, we DMA straight out of PSRAM (psram_dma_direct) while
- * our sdkconfig still runs PSRAM at 40 MHz. If frames tear, the order to try is
- * 80 MHz PSRAM first, then this constant to 40 MHz (docs/board-bringup.md §12). */
+ * This is the vendor's number, not a measured one for our path: we DMA from a
+ * fixed internal bounce buffer, and sdkconfig runs PSRAM at 80 MHz, so SPI2
+ * DMA reads internal SRAM — immune to SPI flash/PSRAM cache stalls
+ * (docs/board-bringup.md §12). */
 #define DP_SPI_CLOCK_HZ 80000000
 
 /* MADCTL bytes. 0x08 = BGR, which is how the vendor configures the panel
@@ -115,12 +121,12 @@ static bool     ready;
 static uint8_t  bl_percent = 100;           /* last duty handed to LEDC */
 static SemaphoreHandle_t tx_done;           /* one transfer at a time */
 
-/* Compact staging for a rectangle that is not full-width: the DMA can only
- * send one contiguous run per transaction, so a narrow rectangle is copied
- * here first (issue #35 item 1). Grown to the largest narrow rectangle seen —
- * at most one panel, when w == shadow_w - 1. */
-static uint8_t *staging;
-static size_t   staging_len;
+/* Fixed internal DMA bounce buffer (320 x 24 x 2 = 15,360 B). Every blit
+ * chunk is copied here and sent through the DMA: with psram_dma_direct off,
+ * the SPI layer cannot read from PSRAM directly. The 307,200 B shadow stays
+ * in PSRAM for readback (hal_display_framebuffer) only. */
+#define DMA_BOUNCE_BUF_BYTES (320 * 24 * 2)
+static uint8_t *s_dma_bounce;
 
 static void shadow_put(int x, int y, int w, int h, const uint8_t *px)
 {
@@ -257,6 +263,14 @@ int hal_display_init(void)
     }
     memset(shadow, 0, shadow_len);
 
+    s_dma_bounce = heap_caps_malloc(DMA_BOUNCE_BUF_BYTES,
+                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    if (!s_dma_bounce) {
+        ESP_LOGE(TAG, "no internal DMA RAM for the bounce buffer (%zu bytes)",
+                 (size_t)DMA_BOUNCE_BUF_BYTES);
+        return -1;
+    }
+
     tx_done = xSemaphoreCreateBinary();
     if (!tx_done) {
         ESP_LOGE(TAG, "no semaphore for the transfer token");
@@ -303,7 +317,6 @@ int hal_display_init(void)
         .trans_queue_depth = 4,
         .lcd_cmd_bits      = 8,
         .lcd_param_bits    = 8,
-        .flags.psram_dma_direct = 1,   /* the shadow lives in PSRAM */
     };
     if (esp_lcd_new_panel_io_spi((esp_lcd_spi_bus_handle_t)DP_SPI_HOST, &io_config, &panel_io) != ESP_OK) {
         ESP_LOGE(TAG, "panel io failed");
@@ -371,46 +384,51 @@ int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
      * without waiting for the DMA (see the header note). */
     shadow_put((int)x, (int)y, (int)w, (int)h, (const uint8_t *)pixels);
 
-    /* The bytes this transaction sends: the shadow itself for a full-width
-     * band (contiguous there), or a compacted copy for anything narrower. */
-    const uint8_t *run;
-    size_t run_len;
-    if (dp_gram_is_contiguous(shadow_w, (int)w)) {
-        run = shadow + dp_gram_offset(shadow_w, (int)x, (int)y);
-        run_len = (size_t)w * (size_t)h * DP_BYTES_PP;
-    } else {
-        run_len = (size_t)w * (size_t)h * DP_BYTES_PP;
-        if (run_len > staging_len) {
-            uint8_t *grown = heap_caps_aligned_alloc(DP_SHADOW_ALIGN, run_len,
-                                                     MALLOC_CAP_SPIRAM);
-            if (!grown) {
-                ESP_LOGW(TAG, "no PSRAM for a %zu-byte staging run", run_len);
-                xSemaphoreGive(tx_done);
-                return -1;
+    /* Strip the region into 24-row chunks (320 x 24 x 2 = 15,360 B, the
+     * fixed internal bounce buffer). Each strip is copied out of the shadow
+     * and sent as its own window + color transaction, so the SPI layer never
+     * touches PSRAM. The next blit cannot rewrite the shadow until every
+     * strip has been acknowledged. */
+    for (int strip_y = (int)y; strip_y < (int)y + (int)h; strip_y += 24) {
+        int strip_h = (int)h - (strip_y - (int)y);
+        if (strip_h > 24) strip_h = 24;
+        size_t strip_len = (size_t)w * (size_t)strip_h * DP_BYTES_PP;
+        /* The source is the (already byteswapped) shadow. A full-width band
+         * is one contiguous run; a narrow strip is strided and copied row by
+         * row into the compact bounce buffer — the exact rectangle the
+         * controller wants (issue #35 item 1). */
+        const uint8_t *run = shadow + dp_gram_offset(shadow_w, (int)x, strip_y);
+        if (dp_gram_is_contiguous(shadow_w, (int)w)) {
+            memcpy(s_dma_bounce, run, strip_len);
+        } else {
+            for (int row = 0; row < strip_h; row++) {
+                memcpy(s_dma_bounce + (size_t)row * (size_t)w * DP_BYTES_PP,
+                       run + (size_t)row * (size_t)shadow_w * DP_BYTES_PP,
+                       (size_t)w * DP_BYTES_PP);
             }
-            heap_caps_free(staging);
-            staging = grown;
-            staging_len = run_len;
         }
-        /* A compact w x h buffer is just a GRAM whose stride IS w. */
-        if (dp_gram_put(staging, (int)w, (int)h, 0, 0, (int)w, (int)h,
-                        (const uint8_t *)pixels) != 0) {
+
+        esp_err_t err = send_window((int)x, strip_y, (int)w, (uint16_t)strip_h);
+        if (err == ESP_OK) {
+            err = esp_lcd_panel_io_tx_color(panel_io, LCD_CMD_RAMWR, s_dma_bounce, strip_len);
+        }
+        if (err != ESP_OK) {
+            /* Nothing (or only part) was queued for this strip: hand the
+             * token back so the next blit is not blocked until the 1 s
+             * timeout. */
             xSemaphoreGive(tx_done);
             return -1;
         }
-        run = staging;
+        /* Wait for this strip to finish before the next one: the token is
+         * the blit's per-transfer handshake. */
+        if (xSemaphoreTake(tx_done, pdMS_TO_TICKS(1000)) != pdTRUE) {
+            ESP_LOGW(TAG, "panel strip %d transfer did not finish in 1 s", strip_y);
+            xSemaphoreGive(tx_done);
+            return -1;
+        }
     }
-
-    esp_err_t err = send_window((int)x, (int)y, (int)w, (int)h);
-    if (err == ESP_OK) {
-        err = esp_lcd_panel_io_tx_color(panel_io, LCD_CMD_RAMWR, run, run_len);
-    }
-    if (err != ESP_OK) {
-        /* Nothing was queued: take the token back so the next blit is not
-         * blocked until the 1 s timeout. */
-        xSemaphoreGive(tx_done);
-        return -1;
-    }
+    /* Restore the 1-token invariant: the next blit takes this at its head. */
+    xSemaphoreGive(tx_done);
     return 0;
 }
 
