@@ -1367,6 +1367,23 @@ static void on_key(hal_key_t key)
         return;
     }
 
+    /* An editor page owns BACK — the desktop BACK key or the device's
+     * SHOULDER_R shoulder — as backspace whenever its field is non-empty.
+     * Route it to the field BEFORE the desktop-key switch below, which would
+     * otherwise flatten BACK to ACT_GO_BACK and pop the page out from under
+     * the typed text (audit M3). This is deliberately not a per-page keymap
+     * binding: the page registry knows the field, the shell knows the key. */
+    if (!ui_sidebar_is_open()) {
+        const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
+        if (pg && pg->kind == UI_PAGE_KIND_EDITOR &&
+            (key == HAL_KEY_BACK || key == HAL_KEY_SHOULDER_R) &&
+            pg->field && pg->field() && ui_field_text(pg->field())[0] != '\0') {
+            ui_field_key(pg->field(), HAL_KEY_BACK, 0, lv_tick_get());
+            ui_field_refresh(pg->field());
+            return;
+        }
+    }
+
     /* Keys that exist only on the desktop (no such control on the T9 body):
      * they act directly instead of going through a page keymap. */
     switch (key) {
@@ -1404,13 +1421,6 @@ static void on_key(hal_key_t key)
     if (ui_sidebar_is_open()) {
         sidebar_on_key(key);
     } else {
-        const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
-        if (pg && pg->kind == UI_PAGE_KIND_EDITOR && key == HAL_KEY_BACK &&
-            pg->field && pg->field() && ui_field_text(pg->field())[0] != '\0') {
-            ui_field_key(pg->field(), HAL_KEY_BACK, 0, lv_tick_get());
-            ui_field_refresh(pg->field());
-            return;
-        }
         do_action(ui_keymap_action(page_keymap(), key), key);
     }
 
@@ -1541,6 +1551,11 @@ static uint32_t g_font_cache_seq = 0;
  * cache -> font_cache_evict() (a recursion if the cache is full). */
 static lv_font_t *g_bound_softkey;
 
+/* How many faces font_cache_evict() has actually destroyed (a cache slot
+ * has been recycled). The host test asserts the eviction cycle ran — a
+ * vacuous no-op evict would otherwise pass silently. */
+static uint32_t g_font_evict_count = 0;
+
 /* A face is "bound" when it backs the three role faces, the baked subtext
  * descriptor, or the soft-key face right now — none of those is evictable. */
 static bool font_is_bound(const lv_font_t *f)
@@ -1563,6 +1578,7 @@ static void font_cache_evict(void)
         if (seq < oldest) { oldest = seq; victim = i; }
     }
     if (victim < 0) return;      /* everything is bound: leave the slot in place */
+    g_font_evict_count++;
     lv_font_t *dead = g_font_cache[victim].font;
     /* Audit B2: eviction must only ever see heap TTF faces. Builtins are
      * never inserted (role_face), so reaching this line with a static
@@ -1583,6 +1599,12 @@ static void font_cache_evict(void)
 int ui_shell_font_cache_live(void)
 {
     return g_font_cache_n + font_fallback_live();
+}
+
+/* How many faces font_cache_evict() destroyed so far (host-test seam). */
+uint32_t ui_shell_font_evict_count(void)
+{
+    return g_font_evict_count;
 }
 
 /* How many pages have been constructed so far (the Phase 1 lazy-build

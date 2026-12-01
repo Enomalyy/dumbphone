@@ -51,6 +51,7 @@
 #include "ui/ui_home.h"
 #include "ui/ui_input.h"
 #include "ui/ui_messaging.h"
+#include "ui/ui_dial.h"
 #include "ui/ui_quick.h"
 #include "ui/ui_sidebar.h"
 #include "ui/ui_shortcuts.h"
@@ -4550,6 +4551,72 @@ static void test_compose_picker_back_and_send(void)
  * Actions, stranding two overlays) and MENU activated the covered page.
  * Driven through the shell's real KEY_UP path (ui_shell_test_key), the same
  * entry ui_input's callback uses. */
+
+/* M3 (phase-0 audit): BACK in a populated editor deletes a character
+ * instead of popping the page — on the device the Back shoulder is
+ * SHOULDER_R, and the field's BACK is backspace. Driven through the shell's
+ * real key path (headless: ui_field_* needs no view). Fails on the old code,
+ * where SHOULDER_R fell through the page's keymap and popped the page. */
+static void test_editor_back_deletes_not_pops(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    model_settings_set_flavour_text("ABCD");
+
+    ui_shell_push_screen(UI_SCREEN_FLAVOUR_TEXT);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "editor-back: flavour page is on top");
+    CHECK(strlen(ui_field_text(ui_flavourtext_field())) == 4,
+          "editor-back: the draft is seeded from the model");
+
+    /* SHOULDER_R (the device's Back shoulder) deletes one character and
+     * stays on the page — it must not pop back to HOME. */
+    ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "editor-back: SHOULDER_R did not pop the editor page");
+    CHECK(strlen(ui_field_text(ui_flavourtext_field())) == 3,
+          "editor-back: SHOULDER_R deleted one character");
+
+    /* The desktop BACK key deletes one character too (the page hook path). */
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "editor-back: BACK did not pop the editor page");
+    CHECK(strlen(ui_field_text(ui_flavourtext_field())) == 2,
+          "editor-back: BACK deleted one character");
+
+    /* An empty draft hands BACK to the shell: the page pops. (Bounded:
+     * the draft only shrinks while the page stays up.) */
+    for (int i = 0; i < 8; i++) {
+        if (strlen(ui_field_text(ui_flavourtext_field())) == 0) break;
+        ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);
+        if (ui_shell_screen() != UI_SCREEN_FLAVOUR_TEXT) break;
+    }
+    if (ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT) {
+        ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);   /* on the empty draft */
+    }
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "editor-back: BACK on an empty draft pops the page");
+
+    /* The dial page (NUM mode): SHOULDER_R deletes a digit and never
+     * pops — the numeric field stays honest (only digits, the rows
+     * re-rank after the delete). */
+    ui_shell_push_screen(UI_SCREEN_DIAL);
+    CHECK(ui_shell_screen() == UI_SCREEN_DIAL,
+          "editor-back: dial page is on top");
+    ui_dial_open("5");
+    CHECK(ui_dial_number()[0] == '5',
+          "editor-back: the dial number line is seeded");
+    CHECK(ui_dial_key(HAL_KEY_SHOULDER_R, 0, 100),
+          "editor-back: dial SHOULDER_R is consumed by the field");
+    CHECK(strcmp(ui_dial_number(), "") == 0,
+          "editor-back: dial SHOULDER_R deleted the digit");
+
+    /* Factory state for the tests that follow. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
 static void test_shell_back_and_menu_under_sidebar(void)
 {
     test_shell_ensure_init();
@@ -5554,7 +5621,10 @@ static void test_font_eviction_restyle(void)
 
     /* One px per role: distinct (face, px) pairs pile past the 8-slot LRU,
      * so font_cache_evict() genuinely runs under ASan (the cache is keyed
-     * by face+px, not by role). */
+     * by face+px, not by role). Count evictions across the sweep: the test
+     * must fail if the evict path stops happening (a no-op
+     * font_cache_evict() would otherwise pass silently). */
+    uint32_t evict0 = ui_shell_font_evict_count();
     for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
         for (int f = 0; f < UI_FACE_COUNT; f++) {
             model_settings_set_font(r, (uint8_t)f, (uint8_t)(20 + r));
@@ -5562,6 +5632,10 @@ static void test_font_eviction_restyle(void)
             ui_shell_run_iteration();
         }
     }
+    uint32_t evicted = ui_shell_font_evict_count() - evict0;
+    printf("m8: font evictions during the cycle = %u\n", (unsigned)evicted);
+    CHECK(evicted > 0,
+          "m8: eviction genuinely ran across the sweep (font_cache_evict fired)");
 
     /* Every distinct (face, px) the roles resolved during the sweep must
      * have been evicted at least once and all live faces counted honestly. */
@@ -5720,6 +5794,10 @@ static void test_dp_mem_realloc_semantics(void)
 
 int main(void)
 {
+    /* M5: a clean checkout has no data/user/ — create the store up front so
+     * the tests that write settings/groups never depend on a pre-existing
+     * directory. (The store's own init does the same; harmless to redo.) */
+    storage_device_ensure_dirs();
     test_wallpaper_aurora_parity();
     test_wallpaper_city_parity();
     test_wallpaper_ember_parity();
@@ -5785,6 +5863,7 @@ int main(void)
     test_flavour_text();
 #if !__has_feature(address_sanitizer)
     test_flavourtext_page();   /* drives the full shell under ASAN: skip */
+    test_editor_back_deletes_not_pops();   /* M3: editor BACK reachability */
 #endif
     test_ui_wallpaper();
     test_shortcuts_ui();

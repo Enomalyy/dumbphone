@@ -186,6 +186,12 @@ bool ui_dial_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     if (!g_field.root) {
         return false;
     }
+    /* On the device the Back shoulder is SHOULDER_R; the field's own BACK
+     * is its backspace (same as the desktop BACK key). Both delete the
+     * last digit of the number line — the next row stays honest. */
+    if (key == HAL_KEY_SHOULDER_R) {
+        key = HAL_KEY_BACK;
+    }
     /* The d-pad stays the list's: UP/DOWN never enter the number line. */
     if (key == HAL_KEY_UP || key == HAL_KEY_DOWN) {
         return false;
@@ -282,6 +288,13 @@ static void dial_activate(void)
     }
 }
 
+/* The number-line field this page owns (the shell's EDITOR-kind dispatch
+ * reads it). NUM mode: only digits ever live here. */
+ui_field_t *ui_dial_field(void)
+{
+    return &g_field;
+}
+
 const ui_page_t ui_page_dial = {
     .name      = "dial",
     .screen    = UI_SCREEN_DIAL,
@@ -291,6 +304,7 @@ const ui_page_t ui_page_dial = {
     .activate  = dial_activate,
     .list      = dial_list,
     .options   = ui_opts_dial,
+    .field     = ui_dial_field,
     .key       = ui_dial_key,
     .relayout  = ui_dial_relayout,
 };

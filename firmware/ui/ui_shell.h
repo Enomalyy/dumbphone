@@ -124,6 +124,9 @@ ui_screen_id_t ui_shell_screen(void);
  * the Phase 0 gate asserts on. Builtin .rodata faces never appear here. */
 int ui_shell_font_cache_live(void);
 
+/* How many faces font_cache_evict() destroyed so far (host-test seam). */
+uint32_t ui_shell_font_evict_count(void);
+
 /* How many pages have been constructed so far (Phase 1 lazy build): the
  * boot path owns CHATLIST + HOME; everything else builds on first show. */
 int ui_shell_built_page_count(void);

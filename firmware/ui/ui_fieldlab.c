@@ -116,6 +116,11 @@ bool ui_fieldlab_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     if (!g_inited) {
         return false;
     }
+    /* On the device the Back shoulder is SHOULDER_R; the field's own BACK
+     * is its backspace (same as the desktop BACK key). */
+    if (key == HAL_KEY_SHOULDER_R) {
+        key = HAL_KEY_BACK;
+    }
     bool consumed = ui_field_key(&g_field, key, held_ms, now_ms);
     if (consumed) {
         ui_field_refresh(&g_field);
@@ -160,6 +165,12 @@ static lv_obj_t *fieldlab_build(void)
     return ui_fieldlab_build(ui_shell_content_area());
 }
 
+/* The field this page owns (the shell's EDITOR-kind dispatch reads it). */
+ui_field_t *ui_fieldlab_field(void)
+{
+    return &g_field;
+}
+
 const ui_page_t ui_page_field = {
     .name      = "field",
     .screen    = UI_SCREEN_FIELD,
@@ -168,6 +179,7 @@ const ui_page_t ui_page_field = {
     .keymap    = ui_fieldlab_keymap,
     .options   = ui_opts_field,
     .on_show   = ui_fieldlab_on_show,
+    .field     = ui_fieldlab_field,
     .key       = ui_fieldlab_key,
     .restyle   = ui_fieldlab_restyle,
     .relayout  = ui_fieldlab_relayout,

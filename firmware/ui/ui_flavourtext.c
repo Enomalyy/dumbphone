@@ -159,6 +159,11 @@ bool ui_flavourtext_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     if (!g_inited) {
         return false;
     }
+    /* On the device the Back shoulder is SHOULDER_R; the field's own BACK
+     * is its backspace (same as the desktop BACK key). */
+    if (key == HAL_KEY_SHOULDER_R) {
+        key = HAL_KEY_BACK;
+    }
     if (key == HAL_KEY_OK && !ui_field_picker_open(&g_field)) {
         /* OK is the page's save action, not the field's word commit — let
          * the shell run ACT_ACTIVATE (which commits and pops). BACK stays

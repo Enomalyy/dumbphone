@@ -13,6 +13,7 @@
 #include "lvgl.h"
 
 #include "model/t9_dict.h"
+#include "ui_field.h"
 #include "ui_keymap.h"   /* keymap_t, hal_key_t */
 #include "ui_pages.h"
 
@@ -30,6 +31,9 @@ lv_obj_t        *ui_fieldlab_build(lv_obj_t *parent);
 const keymap_t  *ui_fieldlab_keymap(void);
 bool             ui_fieldlab_key(hal_key_t key, uint32_t held_ms,
                                  uint32_t now_ms);
+
+/* The field this page owns (the shell's EDITOR-kind dispatch reads it). */
+ui_field_t      *ui_fieldlab_field(void);
 void             ui_fieldlab_restyle(void);
 void             ui_fieldlab_relayout(void);
 

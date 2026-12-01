@@ -19,6 +19,7 @@
 #pragma once
 
 #include "lvgl.h"
+#include "ui_field.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
 #include "ui_pages.h"
@@ -32,6 +33,10 @@ list_page_t *ui_dial_build(lv_obj_t *parent);
 
 /* The page handle (NULL until built). */
 list_page_t *ui_dial_page(void);
+
+/* The number-line field this page owns (the shell's EDITOR-kind dispatch
+ * reads it). NUM mode: only digits ever live here. */
+ui_field_t  *ui_dial_field(void);
 
 /* The page's contextual keymap. */
 const keymap_t *ui_dial_keymap(void);
