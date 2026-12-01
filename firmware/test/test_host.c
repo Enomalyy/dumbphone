@@ -767,9 +767,9 @@ static void test_shortcuts_ui(void)
           "shortcuts: factory T9-1 is a call to contact 0");
     CHECK(strcmp(ui_shortcut_contact_name(4), "Mom") == 0,
           "shortcuts: the call slot names the contact");
-    CHECK(ui_shortcut_page_for(HAL_KEY_DIGIT_1) == PAGE_NONE,
+    CHECK(ui_shortcut_page_for(HAL_KEY_DIGIT_1) == UI_SCREEN_NONE,
           "shortcuts: a call slot opens no page");
-    CHECK(ui_shortcut_page_for(HAL_KEY_LEFT) == PAGE_NONE &&
+    CHECK(ui_shortcut_page_for(HAL_KEY_LEFT) == UI_SCREEN_NONE &&
           ui_shortcut_contact_for(HAL_KEY_LEFT) < 0,
           "shortcuts: factory arrows are unassigned");
     CHECK(strcmp(ui_shortcut_text(4), "Mom") == 0,
@@ -780,8 +780,10 @@ static void test_shortcuts_ui(void)
     /* Assign a page to LEFT (slot 0) and read it back as the shell would. */
     model_settings_set_shortcut(0, MODEL_SK_PAGE, MODEL_SCP_MAP_SEARCH);
     ui_shortcuts_refresh();
-    CHECK(ui_shortcut_page_for(HAL_KEY_LEFT) == PAGE_MAP_SEARCH,
-          "shortcuts: an assigned arrow opens its page");
+    CHECK(ui_shortcut_page_for(HAL_KEY_LEFT) == UI_SCREEN_STUB,
+          "shortcuts: a page assigned to an arrow opens the stub page");
+    CHECK(strcmp(ui_shortcut_stub_title(HAL_KEY_LEFT), "Search") == 0,
+          "shortcuts: a Map page opens a titled stub");
     CHECK(strcmp(ui_shortcut_text(0), "MAPS") == 0,
           "shortcuts: the meta uses the short page label");
     CHECK(strcmp(ui_shortcut_key_label(0), "LEFT") == 0 &&

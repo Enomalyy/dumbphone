@@ -222,22 +222,6 @@ void ui_leaf_set_stub_title(const char *title)
     }
 }
 
-const char *ui_leaf_stub_title_for(page_id_t id)
-{
-    switch (id) {
-    case PAGE_NEW_MESSAGE:  return "New Message";
-    case PAGE_CALL_HISTORY: return "Call History";
-    case PAGE_NEW_CALL:     return "New Call";
-    case PAGE_CONTACTS:     return "Contacts";
-    case PAGE_MAP_SEARCH:   return "Search";
-    case PAGE_TRANSIT_PAY:  return "Transit Payments";
-    case PAGE_ROUTES:       return "Routes";
-    case PAGE_LINES:        return "Lines";
-    case PAGE_STATIONS:     return "Stations";
-    default:                return "Coming Soon";
-    }
-}
-
 const keymap_t *ui_leaf_stub_keymap(void)
 {
     return &km_stub;

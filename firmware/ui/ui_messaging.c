@@ -185,7 +185,7 @@ static int add_chat_item(const ui_chat_t *c, int tidx)
     it->icon   = c ? (c->group ? I_USERS : I_USER) : I_ENVELOPE;
     it->meta   = g_chat_text[tidx].time;
     it->badge  = c ? (int)c->unread : 0;
-    it->target = PAGE_NONE;   /* activation goes through the page's callback */
+    it->target = UI_SCREEN_NONE;   /* activation goes through the page's callback */
     g_row_chat[i] = (c && tidx < UI_CHAT_MAX) ? tidx : -1;
     g_chat_n = n;
     return i;

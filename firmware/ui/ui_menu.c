@@ -14,6 +14,7 @@
  * whole-pixel, no gradients (concept-art/07 design language).
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include "ui/ui_icons.h"
 #include "ui/ui_menu.h"
 #include "ui/ui_pages.h"
@@ -1076,13 +1077,22 @@ void ui_list_refresh(list_page_t *p)
     ensure_visible(p);
 }
 
-page_id_t ui_list_selected_target(const list_page_t *p)
+ui_screen_id_t ui_list_selected_target(const list_page_t *p)
 {
     menu_t *m = p ? p->m : NULL;
     if (!m || m->n_items == 0 || m->sel >= m->n_items) {
-        return PAGE_NONE;
+        return UI_SCREEN_NONE;
     }
     return m->items[m->sel].target;
+}
+
+const char *ui_list_selected_stub_title(const list_page_t *p)
+{
+    menu_t *m = p ? p->m : NULL;
+    if (!m || m->n_items == 0 || m->sel >= m->n_items) {
+        return NULL;
+    }
+    return m->items[m->sel].stub_title ? m->items[m->sel].stub_title : NULL;
 }
 
 uint8_t ui_list_sel(const list_page_t *p) { return p ? p->m->sel : 0; }

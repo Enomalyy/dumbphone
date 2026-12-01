@@ -148,7 +148,7 @@ static bool req_has_screen = false;
 static ui_screen_id_t req_screen = UI_SCREEN_HOME;
 static bool req_quit = false;
 static bool req_has_stub = false;
-static page_id_t req_stub_id = PAGE_NONE;
+static char req_stub_title[64] = "";
 
 /* The display, its draw buffer, the tick source and the flush -> HAL region
  * blit are the port's (ui_port.h). Nothing in this file creates a display or
@@ -417,30 +417,21 @@ static bool is_locked(void)
     return screen_stack[stack_top] == UI_SCREEN_LOCK;
 }
 
-/* One slot per registry row (ui_pages[] below): the built root object and,
- * for list pages, the renderer's page handle. Indexed by row position — the
- * ROW_* constants keep the table order honest, and the boot self-check
- * catches a drift. */
+/* One slot per screen id: the built root object and, for list pages, the
+ * renderer's page handle. The boot self-check keeps the table and the
+ * screen set in lockstep. */
 static lv_obj_t    *page_roots[UI_PAGE_COUNT];
 static list_page_t *page_lists[UI_PAGE_COUNT];
 
-/* Row positions in ui_pages[] (one row per screen — see pages_selfcheck). */
-enum {
-    ROW_CHATLIST = 0, ROW_HOME, ROW_MENU, ROW_DISPLAY, ROW_THEME,
-    ROW_FONT, ROW_FONTDETAIL, ROW_SHORTCUTS, ROW_SHORTCUT_PICK, ROW_CALLHIST,
-    ROW_CONTACTS, ROW_STUB, ROW_LOCK, ROW_CONV, ROW_FIELD, ROW_DIAL,
-    ROW_STORAGE, ROW_MESSAGING_SETTINGS, ROW_MESSAGING_ABOUT, ROW_MESSAGING_GROUPS, ROW_MESSAGING_CALLS,
-    ROW_WALLPAPER,
-    ROW_FLAVOUR_TEXT,
-};
-_Static_assert(ROW_FLAVOUR_TEXT + 1 == UI_SCREEN_COUNT, "one registry row per screen");
+/* page_roots/page_lists are indexed by the screen id — the one identity. */
+_Static_assert(UI_SCREEN_FLAVOUR_TEXT + 1 == UI_SCREEN_COUNT, "one registry row per screen");
 
 /* Forward decls: the input entry point (the soft-key bar re-enters it) and
  * the leaf-page openers, all defined further down. */
 static void on_key(hal_key_t key);
 static void update_softkeys(const keymap_t *km);
 static void show_stub_title(const char *title);
-static void open_stub(page_id_t id);
+static void open_stub(const char *title);
 static void open_call_stub(int contact);
 static bool fire_shortcut(hal_key_t key);
 static bool fire_shortcut_check(hal_key_t key);
@@ -450,7 +441,7 @@ static void page_flavourtext_activate(void);
 static bool page_flavourtext_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms);
 static void page_flavourtext_on_show(void);
 static void page_display_on_show(void);
-static void open_page(page_id_t id);
+static void open_page(ui_screen_id_t id);
 static void relayout_all(void);
 static void fit_frame_to(const ui_page_t *pg);
 
@@ -490,7 +481,7 @@ static void activate(void)
 static void move_selection(int step)
 {
     const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
-    list_page_t *p = pg ? page_lists[pg - ui_pages] : NULL;
+    list_page_t *p = pg ? page_lists[pg->screen] : NULL;
     if (p) {
         ui_list_move_sel(p, step);
     }
@@ -793,7 +784,7 @@ static void chat_open_conversation(int idx, const char *name);
 static lv_obj_t *page_chatlist_build(void)
 {
     list_page_t *p = ui_messaging_build(content_area);
-    page_lists[ROW_CHATLIST] = p;
+    page_lists[UI_SCREEN_CHATLIST] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -805,7 +796,7 @@ static lv_obj_t *page_home_build(void)
 static lv_obj_t *page_menu_build(void)
 {
     list_page_t *p = ui_mainmenu_build(content_area);
-    page_lists[ROW_MENU] = p;
+    page_lists[UI_SCREEN_MENU] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -815,7 +806,7 @@ static lv_obj_t *page_menu_build(void)
 static lv_obj_t *page_display_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_settings_display_page());
-    page_lists[ROW_DISPLAY] = p;
+    page_lists[UI_SCREEN_DISPLAY] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -824,7 +815,7 @@ static lv_obj_t *page_display_build(void)
 static lv_obj_t *page_theme_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_settings_theme_page());
-    page_lists[ROW_THEME] = p;
+    page_lists[UI_SCREEN_THEME] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -861,7 +852,7 @@ static void page_wallpaper_on_hide(void)
 static lv_obj_t *page_font_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_settings_font_page());
-    page_lists[ROW_FONT] = p;
+    page_lists[UI_SCREEN_FONT] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -870,7 +861,7 @@ static lv_obj_t *page_fontdetail_build(void)
 {
     list_page_t *p = ui_list_build(content_area,
                                    ui_settings_font_role_page());
-    page_lists[ROW_FONTDETAIL] = p;
+    page_lists[UI_SCREEN_FONT_DETAIL] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -879,7 +870,7 @@ static lv_obj_t *page_fontdetail_build(void)
 static lv_obj_t *page_shortcuts_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_shortcuts_page());
-    page_lists[ROW_SHORTCUTS] = p;
+    page_lists[UI_SCREEN_SHORTCUTS] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -887,7 +878,7 @@ static lv_obj_t *page_shortcuts_build(void)
 static lv_obj_t *page_shortcutpick_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_shortcut_picker_page());
-    page_lists[ROW_SHORTCUT_PICK] = p;
+    page_lists[UI_SCREEN_SHORTCUT_PICK] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -895,7 +886,7 @@ static lv_obj_t *page_shortcutpick_build(void)
 static lv_obj_t *page_callhist_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_calls_history_page());
-    page_lists[ROW_CALLHIST] = p;
+    page_lists[UI_SCREEN_CALLHIST] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -903,7 +894,7 @@ static lv_obj_t *page_callhist_build(void)
 static lv_obj_t *page_contacts_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_calls_contacts_page());
-    page_lists[ROW_CONTACTS] = p;
+    page_lists[UI_SCREEN_CONTACTS] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -911,7 +902,7 @@ static lv_obj_t *page_contacts_build(void)
  * contacts pages — the honest stub, same as the dial. */
 static void page_callhist_activate(void)
 {
-    list_page_t *p = page_lists[ROW_CALLHIST];
+    list_page_t *p = page_lists[UI_SCREEN_CALLHIST];
     int sel = ui_list_sel(p);
     if (sel < model_calls_count()) {
         show_stub_title(model_call_name(sel));
@@ -920,7 +911,7 @@ static void page_callhist_activate(void)
 
 static void page_contacts_activate(void)
 {
-    list_page_t *p = page_lists[ROW_CONTACTS];
+    list_page_t *p = page_lists[UI_SCREEN_CONTACTS];
     int sel = ui_list_sel(p);
     if (sel < model_contacts_count()) {
         show_stub_title(model_contact_name(sel));
@@ -959,13 +950,13 @@ static lv_obj_t *page_field_build(void)
 static lv_obj_t *page_storage_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_storage_page());
-    page_lists[ROW_STORAGE] = p;
+    page_lists[UI_SCREEN_STORAGE] = p;
     return p ? ui_list_root(p) : NULL;
 }
 static const keymap_t *page_storage_keymap(void) { return ui_storage_keymap(); }
 static void page_storage_activate(void)
 {
-    list_page_t *p = page_lists[ROW_STORAGE];
+    list_page_t *p = page_lists[UI_SCREEN_STORAGE];
     ui_storage_activate(ui_list_sel(p));
     ui_storage_refresh();
     ui_list_refresh(p);
@@ -975,31 +966,31 @@ static void page_storage_activate(void)
 static lv_obj_t *page_messaging_settings_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_messaging_settings_page());
-    page_lists[ROW_MESSAGING_SETTINGS] = p;
+    page_lists[UI_SCREEN_MESSAGING_SETTINGS] = p;
     return p ? ui_list_root(p) : NULL;
 }
 static lv_obj_t *page_messaging_about_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_messaging_about_page());
-    page_lists[ROW_MESSAGING_ABOUT] = p;
+    page_lists[UI_SCREEN_MESSAGING_ABOUT] = p;
     return p ? ui_list_root(p) : NULL;
 }
 static lv_obj_t *page_messaging_groups_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_messaging_groups_page());
-    page_lists[ROW_MESSAGING_GROUPS] = p;
+    page_lists[UI_SCREEN_MESSAGING_GROUPS] = p;
     return p ? ui_list_root(p) : NULL;
 }
 static lv_obj_t *page_messaging_calls_build(void)
 {
     list_page_t *p = ui_list_build(content_area, ui_messaging_calls_page());
-    page_lists[ROW_MESSAGING_CALLS] = p;
+    page_lists[UI_SCREEN_MESSAGING_CALLS] = p;
     return p ? ui_list_root(p) : NULL;
 }
 static const keymap_t *page_messaging_groups_keymap(void) { return ui_messaging_groups_keymap(); }
 static void page_messaging_groups_activate(void)
 {
-    list_page_t *p = page_lists[ROW_MESSAGING_GROUPS];
+    list_page_t *p = page_lists[UI_SCREEN_MESSAGING_GROUPS];
     ui_messaging_groups_activate(ui_list_sel(p));
     ui_messaging_groups_refresh();
     ui_list_refresh(p);
@@ -1007,7 +998,7 @@ static void page_messaging_groups_activate(void)
 static const keymap_t *page_messaging_calls_keymap(void) { return ui_messaging_calls_keymap(); }
 static void page_messaging_calls_activate(void)
 {
-    list_page_t *p = page_lists[ROW_MESSAGING_CALLS];
+    list_page_t *p = page_lists[UI_SCREEN_MESSAGING_CALLS];
     ui_messaging_calls_activate(ui_list_sel(p));
     ui_messaging_calls_refresh();
     ui_list_refresh(p);
@@ -1015,7 +1006,7 @@ static void page_messaging_calls_activate(void)
 static const keymap_t *page_messaging_about_keymap(void) { return ui_messaging_about_keymap(); }
 static void page_messaging_about_activate(void)
 {
-    list_page_t *p = page_lists[ROW_MESSAGING_ABOUT];
+    list_page_t *p = page_lists[UI_SCREEN_MESSAGING_ABOUT];
     ui_messaging_about_activate(ui_list_sel(p));
     ui_messaging_about_refresh();
     ui_list_refresh(p);
@@ -1023,7 +1014,7 @@ static void page_messaging_about_activate(void)
 static const keymap_t *page_messaging_settings_keymap(void) { return ui_messaging_settings_keymap(); }
 static void page_messaging_settings_activate(void)
 {
-    list_page_t *p = page_lists[ROW_MESSAGING_SETTINGS];
+    list_page_t *p = page_lists[UI_SCREEN_MESSAGING_SETTINGS];
     ui_messaging_settings_activate(ui_list_sel(p));
     ui_messaging_settings_refresh();
     ui_list_refresh(p);
@@ -1032,7 +1023,7 @@ static void page_messaging_settings_activate(void)
 static lv_obj_t *page_dial_build(void)
 {
     list_page_t *p = ui_dial_build(content_area);
-    page_lists[ROW_DIAL] = p;
+    page_lists[UI_SCREEN_DIAL] = p;
     return p ? ui_list_root(p) : NULL;
 }
 
@@ -1114,8 +1105,8 @@ static void page_flavourtext_on_show(void)
 static void page_display_on_show(void)
 {
     ui_settings_display_page();   /* refresh_values(): re-point meta at the live model */
-    if (page_lists[ROW_DISPLAY]) {
-        ui_list_refresh(page_lists[ROW_DISPLAY]);
+    if (page_lists[UI_SCREEN_DISPLAY]) {
+        ui_list_refresh(page_lists[UI_SCREEN_DISPLAY]);
     }
 }
 
@@ -1190,7 +1181,7 @@ static void page_chatlist_activate(void)
      * synthetic row (New Chat / Archive) or a missing selection keeps the
      * old stub behaviour — an honest placeholder until those stages land. */
     int idx = ui_messaging_selected_chat();
-    const char *name = ui_list_selected_label(page_lists[ROW_CHATLIST]);
+    const char *name = ui_list_selected_label(page_lists[UI_SCREEN_CHATLIST]);
     if (idx < 0 || !name) {
         ui_leaf_set_stub_title(name ? name : "");
         push_screen(UI_SCREEN_STUB);
@@ -1201,16 +1192,23 @@ static void page_chatlist_activate(void)
 
 static void page_menu_activate(void)
 {
-    page_id_t t = ui_list_selected_target(page_lists[ROW_MENU]);
-    if (t == PAGE_NONE) {
+    const list_page_t *p = page_lists[UI_SCREEN_MENU];
+    const char *stub_title = ui_list_selected_stub_title(p);
+    if (stub_title) {
+        /* A stub row: a placeholder for a page that does not exist yet. */
+        show_stub_title(stub_title);
+        return;
+    }
+    ui_screen_id_t t = ui_list_selected_target((list_page_t *)p);
+    if (t == UI_SCREEN_NONE) {
         /* A value item of the SETTINGS category (Call Preference): toggle
          * in place through the settings handler, then show the new value
-         * on the row's meta column. PAGE_NONE elsewhere is inert. */
+         * on the row's meta column. UI_SCREEN_NONE elsewhere is inert. */
         int row = ui_mainmenu_selected_setting();
         if (row >= 0) {
             ui_settings_activate((uint8_t)row);
             ui_mainmenu_refresh_meta();
-            ui_list_refresh(page_lists[ROW_MENU]);
+            ui_list_refresh(page_lists[UI_SCREEN_MENU]);
         }
         return;
     }
@@ -1219,9 +1217,9 @@ static void page_menu_activate(void)
 
 static void page_display_activate(void)
 {
-    list_page_t *p = page_lists[ROW_DISPLAY];
-    page_id_t t = ui_list_selected_target(p);
-    if (t == PAGE_NONE) {
+    list_page_t *p = page_lists[UI_SCREEN_DISPLAY];
+    ui_screen_id_t t = ui_list_selected_target(p);
+    if (t == UI_SCREEN_NONE) {
         ui_setting_effect_t fx = ui_settings_display_activate(ui_list_sel(p));
         ui_list_refresh(p);
         if (fx == UI_SETTING_EFFECT_MENU_STYLE) {
@@ -1244,7 +1242,7 @@ static void page_display_activate(void)
 
 static void page_theme_activate(void)
 {
-    list_page_t *p = page_lists[ROW_THEME];
+    list_page_t *p = page_lists[UI_SCREEN_THEME];
     /* The palette applies immediately (no confirm — §14.11); the apply
      * pass already ran inside ui_theme_set(), so only the rows' ACTIVE
      * marker needs refreshing. */
@@ -1256,28 +1254,28 @@ static void page_theme_activate(void)
 static void page_font_on_show(void)
 {
     ui_settings_font_page();       /* refresh the meta strings */
-    ui_list_refresh(page_lists[ROW_FONT]);
+    ui_list_refresh(page_lists[UI_SCREEN_FONT]);
 }
 
 /* The role page re-reads its rows and title for the role just selected. */
 static void page_fontdetail_on_show(void)
 {
     ui_settings_font_role_page();  /* refresh rows + title */
-    ui_list_refresh(page_lists[ROW_FONTDETAIL]);
+    ui_list_refresh(page_lists[UI_SCREEN_FONT_DETAIL]);
 }
 
 static void page_font_activate(void)
 {
-    list_page_t *p = page_lists[ROW_FONT];
+    list_page_t *p = page_lists[UI_SCREEN_FONT];
     /* The rows NAVIGATE now: the selected role opens its Face/Size page
      * (issue #16 — nothing cycles on this page any more). */
     ui_settings_font_open(ui_list_sel(p));
-    open_page(PAGE_FONT_DETAIL);
+    open_page(UI_SCREEN_FONT_DETAIL);
 }
 
 static void page_fontdetail_activate(void)
 {
-    list_page_t *p = page_lists[ROW_FONTDETAIL];
+    list_page_t *p = page_lists[UI_SCREEN_FONT_DETAIL];
     ui_settings_font_role_activate(ui_list_sel(p));
     ui_list_refresh(p);
 }
@@ -1287,30 +1285,30 @@ static void page_fontdetail_activate(void)
  * the config rows read the model live. */
 static void page_shortcuts_activate(void)
 {
-    list_page_t *p = page_lists[ROW_SHORTCUTS];
+    list_page_t *p = page_lists[UI_SCREEN_SHORTCUTS];
     ui_shortcuts_begin_pick(ui_list_sel(p));
-    open_page(PAGE_SHORTCUT_PICK);
+    open_page(UI_SCREEN_SHORTCUT_PICK);
 }
 
 static void page_shortcuts_on_show(void)
 {
     ui_shortcuts_refresh();
-    if (page_lists[ROW_SHORTCUTS]) {
-        ui_list_refresh(page_lists[ROW_SHORTCUTS]);
+    if (page_lists[UI_SCREEN_SHORTCUTS]) {
+        ui_list_refresh(page_lists[UI_SCREEN_SHORTCUTS]);
     }
 }
 
 static void page_shortcutpick_on_show(void)
 {
     ui_shortcut_picker_refresh();
-    if (page_lists[ROW_SHORTCUT_PICK]) {
-        ui_list_refresh(page_lists[ROW_SHORTCUT_PICK]);
+    if (page_lists[UI_SCREEN_SHORTCUT_PICK]) {
+        ui_list_refresh(page_lists[UI_SCREEN_SHORTCUT_PICK]);
     }
 }
 
 static void page_shortcutpick_activate(void)
 {
-    list_page_t *p = page_lists[ROW_SHORTCUT_PICK];
+    list_page_t *p = page_lists[UI_SCREEN_SHORTCUT_PICK];
     ui_shortcut_pick(ui_list_sel(p));
     go_back();   /* back to the key list; its on_show re-reads the model */
 }
@@ -1336,7 +1334,7 @@ static void page_menu_on_show(void)
  * again, or they show stale boot-time rows. */
 static void page_storage_on_show(void)
 {
-    list_page_t *p = page_lists[ROW_STORAGE];
+    list_page_t *p = page_lists[UI_SCREEN_STORAGE];
     if (!p) {
         return;
     }
@@ -1346,7 +1344,7 @@ static void page_storage_on_show(void)
 
 static void page_messaging_groups_on_show(void)
 {
-    list_page_t *p = page_lists[ROW_MESSAGING_GROUPS];
+    list_page_t *p = page_lists[UI_SCREEN_MESSAGING_GROUPS];
     if (!p) {
         return;
     }
@@ -1363,61 +1361,49 @@ static void page_conv_on_hide(void)
 }
 
 const ui_page_t ui_pages[] = {
-    /* name         id               screen            build                keymap                activate                 cycle                  options              on_show              on_hide              key                  key_down             repeatable           full_height relayout */
-    { "chat",       PAGE_CHATLIST,   UI_SCREEN_CHATLIST, page_chatlist_build, ui_messaging_keymap,  page_chatlist_activate,   page_chatlist_cycle,    ui_opts_chatlist,     page_chatlist_on_show, NULL, page_chatlist_key,    NULL,                NULL,                false,      NULL },
-    { "home",       PAGE_NONE,       UI_SCREEN_HOME,     page_home_build,     ui_home_keymap,       page_home_activate,     NULL,                 ui_opts_home,         NULL,                  NULL, page_home_key,        NULL,                NULL,                false,      NULL },
-    { "menu",       PAGE_NONE,       UI_SCREEN_MENU,     page_menu_build,     ui_mainmenu_keymap,   page_menu_activate,     page_menu_cycle,      ui_opts_menu,         page_menu_on_show,     NULL, NULL,            NULL, NULL,                false,      NULL },
-    { "display",    PAGE_DISPLAY,    UI_SCREEN_DISPLAY,  page_display_build,  page_display_keymap,  page_display_activate,  NULL,                 ui_opts_display,      page_display_on_show, NULL, NULL,            NULL,                NULL,                false,      NULL },
-    { "theme",      PAGE_THEME,      UI_SCREEN_THEME,    page_theme_build,    page_theme_keymap,    page_theme_activate,    NULL,                 ui_opts_theme,        NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
-    { "font",       PAGE_FONT,       UI_SCREEN_FONT,     page_font_build,     page_font_keymap,     page_font_activate,     NULL,                 ui_opts_font,         page_font_on_show,     NULL, NULL,            NULL, NULL,                false,      NULL },
-    { "fontdetail", PAGE_FONT_DETAIL,UI_SCREEN_FONT_DETAIL, page_fontdetail_build, page_fontdetail_keymap, page_fontdetail_activate, NULL,     ui_opts_font,         page_fontdetail_on_show, NULL,               NULL,                NULL,                NULL,                false,      NULL },
-    { "shortcuts",  PAGE_SHORTCUTS,  UI_SCREEN_SHORTCUTS,page_shortcuts_build,page_shortcuts_keymap,page_shortcuts_activate,NULL,                ui_opts_shortcuts,    page_shortcuts_on_show,NULL, NULL,             NULL,                NULL,                false,      NULL },
-    { "shortcutpick",PAGE_SHORTCUT_PICK,UI_SCREEN_SHORTCUT_PICK,page_shortcutpick_build,page_shortcutpick_keymap,page_shortcutpick_activate,NULL,ui_opts_shortcuts,    page_shortcutpick_on_show,NULL, NULL,             NULL,                NULL,                false,      NULL },
-    { "callhist",   PAGE_CALL_HISTORY,UI_SCREEN_CALLHIST, page_callhist_build, page_callhist_keymap,  page_callhist_activate,  NULL,                 ui_opts_callhist,     NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
-    { "contacts",   PAGE_CONTACTS,   UI_SCREEN_CONTACTS, page_contacts_build, page_contacts_keymap,  page_contacts_activate,  NULL,                 ui_opts_contacts,     NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
-    { "stub",       PAGE_NONE,       UI_SCREEN_STUB,     page_stub_build,     ui_leaf_stub_keymap,  NULL,                   NULL,                 ui_opts_stub,         NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
-    { "lock",       PAGE_NONE,       UI_SCREEN_LOCK,     page_lock_build,     ui_leaf_lock_keymap,  NULL,                   NULL,                 ui_opts_lock,         NULL,                  NULL, NULL,            NULL,                NULL,                false,      NULL },
+    /* name                 screen                          kind                build                keymap                        activate                       cycle                         options              on_show                  on_hide                 key                      key_down                repeatable               full_height relayout */
+    { .name = "chat",       .screen = UI_SCREEN_CHATLIST,   .kind = UI_PAGE_KIND_LIST, .build = page_chatlist_build, .keymap = ui_messaging_keymap, .activate = page_chatlist_activate, .cycle = page_chatlist_cycle, .options = ui_opts_chatlist, .on_show = page_chatlist_on_show, .key = page_chatlist_key },
+    { .name = "home",       .screen = UI_SCREEN_HOME,       .kind = UI_PAGE_KIND_APP_VIEW, .build = page_home_build, .keymap = ui_home_keymap, .activate = page_home_activate, .options = ui_opts_home, .key = page_home_key },
+    { .name = "menu",       .screen = UI_SCREEN_MENU,       .kind = UI_PAGE_KIND_LIST, .build = page_menu_build, .keymap = ui_mainmenu_keymap, .activate = page_menu_activate, .cycle = page_menu_cycle, .options = ui_opts_menu, .on_show = page_menu_on_show },
+    { .name = "display",    .screen = UI_SCREEN_DISPLAY,    .kind = UI_PAGE_KIND_LIST, .build = page_display_build, .keymap = page_display_keymap, .activate = page_display_activate, .options = ui_opts_display, .on_show = page_display_on_show },
+    { .name = "theme",      .screen = UI_SCREEN_THEME,      .kind = UI_PAGE_KIND_LIST, .build = page_theme_build, .keymap = page_theme_keymap, .activate = page_theme_activate, .options = ui_opts_theme },
+    { .name = "font",       .screen = UI_SCREEN_FONT,       .kind = UI_PAGE_KIND_LIST, .build = page_font_build, .keymap = page_font_keymap, .activate = page_font_activate, .options = ui_opts_font, .on_show = page_font_on_show },
+    { .name = "fontdetail", .screen = UI_SCREEN_FONT_DETAIL, .kind = UI_PAGE_KIND_LIST, .build = page_fontdetail_build, .keymap = page_fontdetail_keymap, .activate = page_fontdetail_activate, .options = ui_opts_font, .on_show = page_fontdetail_on_show },
+    { .name = "shortcuts",  .screen = UI_SCREEN_SHORTCUTS,  .kind = UI_PAGE_KIND_LIST, .build = page_shortcuts_build, .keymap = page_shortcuts_keymap, .activate = page_shortcuts_activate, .options = ui_opts_shortcuts, .on_show = page_shortcuts_on_show },
+    { .name = "shortcutpick", .screen = UI_SCREEN_SHORTCUT_PICK, .kind = UI_PAGE_KIND_LIST, .build = page_shortcutpick_build, .keymap = page_shortcutpick_keymap, .activate = page_shortcutpick_activate, .options = ui_opts_shortcuts, .on_show = page_shortcutpick_on_show },
+    { .name = "callhist",   .screen = UI_SCREEN_CALLHIST,   .kind = UI_PAGE_KIND_LIST, .build = page_callhist_build, .keymap = page_callhist_keymap, .activate = page_callhist_activate, .options = ui_opts_callhist },
+    { .name = "contacts",   .screen = UI_SCREEN_CONTACTS,   .kind = UI_PAGE_KIND_LIST, .build = page_contacts_build, .keymap = page_contacts_keymap, .activate = page_contacts_activate, .options = ui_opts_contacts },
+    { .name = "stub",       .screen = UI_SCREEN_STUB,       .kind = UI_PAGE_KIND_APP_VIEW, .build = page_stub_build, .keymap = ui_leaf_stub_keymap, .options = ui_opts_stub },
+    { .name = "lock",       .screen = UI_SCREEN_LOCK,       .kind = UI_PAGE_KIND_APP_VIEW, .build = page_lock_build, .keymap = ui_leaf_lock_keymap, .options = ui_opts_lock },
     /* The conversation page (#25) replaces the softkey strip with the compose
      * row: full height, its own key hooks, and the backspace shoulder is the
      * one repeatable key on it. */
-    { "conv",       PAGE_NONE,       UI_SCREEN_CONV,     page_conv_build,     page_conv_keymap,     NULL,                   NULL,                 ui_opts_conv,         NULL,                 page_conv_on_hide,   page_conv_key,        page_conv_key_down,  page_conv_repeatable, true,  ui_chatview_relayout },
-    { "field",      PAGE_NONE,       UI_SCREEN_FIELD,    page_field_build,    page_field_keymap,    NULL,                   NULL,                 ui_opts_field,        page_field_on_show,  NULL, page_field_key,       NULL,                NULL,                false,      NULL },
+    { .name = "conv",       .screen = UI_SCREEN_CONV,       .kind = UI_PAGE_KIND_EDITOR, .build = page_conv_build, .keymap = page_conv_keymap, .options = ui_opts_conv, .on_hide = page_conv_on_hide, .key = page_conv_key, .key_down = page_conv_key_down, .repeatable = page_conv_repeatable, .full_height = true, .relayout = ui_chatview_relayout },
+    { .name = "field",      .screen = UI_SCREEN_FIELD,      .kind = UI_PAGE_KIND_EDITOR, .build = page_field_build, .keymap = page_field_keymap, .options = ui_opts_field, .on_show = page_field_on_show, .key = page_field_key },
     /* The dial screen (#22): the shared editor in NUM mode as the number
      * line, the key hook owning digits / BACK / END, the rest the list's. */
-    { "dial",       PAGE_DIAL,       UI_SCREEN_DIAL,     page_dial_build,     page_dial_keymap,     page_dial_activate,     NULL,                 ui_opts_dial,         NULL,                  NULL, page_dial_key,        NULL,                NULL,                false,      ui_dial_relayout },
-    { "storage",    PAGE_STORAGE,    UI_SCREEN_STORAGE,  page_storage_build,  page_storage_keymap,  page_storage_activate,  NULL,                 ui_opts_storage,     page_storage_on_show, NULL,                  NULL, NULL,                NULL,                false,      NULL },
-    { "messaging",  PAGE_MESSAGING_SETTINGS, UI_SCREEN_MESSAGING_SETTINGS, page_messaging_settings_build, page_messaging_settings_keymap, page_messaging_settings_activate, NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,NULL,false,NULL },
-    { "about",      PAGE_MESSAGING_ABOUT,    UI_SCREEN_MESSAGING_ABOUT,  page_messaging_about_build,  page_messaging_about_keymap,  page_messaging_about_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,NULL,false,NULL },
-    { "groups",     PAGE_MESSAGING_GROUPS,   UI_SCREEN_MESSAGING_GROUPS, page_messaging_groups_build,  page_messaging_groups_keymap,  page_messaging_groups_activate,  NULL,ui_opts_messaging_settings, page_messaging_groups_on_show, NULL,NULL,NULL,NULL,false,NULL },
-    { "calls",      PAGE_MESSAGING_CALLS,     UI_SCREEN_MESSAGING_CALLS,  page_messaging_calls_build,  page_messaging_calls_keymap,  page_messaging_calls_activate,  NULL,ui_opts_messaging_settings, NULL,NULL,NULL,NULL,NULL,false,NULL },
+    { .name = "dial",       .screen = UI_SCREEN_DIAL,       .kind = UI_PAGE_KIND_EDITOR, .build = page_dial_build, .keymap = page_dial_keymap, .activate = page_dial_activate, .options = ui_opts_dial, .key = page_dial_key, .relayout = ui_dial_relayout },
+    { .name = "storage",    .screen = UI_SCREEN_STORAGE,    .kind = UI_PAGE_KIND_LIST, .build = page_storage_build, .keymap = page_storage_keymap, .activate = page_storage_activate, .options = ui_opts_storage, .on_show = page_storage_on_show },
+    { .name = "messaging",  .screen = UI_SCREEN_MESSAGING_SETTINGS, .kind = UI_PAGE_KIND_LIST, .build = page_messaging_settings_build, .keymap = page_messaging_settings_keymap, .activate = page_messaging_settings_activate, .options = ui_opts_messaging_settings },
+    { .name = "about",      .screen = UI_SCREEN_MESSAGING_ABOUT, .kind = UI_PAGE_KIND_LIST, .build = page_messaging_about_build, .keymap = page_messaging_about_keymap, .activate = page_messaging_about_activate, .options = ui_opts_messaging_settings },
+    { .name = "groups",     .screen = UI_SCREEN_MESSAGING_GROUPS, .kind = UI_PAGE_KIND_LIST, .build = page_messaging_groups_build, .keymap = page_messaging_groups_keymap, .activate = page_messaging_groups_activate, .options = ui_opts_messaging_settings, .on_show = page_messaging_groups_on_show },
+    { .name = "calls",      .screen = UI_SCREEN_MESSAGING_CALLS, .kind = UI_PAGE_KIND_LIST, .build = page_messaging_calls_build, .keymap = page_messaging_calls_keymap, .activate = page_messaging_calls_activate, .options = ui_opts_messaging_settings },
     /* Settings > Display > Wallpaper (stage 3): the selector. LEFT/RIGHT and
      * the two arrow chips reach `cycle`; OK commits through `activate`. */
-    { "wallpaper",  PAGE_WALLPAPER,  UI_SCREEN_WALLPAPER, page_wallpaper_build, page_wallpaper_keymap, page_wallpaper_activate, ui_wallpaper_select_cycle, ui_opts_wallpaper, page_wallpaper_on_show, page_wallpaper_on_hide, NULL, NULL,          NULL,                false,      NULL },
+    { .name = "wallpaper",  .screen = UI_SCREEN_WALLPAPER,  .kind = UI_PAGE_KIND_PREVIEW, .backdrop = UI_SCREEN_HOME, .build = page_wallpaper_build, .keymap = page_wallpaper_keymap, .activate = page_wallpaper_activate, .cycle = ui_wallpaper_select_cycle, .options = ui_opts_wallpaper, .on_show = page_wallpaper_on_show, .on_hide = page_wallpaper_on_hide },
     /* Settings > Display > Flavour text (stage 2): the draft editor. */
-    { "flavour",    PAGE_FLAVOUR_TEXT,    UI_SCREEN_FLAVOUR_TEXT,  page_flavourtext_build,  page_flavourtext_keymap,  page_flavourtext_activate,  NULL, ui_opts_flavourtext,  page_flavourtext_on_show,  NULL, page_flavourtext_key,  NULL,               NULL,                false,      NULL },
+    { .name = "flavour",    .screen = UI_SCREEN_FLAVOUR_TEXT, .kind = UI_PAGE_KIND_EDITOR, .build = page_flavourtext_build, .keymap = page_flavourtext_keymap, .activate = page_flavourtext_activate, .options = ui_opts_flavourtext, .on_show = page_flavourtext_on_show, .key = page_flavourtext_key },
 };
+
 const int ui_page_count = ARRAY_LEN(ui_pages);
 _Static_assert(ARRAY_LEN(ui_pages) == UI_PAGE_COUNT,
                "UI_PAGE_COUNT must match the table");
 
-/* Lookups — the three ways a caller names a page. */
+/* Lookups — the ways a caller names a page. */
 const ui_page_t *ui_page_for_screen(ui_screen_id_t screen)
 {
     for (int i = 0; i < ui_page_count; i++) {
         if (ui_pages[i].screen == screen) {
-            return &ui_pages[i];
-        }
-    }
-    return NULL;
-}
-
-const ui_page_t *ui_page_for_target(page_id_t id)
-{
-    if (id == PAGE_NONE) {
-        return NULL;
-    }
-    for (int i = 0; i < ui_page_count; i++) {
-        if (ui_pages[i].id == id) {
             return &ui_pages[i];
         }
     }
@@ -1456,11 +1442,6 @@ static bool pages_selfcheck(void)
                        (int)a->screen);
                 return false;
             }
-            if (b->id != PAGE_NONE && b->id == a->id) {
-                printf("ui_shell: target %d claimed by two page rows\n",
-                       (int)a->id);
-                return false;
-            }
             if (!strcmp(b->name, a->name)) {
                 printf("ui_shell: page name '%s' used twice\n", a->name);
                 return false;
@@ -1484,9 +1465,9 @@ static void show_stub_title(const char *title)
     push_screen(UI_SCREEN_STUB);
 }
 
-static void open_stub(page_id_t id)
+static void open_stub(const char *title)
 {
-    show_stub_title(ui_leaf_stub_title_for(id));
+    show_stub_title(title);
 }
 
 /* A shortcut's call screen: the stub titled with the contact name (#23).
@@ -1501,7 +1482,7 @@ static void open_call_stub(int contact)
  * repeat gate, which must not run the assignment. */
 static bool fire_shortcut_check(hal_key_t key)
 {
-    return ui_shortcut_page_for(key) != PAGE_NONE ||
+    return ui_shortcut_page_for(key) != UI_SCREEN_NONE ||
            ui_shortcut_contact_for(key) >= 0;
 }
 
@@ -1509,8 +1490,13 @@ static bool fire_shortcut_check(hal_key_t key)
  * ran. A page assignment opens that page; a contact assignment dials it. */
 static bool fire_shortcut(hal_key_t key)
 {
-    page_id_t pg = ui_shortcut_page_for(key);
-    if (pg != PAGE_NONE) {
+    const char *stub_title = ui_shortcut_stub_title(key);
+    if (stub_title) {
+        show_stub_title(stub_title);
+        return true;
+    }
+    ui_screen_id_t pg = ui_shortcut_page_for(key);
+    if (pg != UI_SCREEN_NONE) {
         open_page(pg);
         return true;
     }
@@ -1522,22 +1508,23 @@ static bool fire_shortcut(hal_key_t key)
     return false;
 }
 
-void ui_shell_show_stub(page_id_t id)
+void ui_shell_show_stub(const char *title)
 {
-    open_stub(id);
+    open_stub(title);
 }
 
 /* Open the page a target names: the registry row whose id matches (spec
  * §16.3); a target with no row is stub territory. Which settings row to land
  * on is the caller's business (see the activate callbacks), not a side effect
  * of whatever the main menu happens to have selected. */
-static void open_page(page_id_t id)
+static void open_page(ui_screen_id_t id)
 {
-    const ui_page_t *pg = ui_page_for_target(id);
+    if (id == UI_SCREEN_NONE) {
+        return;
+    }
+    const ui_page_t *pg = ui_page_for_screen(id);
     if (pg) {
         push_screen(pg->screen);
-    } else if (id != PAGE_NONE) {
-        open_stub(id);
     }
 }
 
@@ -1558,7 +1545,7 @@ static void page_swipe(int dir)
         return;
     }
     const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
-    list_page_t *p = pg ? page_lists[pg - ui_pages] : NULL;
+    list_page_t *p = pg ? page_lists[pg->screen] : NULL;
     if (!p || !lv_obj_is_visible(ui_list_root(p))) {
         return;
     }
@@ -1618,6 +1605,10 @@ static void sidebar_execute(int idx)
     }
     switch (o->action) {
     case OPT_ACTION_PAGE:
+        if (o->stub_title) {
+            show_stub_title(o->stub_title);   /* push_screen() closes */
+            return;
+        }
         open_page(o->target);      /* push_screen() closes the sidebar */
         return;                    /* navigation already closed it     */
     case OPT_ACTION_MAIN_MENU:
@@ -1713,12 +1704,12 @@ void ui_shell_show_screen(ui_screen_id_t id)
      * nothing (only possible for ids outside the harness). */
     const ui_page_t *pg = ui_page_for_screen(id);
     for (int i = 0; i < ui_page_count; i++) {
-        if (page_roots[i]) {
-            lv_obj_add_flag(page_roots[i], LV_OBJ_FLAG_HIDDEN);
+        if (page_roots[ui_pages[i].screen]) {
+            lv_obj_add_flag(page_roots[ui_pages[i].screen], LV_OBJ_FLAG_HIDDEN);
         }
     }
-    if (pg && page_roots[pg - ui_pages]) {
-        lv_obj_remove_flag(page_roots[pg - ui_pages], LV_OBJ_FLAG_HIDDEN);
+    if (pg && page_roots[pg->screen]) {
+        lv_obj_remove_flag(page_roots[pg->screen], LV_OBJ_FLAG_HIDDEN);
     }
     fit_frame_to(pg);
     if (pg && pg->relayout) {
@@ -2301,10 +2292,10 @@ int ui_shell_init(void)
         return -1;
     }
     for (int i = 0; i < ui_page_count; i++) {
-        page_roots[i] = ui_pages[i].build();
+        page_roots[ui_pages[i].screen] = ui_pages[i].build();
     }
     for (int i = 0; i < ui_page_count; i++) {
-        if (!page_roots[i]) {
+        if (!page_roots[ui_pages[i].screen]) {
             printf("ui_shell: page '%s' failed to build\n", ui_pages[i].name);
             return -1;
         }
@@ -2313,8 +2304,8 @@ int ui_shell_init(void)
     /* Touch on a row = select + activate (spec §1, issue #13): one shared
      * callback for every list page; the shell decides what activation means. */
     for (int i = 0; i < ui_page_count; i++) {
-        if (page_lists[i]) {
-            ui_list_set_activate_cb(page_lists[i], list_activate_cb);
+        if (page_lists[ui_pages[i].screen]) {
+            ui_list_set_activate_cb(page_lists[ui_pages[i].screen], list_activate_cb);
         }
     }
 
@@ -2478,11 +2469,11 @@ void ui_shell_request_quit(void)
     ui_port_unlock();
 }
 
-void ui_shell_request_stub(page_id_t id)
+void ui_shell_request_stub(const char *title)
 {
     ui_port_lock();
     req_has_stub = true;
-    req_stub_id = id;
+    snprintf(req_stub_title, sizeof req_stub_title, "%s", title ? title : "");
     ui_port_unlock();
 }
 
@@ -2502,7 +2493,8 @@ void ui_shell_run_iteration(void)
     ui_screen_id_t want = req_screen;
     bool want_quit = req_quit;
     bool have_stub = req_has_stub;
-    page_id_t stub_id = req_stub_id;
+    char stub_title[64];
+    snprintf(stub_title, sizeof stub_title, "%s", req_stub_title);
     req_has_screen = false;
     req_has_stub = false;
     ui_port_unlock();
@@ -2511,7 +2503,7 @@ void ui_shell_run_iteration(void)
         quit_requested = true;
     }
     if (have_stub) {
-        open_stub(stub_id);
+        open_stub(stub_title);
     }
     if (have_screen) {
         /* Keep the stack honest: the harness may request a screen directly,

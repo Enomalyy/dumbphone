@@ -7,6 +7,7 @@
  * with no versioned build stamp yet; claiming one would be invented.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdio.h>
 #include "ui/ui_messaging_about.h"
 #include "ui/ui_icons.h"
@@ -21,9 +22,9 @@ enum {
 };
 
 static menu_item_t g_about_items[N_ABOUT_ROWS] = {
-    { .label = "Version",          .icon = "", .target = PAGE_NONE },
-    { .label = "Build",            .icon = "", .target = PAGE_NONE },
-    { .label = "Prototype-only",   .icon = "", .target = PAGE_NONE },
+    { .label = "Version",          .icon = "", .target = UI_SCREEN_NONE },
+    { .label = "Build",            .icon = "", .target = UI_SCREEN_NONE },
+    { .label = "Prototype-only",   .icon = "", .target = UI_SCREEN_NONE },
 };
 
 /* Meta strings must live in static storage. */

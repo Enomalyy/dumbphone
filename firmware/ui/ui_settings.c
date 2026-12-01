@@ -40,6 +40,7 @@
  * through hal_storage.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdio.h>
 
 #include "hal/hal_display.h"      /* the lamp: backlight set/read */
@@ -80,26 +81,26 @@ static menu_item_t g_disp_items[N_DISPLAY_SETTINGS] = {
     /* Icons say what the row is, or there is none: theme = dark/light
      * contrast, font = a face, menu style = the grid view, and the bar is
      * its own shape — no glyph pretends to summarise it. */
-    { .label = "Theme",       .icon = I_ADJUST,  .target = PAGE_THEME },
-    { .label = "Font",        .icon = I_FONT,    .target = PAGE_FONT },
-    { .label = "Menu Style",  .icon = I_TH,      .target = PAGE_NONE },
-    { .label = "Softkey bar", .icon = "",        .target = PAGE_NONE },
+    { .label = "Theme",       .icon = I_ADJUST,  .target = UI_SCREEN_THEME },
+    { .label = "Font",        .icon = I_FONT,    .target = UI_SCREEN_FONT },
+    { .label = "Menu Style",  .icon = I_TH,      .target = UI_SCREEN_NONE },
+    { .label = "Softkey bar", .icon = "",        .target = UI_SCREEN_NONE },
     /* Brightness drives the lamp, not the pixels (issue #21), so its value
      * column is the duty the HAL reports. No glyph yet: the icon set has none
      * that reads as a lamp and #40 re-cuts the font anyway. */
-    { .label = "Brightness",  .icon = "",        .target = PAGE_NONE },
+    { .label = "Brightness",  .icon = "",        .target = UI_SCREEN_NONE },
     /* Wallpaper opens the selector page (stage 3 of the ui-qol relay): the
      * whole HOME screen with that design on it, the name and two arrows over
      * it. OK there persists; BACK returns unchanged. The value column still
      * shows the STORED design — the meta re-reads on every show. */
-    { .label = "Wallpaper",   .icon = "",        .target = PAGE_WALLPAPER },
+    { .label = "Wallpaper",   .icon = "",        .target = UI_SCREEN_WALLPAPER },
     /* Animation toggles on/off (#31): off = the deterministic date-seeded
      * still, no tick loop at all. */
-    { .label = "Animation",   .icon = "",        .target = PAGE_NONE },
+    { .label = "Animation",   .icon = "",        .target = UI_SCREEN_NONE },
     /* The flavour text: the HOME key-affordance line. Navigates to the
      * flavour editor (ui_flavourtext.c) — it does not cycle on a row, like
      * Theme/Font. The value column shows the current line. */
-    { .label = "Flavour text", .icon = "",       .target = PAGE_FLAVOUR_TEXT },
+    { .label = "Flavour text", .icon = "",       .target = UI_SCREEN_FLAVOUR_TEXT },
 };
 
 static menu_t g_display_page = {
@@ -158,11 +159,11 @@ static void refresh_theme_meta(void)
  * own preview: change Headers and the word "Headers" changes with every
  * title in the UI. CENTER on a row opens that role's page (Face · Size). */
 static menu_item_t g_font_items[UI_FONT_ROLE_COUNT] = {
-    { .label = "Headers", .icon = I_HEADING,   .target = PAGE_FONT_DETAIL,
+    { .label = "Headers", .icon = I_HEADING,   .target = UI_SCREEN_FONT_DETAIL,
       .font_role = MENU_FONT_HEADER },
-    { .label = "Text",    .icon = I_FONT,      .target = PAGE_FONT_DETAIL,
+    { .label = "Text",    .icon = I_FONT,      .target = UI_SCREEN_FONT_DETAIL,
       .font_role = MENU_FONT_TEXT },
-    { .label = "Subtext", .icon = I_PARAGRAPH, .target = PAGE_FONT_DETAIL,
+    { .label = "Subtext", .icon = I_PARAGRAPH, .target = UI_SCREEN_FONT_DETAIL,
       .font_role = MENU_FONT_SUBTEXT },
 };
 
@@ -184,8 +185,8 @@ static menu_t g_font_page = {
 static uint8_t g_font_role_sel;          /* ui_font_role_t, 0 until opened */
 
 static menu_item_t g_font_role_items[2] = {
-    { .label = "Face", .icon = I_FONT,    .target = PAGE_NONE },
-    { .label = "Size", .icon = I_HEADING, .target = PAGE_NONE },
+    { .label = "Face", .icon = I_FONT,    .target = UI_SCREEN_NONE },
+    { .label = "Size", .icon = I_HEADING, .target = UI_SCREEN_NONE },
 };
 
 static menu_t g_font_role_page = {

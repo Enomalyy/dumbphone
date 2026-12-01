@@ -17,6 +17,7 @@
  * here, so the host tests link it.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdio.h>
 
 #include "model/contacts.h"
@@ -42,16 +43,19 @@ static const char *const g_page_long[MODEL_SCP_COUNT] = {
     "Contacts",
 };
 
-/* The page each value opens (PAGE_NONE = nothing to open). */
-static page_id_t page_of(uint8_t v)
+/* The screen each value opens. A page that does not exist yet opens the
+ * stub screen — `title` is then its stub title (never NULL), and the
+ * "page" renders as "Coming Soon"-style leaf. */
+static ui_screen_id_t page_of(uint8_t v, const char **title)
 {
+    *title = NULL;
     switch ((model_shortcut_page_t)v) {
-    case MODEL_SCP_NEW_MESSAGE:  return PAGE_NEW_MESSAGE;
-    case MODEL_SCP_NEW_CALL:     return PAGE_NEW_CALL;
-    case MODEL_SCP_MAP_SEARCH:   return PAGE_MAP_SEARCH;
-    case MODEL_SCP_CALL_HISTORY: return PAGE_CALL_HISTORY;
-    case MODEL_SCP_CONTACTS:     return PAGE_CONTACTS;
-    default:                     return PAGE_NONE;
+    case MODEL_SCP_NEW_MESSAGE:  *title = "New Message"; return UI_SCREEN_STUB;
+    case MODEL_SCP_NEW_CALL:     *title = "New Call";    return UI_SCREEN_STUB;
+    case MODEL_SCP_MAP_SEARCH:   *title = "Search";      return UI_SCREEN_STUB;
+    case MODEL_SCP_CALL_HISTORY: return UI_SCREEN_CALLHIST;
+    case MODEL_SCP_CONTACTS:     return UI_SCREEN_CONTACTS;
+    default:                     return UI_SCREEN_NONE;
     }
 }
 
@@ -108,14 +112,30 @@ static int slot_of(hal_key_t key)
     return model_settings_shortcut_slot((int)key);
 }
 
-page_id_t ui_shortcut_page_for(hal_key_t key)
+ui_screen_id_t ui_shortcut_page_for(hal_key_t key)
 {
     int slot = slot_of(key);
     if (slot < 0 || !ui_shortcut_assigned(slot)) {
-        return PAGE_NONE;
+        return UI_SCREEN_NONE;
     }
     const model_shortcut_t *s = &model_settings()->shortcut[slot];
-    return s->kind == MODEL_SK_PAGE ? page_of(s->value) : PAGE_NONE;
+    const char *title = NULL;
+    return s->kind == MODEL_SK_PAGE ? page_of(s->value, &title) : UI_SCREEN_NONE;
+}
+
+const char *ui_shortcut_stub_title(hal_key_t key)
+{
+    int slot = slot_of(key);
+    if (slot < 0 || !ui_shortcut_assigned(slot)) {
+        return NULL;
+    }
+    const model_shortcut_t *s = &model_settings()->shortcut[slot];
+    if (s->kind != MODEL_SK_PAGE) {
+        return NULL;
+    }
+    const char *title = NULL;
+    page_of(s->value, &title);
+    return title;
 }
 
 int ui_shortcut_contact_for(hal_key_t key)
@@ -171,7 +191,7 @@ void ui_shortcuts_refresh(void)
         g_items[i].label  = g_key_lbl[i];
         g_items[i].meta   = ui_shortcut_text(i);
         g_items[i].icon   = I_BOLT;
-        g_items[i].target = PAGE_NONE;   /* activation = open the picker */
+        g_items[i].target = UI_SCREEN_NONE;   /* activation = open the picker */
     }
 }
 
@@ -236,7 +256,7 @@ void ui_shortcut_picker_refresh(void)
     g_pick_items[row].label  = g_page_long[MODEL_SCP_NONE];
     g_pick_items[row].meta   = cur && cur->kind == MODEL_SK_NONE ? "(now)" : NULL;
     g_pick_items[row].icon   = I_ELLIPSIS;
-    g_pick_items[row].target = PAGE_NONE;
+    g_pick_items[row].target = UI_SCREEN_NONE;
     row++;
 
     for (int p = 1; p < MODEL_SCP_COUNT; p++) {
@@ -244,7 +264,7 @@ void ui_shortcut_picker_refresh(void)
         g_pick_items[row].meta   = cur && cur->kind == MODEL_SK_PAGE &&
                                    cur->value == (uint8_t)p ? "(now)" : NULL;
         g_pick_items[row].icon   = I_BOLT;
-        g_pick_items[row].target = PAGE_NONE;
+        g_pick_items[row].target = UI_SCREEN_NONE;
         row++;
     }
 
@@ -257,7 +277,7 @@ void ui_shortcut_picker_refresh(void)
         g_pick_items[row].meta   = cur && cur->kind == MODEL_SK_CONTACT &&
                                    cur->value == (uint8_t)c ? "(now)" : NULL;
         g_pick_items[row].icon   = I_USER;
-        g_pick_items[row].target = PAGE_NONE;
+        g_pick_items[row].target = UI_SCREEN_NONE;
         row++;
     }
     g_pick_page.n_items = (uint8_t)row;

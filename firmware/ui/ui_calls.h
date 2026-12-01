@@ -17,7 +17,7 @@ extern "C" {
 
 /* The Call History page: recent calls as two-line rows (name + direction,
  * time in the renderer's meta column) — the same row shape as the chat list.
- * Rows are inert (target PAGE_NONE): opening a conversation is a later leg,
+ * Rows are inert (target UI_SCREEN_NONE): opening a conversation is a later leg,
  * the same bar as the chat list today. */
 menu_t *ui_calls_history_page(void);
 

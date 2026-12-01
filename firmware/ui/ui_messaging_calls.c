@@ -6,6 +6,7 @@
  * backing first.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdio.h>
 
 #include "model/call_log.h"
@@ -56,7 +57,7 @@ static void refresh(void)
                  dir ? dir : "", time ? time : "");
         g_items[g_n].label  = name;
         g_items[g_n].icon   = "";
-        g_items[g_n].target = PAGE_NONE;
+        g_items[g_n].target = UI_SCREEN_NONE;
         g_items[g_n].meta   = g_meta[g_n];
         g_n++;
     }

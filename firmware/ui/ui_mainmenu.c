@@ -10,6 +10,7 @@
  * appearance in ui_theme.h + ui_menu.c.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdint.h>
 
 #include "lvgl.h"
@@ -48,23 +49,23 @@ static const menu_cat_t g_cats[] = {
 
 /* Per-category item lists. Chats leads Messaging (spec: chats first). */
 static const menu_item_t cat_messaging[] = {
-    { .label = "Chats",         .icon = I_COMMENT,  .target = PAGE_CHATLIST    },
-    { .label = "New Message",   .icon = I_ENVELOPE, .target = PAGE_NEW_MESSAGE },
-    { .label = "Others",        .icon = I_ELLIPSIS, .target = PAGE_NONE        },
+    { .label = "Chats",         .icon = I_COMMENT,  .target = UI_SCREEN_CHATLIST },
+    { .label = "New Message",   .icon = I_ENVELOPE, .target = UI_SCREEN_STUB, .stub_title = "New Message" },
+    { .label = "Others",        .icon = I_ELLIPSIS, .target = UI_SCREEN_NONE  },
 };
 
 static const menu_item_t cat_calls[] = {
-    { .label = "Call History",  .icon = I_PHONE,    .target = PAGE_CALL_HISTORY },
-    { .label = "New Call",      .icon = I_BOLT,     .target = PAGE_NEW_CALL     },
-    { .label = "Contacts",      .icon = I_USERS,    .target = PAGE_CONTACTS     },
+    { .label = "Call History",  .icon = I_PHONE,    .target = UI_SCREEN_CALLHIST },
+    { .label = "New Call",      .icon = I_BOLT,     .target = UI_SCREEN_STUB, .stub_title = "New Call" },
+    { .label = "Contacts",      .icon = I_USERS,    .target = UI_SCREEN_CONTACTS },
 };
 
 static const menu_item_t cat_maps[] = {
-    { .label = "Search",           .icon = I_MAP_PIN,  .target = PAGE_MAP_SEARCH  },
-    { .label = "Transit Payments", .icon = I_BOLT,     .target = PAGE_TRANSIT_PAY },
-    { .label = "Routes",           .icon = I_CARET_R,  .target = PAGE_ROUTES      },
-    { .label = "Lines",            .icon = I_SIGNAL,   .target = PAGE_LINES       },
-    { .label = "Stations",         .icon = I_JOURNAL,  .target = PAGE_STATIONS    },
+    { .label = "Search",           .icon = I_MAP_PIN,  .target = UI_SCREEN_STUB, .stub_title = "Search" },
+    { .label = "Transit Payments", .icon = I_BOLT,     .target = UI_SCREEN_STUB, .stub_title = "Transit Payments" },
+    { .label = "Routes",           .icon = I_CARET_R,  .target = UI_SCREEN_STUB, .stub_title = "Routes" },
+    { .label = "Lines",            .icon = I_SIGNAL,   .target = UI_SCREEN_STUB, .stub_title = "Lines" },
+    { .label = "Stations",         .icon = I_JOURNAL,  .target = UI_SCREEN_STUB, .stub_title = "Stations" },
 };
 
 /* The SETTINGS category IS the settings list (spec §14.13 — there is no
@@ -73,11 +74,11 @@ static const menu_item_t cat_maps[] = {
  * row's `meta` column shows the current setting. The items are mutable for
  * that meta pointer (refresh_meta() repoints it). */
 static menu_item_t cat_settings[] = {
-    { .label = "Display",         .icon = I_PALETTE, .target = PAGE_DISPLAY },
-    { .label = "Call Preference", .icon = I_PHONE,   .target = PAGE_NONE },
-    { .label = "Shortcuts",       .icon = I_BOLT,    .target = PAGE_SHORTCUTS },
-    { .label = "Storage",         .icon = I_ARCHIVE, .target = PAGE_STORAGE },
-    { .label = "Messaging",      .icon = I_COMMENT, .target = PAGE_MESSAGING_SETTINGS },
+    { .label = "Display",         .icon = I_PALETTE, .target = UI_SCREEN_DISPLAY },
+    { .label = "Call Preference", .icon = I_PHONE,   .target = UI_SCREEN_NONE },
+    { .label = "Shortcuts",       .icon = I_BOLT,    .target = UI_SCREEN_SHORTCUTS },
+    { .label = "Storage",         .icon = I_ARCHIVE, .target = UI_SCREEN_STORAGE },
+    { .label = "Messaging",      .icon = I_COMMENT, .target = UI_SCREEN_MESSAGING_SETTINGS },
 };
 
 /* The settings row (a setting_id_t) each SETTINGS-category item stands for,

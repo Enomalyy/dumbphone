@@ -16,7 +16,7 @@
 
 #include <stdint.h>
 
-#include "ui_menu.h"   /* page_id_t */
+#include "ui_menu.h"   /* ui_screen_id_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,7 +24,7 @@ extern "C" {
 
 /* What executing an option does. */
 typedef enum {
-    OPT_ACTION_PAGE = 0,       /* open `target` (a page_id_t)         */
+    OPT_ACTION_PAGE = 0,       /* open `target` (a ui_screen_id_t)    */
     OPT_ACTION_MAIN_MENU,      /* go to the main menu                 */
     OPT_ACTION_SETTINGS_CAT,   /* main menu -> its SETTINGS category  */
 } opt_action_t;
@@ -35,7 +35,9 @@ typedef struct {
     const char   *label;
     const char   *icon;      /* Font Awesome glyph string (ui_icons.h) */
     opt_action_t  action;
-    page_id_t     target;    /* for OPT_ACTION_PAGE                    */
+    ui_screen_id_t target;   /* for OPT_ACTION_PAGE (UI_SCREEN_NONE: inert) */
+    const char   *stub_title; /* for OPT_ACTION_PAGE: open a stub titled this
+                               * instead of a page (a not-yet-existing page) */
 } opt_entry_t;
 
 /* One accessor per page — the page registry (ui_pages.h) points each row's

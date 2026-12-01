@@ -71,7 +71,7 @@ typedef enum {
 } model_shortcut_kind_t;
 
 /* The pages a shortcut may open (the page registry subset reachable from
- * the model layer; the UI maps each to its page_id_t). */
+ * the model layer; the UI maps each to a screen id or stub title). */
 typedef enum {
     MODEL_SCP_NONE = 0,
     MODEL_SCP_NEW_MESSAGE,

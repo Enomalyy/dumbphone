@@ -8,7 +8,7 @@
  *
  * Pages are data (spec §4): this file fills in the blanks; the generic
  * renderer (ui_menu.c) draws the rows and the shell routes keys through each
- * page's own keymap. Rows are inert (target PAGE_NONE) — opening a call or
+ * page's own keymap. Rows are inert (target UI_SCREEN_NONE) — opening a call or
  * composing a number is a later leg (charter scope: stubs are fine).
  *
  * The data lives in the model layer (model/call_log.c, model/contacts.c,
@@ -17,6 +17,7 @@
  * accessors and never own a copy.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stddef.h>
 
 #include "model/call_log.h"
@@ -70,7 +71,7 @@ static void fill_history(void)
         g_hist_items[i].sub    = model_call_dir(i);
         g_hist_items[i].icon   = I_PHONE;
         g_hist_items[i].meta   = model_call_time(i);
-        g_hist_items[i].target = PAGE_NONE;   /* opening a call: later leg */
+        g_hist_items[i].target = UI_SCREEN_NONE;   /* opening a call: later leg */
     }
 }
 
@@ -111,7 +112,7 @@ static void fill_contacts(void)
         g_contact_items[i].label  = model_contact_name(i);
         g_contact_items[i].icon   = I_USER;
         g_contact_items[i].meta   = model_contact_number(i);
-        g_contact_items[i].target = PAGE_NONE;   /* no compose screen yet */
+        g_contact_items[i].target = UI_SCREEN_NONE;   /* no compose screen yet */
     }
 }
 

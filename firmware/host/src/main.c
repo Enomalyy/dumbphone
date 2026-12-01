@@ -856,7 +856,7 @@ int main(int argc, char **argv)
                 return 2;
             }
             if (pg->screen == UI_SCREEN_STUB) {
-                ui_shell_request_stub(PAGE_CALL_HISTORY);
+                ui_shell_request_stub("Call History");
             } else {
                 ui_shell_request_screen(pg->screen);
             }

@@ -20,7 +20,7 @@
 #include <stdint.h>
 
 #include "hal/hal_input.h"
-#include "ui_menu.h"
+#include "ui_menu.h"   /* ui_screen_id_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,17 +39,21 @@ const char *ui_shortcut_text(int slot);
 bool ui_shortcut_assigned(int slot);
 
 /* What a physical key does. Exactly one of these answers for an assigned
- * key: the page to open (PAGE_NONE when the slot calls instead), or the
+ * key: the screen to open (UI_SCREEN_NONE when the slot calls instead; a
+ * stub page opens the STUB screen — see ui_shortcut_stub_title), or the
  * contact index (-1 when the slot opens a page or is unassigned). */
-page_id_t ui_shortcut_page_for(hal_key_t key);
-int       ui_shortcut_contact_for(hal_key_t key);
+ui_screen_id_t ui_shortcut_page_for(hal_key_t key);
+/* The stub title for a stub-page assignment ("New Message", ...), or NULL
+ * when the key opens a real page or calls a contact. */
+const char   *ui_shortcut_stub_title(hal_key_t key);
+int          ui_shortcut_contact_for(hal_key_t key);
 
 /* The contact name a call slot dials ("" when it is not a call slot). */
 const char *ui_shortcut_contact_name(int slot);
 
 /* The config page: one row per assignable key, the live assignment in the
  * meta column. CENTER opens the picker for the selected row (the shell
- * calls ui_shortcuts_begin_pick() + open_page(PAGE_SHORTCUT_PICK)). */
+ * calls ui_shortcuts_begin_pick() + opens the shortcut-picker page). */
 menu_t *ui_shortcuts_page(void);
 
 /* Repoint every row's meta at the live assignment (the shell calls it from

@@ -9,6 +9,7 @@
  * each page's `options` field to its accessor (spec §16.3).
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stddef.h>
 
 #include "ui/ui_options.h"
@@ -16,21 +17,21 @@
 
 /* HOME: a compose entry + jumps into the Calls pages. */
 static const opt_entry_t opts_home[] = {
-    { "New Chat",     I_ENVELOPE, OPT_ACTION_PAGE, PAGE_NEW_MESSAGE },
-    { "Call History", I_PHONE,    OPT_ACTION_PAGE, PAGE_CALL_HISTORY },
-    { "Contacts",     I_USERS,    OPT_ACTION_PAGE, PAGE_CONTACTS },
+    { "New Chat",     I_ENVELOPE, OPT_ACTION_PAGE, UI_SCREEN_STUB, "New Message" },
+    { "Call History", I_PHONE,    OPT_ACTION_PAGE, UI_SCREEN_CALLHIST, NULL },
+    { "Contacts",     I_USERS,    OPT_ACTION_PAGE, UI_SCREEN_CONTACTS, NULL },
 };
 
 /* Messaging (the chat list): the same compose entry + Calls jumps, plus
  * the Messaging settings page (#30) — the nested per-category page. */
 static const opt_entry_t opts_messaging[] = {
-    { "New Chat",     I_ENVELOPE,  OPT_ACTION_PAGE, PAGE_NEW_MESSAGE },
-    { "Call History", I_PHONE,     OPT_ACTION_PAGE, PAGE_CALL_HISTORY },
-    { "Contacts",     I_USERS,     OPT_ACTION_PAGE, PAGE_CONTACTS },
-    { "Messaging",    I_GEAR,      OPT_ACTION_PAGE, PAGE_MESSAGING_SETTINGS },
-    { "About",        I_GEAR,      OPT_ACTION_PAGE, PAGE_MESSAGING_ABOUT },
-    { "Groups",      I_USERS,     OPT_ACTION_PAGE, PAGE_MESSAGING_GROUPS },
-    { "Calls",       I_PHONE,     OPT_ACTION_PAGE, PAGE_MESSAGING_CALLS },
+    { "New Chat",     I_ENVELOPE,  OPT_ACTION_PAGE, UI_SCREEN_STUB, "New Message" },
+    { "Call History", I_PHONE,     OPT_ACTION_PAGE, UI_SCREEN_CALLHIST, NULL },
+    { "Contacts",     I_USERS,     OPT_ACTION_PAGE, UI_SCREEN_CONTACTS, NULL },
+    { "Messaging",    I_GEAR,      OPT_ACTION_PAGE, UI_SCREEN_MESSAGING_SETTINGS, NULL },
+    { "About",        I_GEAR,      OPT_ACTION_PAGE, UI_SCREEN_MESSAGING_ABOUT, NULL },
+    { "Groups",      I_USERS,     OPT_ACTION_PAGE, UI_SCREEN_MESSAGING_GROUPS, NULL },
+    { "Calls",       I_PHONE,     OPT_ACTION_PAGE, UI_SCREEN_MESSAGING_CALLS, NULL },
 };
 
 /* Main menu: its SETTINGS category is where settings live (spec §14.13) —
@@ -38,60 +39,60 @@ static const opt_entry_t opts_messaging[] = {
  * Display's one cycling Menu Style row (spec §14.3) — the sidebar no longer
  * carries per-style entries. */
 static const opt_entry_t opts_menu[] = {
-    { "Settings", I_ELLIPSIS, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+    { "Settings", I_ELLIPSIS, OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
 };
 
 /* Display page: the Theme submenu and the three font roles are one level
  * deeper; the menu's SETTINGS category is one back. */
 static const opt_entry_t opts_display[] = {
-    { "Themes",     I_PALETTE,   OPT_ACTION_PAGE, PAGE_THEME },
-    { "Font Roles", I_TH,        OPT_ACTION_PAGE, PAGE_FONT },
-    { "Settings",   I_GEAR,      OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+    { "Themes",     I_PALETTE,   OPT_ACTION_PAGE, UI_SCREEN_THEME, NULL },
+    { "Font Roles", I_TH,        OPT_ACTION_PAGE, UI_SCREEN_FONT, NULL },
+    { "Settings",   I_GEAR,      OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
 };
 
 /* Theme page: back to Display; the menu's SETTINGS category is one back. */
 static const opt_entry_t opts_theme[] = {
-    { "Display",  I_PALETTE, OPT_ACTION_PAGE, PAGE_DISPLAY },
-    { "Settings", I_GEAR,    OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+    { "Display",  I_PALETTE, OPT_ACTION_PAGE, UI_SCREEN_DISPLAY, NULL },
+    { "Settings", I_GEAR,    OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
 };
 
 /* Wallpaper selector (stage 3): back to Display, whose value column shows the
  * stored design once the page pops; the menu's SETTINGS category is one back. */
 static const opt_entry_t opts_wallpaper[] = {
-    { "Display",  I_PALETTE, OPT_ACTION_PAGE, PAGE_DISPLAY },
-    { "Settings", I_GEAR,    OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+    { "Display",  I_PALETTE, OPT_ACTION_PAGE, UI_SCREEN_DISPLAY, NULL },
+    { "Settings", I_GEAR,    OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
 };
 static const opt_entry_t opts_font[] = {
-    { "Display",  I_TH,   OPT_ACTION_PAGE, PAGE_DISPLAY },
-    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+    { "Display",  I_TH,   OPT_ACTION_PAGE, UI_SCREEN_DISPLAY, NULL },
+    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
 };
 
 /* The shortcut menu and its picker (#23): back to the menu's SETTINGS
  * category. The config page is one row per assignable key. */
 static const opt_entry_t opts_shortcuts[] = {
-    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
 };
 
 /* Call history: a compose entry + the contacts list. */
 static const opt_entry_t opts_callhist[] = {
-    { "New Call",   I_BOLT,  OPT_ACTION_PAGE, PAGE_NEW_CALL },
-    { "Contacts",   I_USERS, OPT_ACTION_PAGE, PAGE_CONTACTS },
+    { "New Call",   I_BOLT,  OPT_ACTION_PAGE, UI_SCREEN_STUB, "New Call" },
+    { "Contacts",   I_USERS, OPT_ACTION_PAGE, UI_SCREEN_CONTACTS, NULL },
 };
 
 /* Contacts: back to the call history. */
 static const opt_entry_t opts_contacts[] = {
-    { "Call History", I_PHONE, OPT_ACTION_PAGE, PAGE_CALL_HISTORY },
+    { "Call History", I_PHONE, OPT_ACTION_PAGE, UI_SCREEN_CALLHIST, NULL },
 };
 
 /* Dial (#22): the two lists its number line is a shortcut into. */
 static const opt_entry_t opts_dial[] = {
-    { "Contacts",     I_USERS, OPT_ACTION_PAGE, PAGE_CONTACTS },
-    { "Call History", I_PHONE, OPT_ACTION_PAGE, PAGE_CALL_HISTORY },
+    { "Contacts",     I_USERS, OPT_ACTION_PAGE, UI_SCREEN_CONTACTS, NULL },
+    { "Call History", I_PHONE, OPT_ACTION_PAGE, UI_SCREEN_CALLHIST, NULL },
 };
 
 /* Stub leaf: back to the main menu. */
 static const opt_entry_t opts_stub[] = {
-    { "Main Menu", I_ELLIPSIS, OPT_ACTION_MAIN_MENU, PAGE_NONE },
+    { "Main Menu", I_ELLIPSIS, OPT_ACTION_MAIN_MENU, UI_SCREEN_NONE, NULL },
 };
 
 /* One accessor per page — the lock screen has no options: locked is a
@@ -107,13 +108,13 @@ const opt_entry_t *ui_opts_shortcuts(int *n) { *n = 1; return opts_shortcuts; }
 
 /* Storage page: back to the menu's SETTINGS category. */
 static const opt_entry_t opts_storage[] = {
-    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
 };
 const opt_entry_t *ui_opts_storage(int *n) { *n = 1; return opts_storage; }
 
 /* Messaging page: back to the menu's SETTINGS category. */
 static const opt_entry_t opts_messaging_settings[] = {
-    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, PAGE_NONE },
+    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
 };
 const opt_entry_t *ui_opts_messaging_settings(int *n) { *n = 1; return opts_messaging_settings; }
 const opt_entry_t *ui_opts_callhist(int *n)  { *n = 2; return opts_callhist; }
@@ -126,6 +127,6 @@ const opt_entry_t *ui_opts_field(int *n)     { *n = 0; return NULL; }
 
 /* Flavour text editor: back to the Display page, which owns the row. */
 static const opt_entry_t opts_flavourtext[] = {
-    { "Display", I_FONT, OPT_ACTION_PAGE, PAGE_DISPLAY },
+    { "Display", I_FONT, OPT_ACTION_PAGE, UI_SCREEN_DISPLAY, NULL },
 };
 const opt_entry_t *ui_opts_flavourtext(int *n) { *n = 1; return opts_flavourtext; }

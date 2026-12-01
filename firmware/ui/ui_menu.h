@@ -24,6 +24,10 @@
 struct _lv_obj_t;
 typedef struct _lv_obj_t lv_obj_t;
 
+/* The one page identity is the screen — defined once, in ui_screens.h;
+ * the menu (and everything else that names pages) includes it. */
+#include "ui_screens.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,34 +41,11 @@ extern "C" {
  * build time (ui_list_build prints a message). */
 #define MENU_MAX_CATS  8
 
-/* Where a menu item's CENTER goes. The shell maps page_id_t -> a screen. */
-typedef enum {
-    PAGE_NONE = 0,
-    PAGE_CHATLIST,      /* unified WhatsApp surface (the chat list)     */
-    PAGE_NEW_MESSAGE,   /* Messaging: compose                          */
-    PAGE_CALL_HISTORY,  /* Calls                                       */
-    PAGE_NEW_CALL,      /* Calls                                       */
-    PAGE_CONTACTS,      /* Calls                                       */
-    PAGE_MAP_SEARCH,    /* Maps                                        */
-    PAGE_TRANSIT_PAY,   /* Maps                                        */
-    PAGE_ROUTES,        /* Maps                                        */
-    PAGE_LINES,         /* Maps                                        */
-    PAGE_STATIONS,      /* Maps                                        */
-    PAGE_DISPLAY,       /* SETTINGS category: theme/font/menu/bar      */
-    PAGE_THEME,         /* Display > Theme: the named palettes (§14.11) */
-    PAGE_FONT,          /* Display > Font: 3 system faces              */
-    PAGE_FONT_DETAIL,   /* Font > role: Face / Size (issue #16)        */
-    PAGE_SHORTCUTS,     /* SETTINGS category: the one shortcut menu (#23) */
-    PAGE_SHORTCUT_PICK, /* Shortcuts > a key's picker (#23)            */
-    PAGE_DIAL,          /* the dial screen (#22): number line + matches */
-    PAGE_STORAGE,       /* Settings > Storage (issue #50): flash + SD   */
-    PAGE_MESSAGING_SETTINGS, /* Settings > Messaging (issue #30)        */
-    PAGE_MESSAGING_ABOUT,    /* Messaging sidebar > About (issue #28)      */
-    PAGE_MESSAGING_GROUPS,   /* Messaging sidebar > Groups (issue #28)        */
-    PAGE_MESSAGING_CALLS,     /* Messaging sidebar > Calls (issue #28)        */
-    PAGE_WALLPAPER,     /* Display > Wallpaper: the selector page (stage 3) */
-    PAGE_FLAVOUR_TEXT,  /* Display > Flavour text: the edit page (stage 2)  */
-} page_id_t;
+/* Where a menu item's CENTER goes. The shell maps this to its own screen;
+ * UI_SCREEN_NONE (-1) is an inert row (nothing to open). `stub_title`
+ * (when non-NULL) outranks `target`: activation shows a stub leaf page
+ * titled `stub_title` — a placeholder for a page that does not exist yet
+ * (e.g. a future compose screen). */
 
 /* One row of a list page. `sub`, `meta` and `badge` are optional: the
  * renderer draws them only when present, so a plain one-line item (the main
@@ -86,7 +67,8 @@ typedef struct {
     const char *icon;    /* Font Awesome glyph string           */
     const char *meta;    /* optional right-aligned text (time)  */
     int         badge;   /* >0: unread count, drawn as [n]      */
-    page_id_t   target;  /* where CENTER goes                   */
+    ui_screen_id_t target; /* where CENTER goes (UI_SCREEN_NONE: inert) */
+    const char  *stub_title; /* non-NULL: activation opens a stub titled this */
     uint8_t     font_role; /* UI_FONT_* or MENU_FONT_INHERIT    */
 } menu_item_t;
 
@@ -183,7 +165,6 @@ void ui_list_select(list_page_t *p, int idx);
  * place (e.g. a settings value flipped). The selection is kept. */
 void ui_list_refresh(list_page_t *p);
 
-/* The page id the selected item opens (PAGE_NONE if none). */
 /* Appearance apply pass: restyle every built list page (palette + faces).
  * The shell calls it after a theme or font change. UI thread. */
 void ui_menu_restyle(void);
@@ -191,7 +172,11 @@ void ui_menu_restyle(void);
 /* Re-layout every built list page after the content height changed. */
 void ui_menu_relayout(void);
 
-page_id_t ui_list_selected_target(const list_page_t *p);
+ui_screen_id_t ui_list_selected_target(const list_page_t *p);
+
+/* The stub title of the selected row, or NULL (non-stub rows carry none).
+ * The shell uses it to find out what CENTER on a stub row means. */
+const char *ui_list_selected_stub_title(const list_page_t *p);
 
 /* The selected row's label (NULL if the page has no rows). */
 const char *ui_list_selected_label(const list_page_t *p);

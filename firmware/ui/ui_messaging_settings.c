@@ -7,6 +7,7 @@
  * once it works (the header rule).
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include "model/settings.h"
 #include "ui/ui_messaging_settings.h"
 #include "ui/ui_icons.h"
@@ -32,11 +33,11 @@ static const keymap_t km_msg = {
 };
 
 static menu_item_t g_msg_items[N_MSG_ROWS] = {
-    { .label = "Read receipts", .icon = I_COMMENT, .target = PAGE_NONE },
-    { .label = "Notification previews", .icon = I_BELL, .target = PAGE_NONE },
-    { .label = "Media on WiFi", .icon = I_WIFI, .target = PAGE_NONE },
-    { .label = "Keep media", .icon = I_ARCHIVE, .target = PAGE_NONE },
-    { .label = "Sounds", .icon = I_VOLUME, .target = PAGE_NONE },
+    { .label = "Read receipts", .icon = I_COMMENT, .target = UI_SCREEN_NONE },
+    { .label = "Notification previews", .icon = I_BELL, .target = UI_SCREEN_NONE },
+    { .label = "Media on WiFi", .icon = I_WIFI, .target = UI_SCREEN_NONE },
+    { .label = "Keep media", .icon = I_ARCHIVE, .target = UI_SCREEN_NONE },
+    { .label = "Sounds", .icon = I_VOLUME, .target = UI_SCREEN_NONE },
 };
 
 static menu_t g_msg_page = {

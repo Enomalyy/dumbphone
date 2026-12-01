@@ -7,6 +7,7 @@
  * mode), so the dial has no second buffer and no second caret.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdio.h>
 #include <string.h>
 
@@ -101,7 +102,7 @@ static void fill_rows(void)
         g_items[rows].label = g_text[rows].name;
         g_items[rows].meta  = g_text[rows].num;
         g_items[rows].icon  = I_USER;
-        g_items[rows].target = PAGE_NONE;
+        g_items[rows].target = UI_SCREEN_NONE;
         g_row_contact[rows] = ci;
         rows++;
     }
@@ -119,7 +120,7 @@ static void fill_rows(void)
         }
         g_items[0].label  = g_text[0].name;
         g_items[0].sub    = g_text[0].num;
-        g_items[0].target = PAGE_NONE;
+        g_items[0].target = UI_SCREEN_NONE;
         rows = 1;
     }
 

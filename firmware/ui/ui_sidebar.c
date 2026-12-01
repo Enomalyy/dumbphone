@@ -10,6 +10,7 @@
  * action or the navigation stack — both live in ui_shell.c.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdbool.h>
 
 #include "lvgl.h"

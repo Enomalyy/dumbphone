@@ -12,6 +12,7 @@
  * only shows what the device holds today.
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdio.h>
 
 #include "model/chat_groups.h"
@@ -69,7 +70,7 @@ static void refresh(void)
         }
         g_items[g_n].label  = g_label[g_n];
         g_items[g_n].icon   = "";
-        g_items[g_n].target = PAGE_NONE;
+        g_items[g_n].target = UI_SCREEN_NONE;
         g_items[g_n].meta   = g_meta[g_n];
         g_n++;
     }

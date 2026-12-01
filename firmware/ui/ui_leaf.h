@@ -15,7 +15,6 @@
 #include "lvgl.h"
 
 #include "ui_keymap.h"   /* keymap_t  */
-#include "ui_menu.h"     /* page_id_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -52,10 +51,6 @@ lv_obj_t *ui_leaf_stub_root(void);
 /* Set the stub page's title. The caller pushes the screen (navigation is
  * the shell's). */
 void ui_leaf_set_stub_title(const char *title);
-
-/* The title a stub stands in for: the page's real name when it has one
- * (so the stub reads "Routes", not a generic line), else "Coming Soon". */
-const char *ui_leaf_stub_title_for(page_id_t id);
 
 /* Stub leaf page: options with shoulder-L, back with shoulder-R, home with
  * END; nothing else. */

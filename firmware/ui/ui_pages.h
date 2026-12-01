@@ -1,7 +1,8 @@
 /*
  * ui_pages.h — the page registry (ui-architecture.md §16.3, issue #8).
  *
- * One row per page: the harness --screen name, both id enums, and the
+ * One row per page: the harness --screen name, the screen id (the single
+ * identity — menu items target screens, never a second page enum), and the
  * callbacks the shell needs to show / keymap / activate / move / swipe /
  * option a page. The table itself (ui_pages[] in ui_shell.c) is the one
  * place that knows the app's page set — every dispatch in the shell is a
@@ -12,14 +13,32 @@
 #pragma once
 
 #include "ui_keymap.h"  /* keymap_t */
-#include "ui_menu.h"    /* page_id_t, lv_obj_t (forward) */
+#include "ui_menu.h"    /* menu_t, lv_obj_t (forward), ui_screen_id_t */
 #include "ui_options.h" /* opt_entry_t */
 #include "ui_shell.h"   /* ui_screen_id_t */
 
+/* How the shell dispatches this page (roadmap Phase 1, work item 2): LIST
+ * pages bind to the shared 3-slot list pool, PREVIEW pages keep a backdrop
+ * visible underneath, EDITOR pages route BACK to the field's backspace,
+ * MODAL pages push/pop a modal stack, and APP_VIEW pages own their own
+ * layout. The dispatch is implemented by the kind handlers; the fields
+ * below are what those handlers read. */
+typedef enum {
+    UI_PAGE_KIND_LIST = 0,
+    UI_PAGE_KIND_PREVIEW,
+    UI_PAGE_KIND_EDITOR,
+    UI_PAGE_KIND_MODAL,
+    UI_PAGE_KIND_APP_VIEW,
+} ui_page_kind_t;
+
 typedef struct {
     const char *name;                       /* harness --screen name        */
-    page_id_t  id;                          /* target that opens it, or NONE */
     ui_screen_id_t screen;                  /* the screen on display        */
+    ui_page_kind_t kind;                    /* how the shell dispatches it  */
+    ui_screen_id_t backdrop;                /* screen kept visible beneath (NULL) */
+    menu_t *(*menu)(void);                   /* LIST: the menu_t this page renders */
+    ui_field_t *(*field)(void);              /* EDITOR: the field this page owns */
+    void (*restyle)(void);                   /* apply theme/font to this page */
     lv_obj_t *(*build)(void);              /* build under the content area */
     const keymap_t *(*keymap)(void);        /* contextual keys for this page */
     void (*activate)(void);                 /* CENTER / tap semantics (NULL: none) */
@@ -61,14 +80,12 @@ extern const ui_page_t ui_pages[];
 /* The table's length. UI_PAGE_COUNT is the compile-time constant usable as
  * an array bound in any TU (C forbids an extern const as a bound);
  * ui_page_count is the same value at runtime. A static assert in ui_shell.c
- * keeps the two in lockstep — adding a page is one row plus bumping this
- * number, and forgetting either half fails the build. */
-#define UI_PAGE_COUNT 23
+ * keeps the two in lockstep — adding a screen is one row plus the ASSERT
+ * in ui_shell.c; forgetting either half fails the build. */
+#define UI_PAGE_COUNT UI_SCREEN_COUNT
 extern const int ui_page_count;             /* = ARRAY_LEN(ui_pages)       */
 
 /* The row for a screen id (NULL if not a page). */
 const ui_page_t *ui_page_for_screen(ui_screen_id_t screen);
-/* The row whose target opens it (NULL: stub territory, see open_stub()). */
-const ui_page_t *ui_page_for_target(page_id_t id);
 /* The row with this harness --screen name (NULL if unknown). */
 const ui_page_t *ui_page_by_name(const char *name);

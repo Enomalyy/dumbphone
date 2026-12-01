@@ -8,6 +8,7 @@
  * make full-flash visible, so it bypasses the ENOSPC gate deliberately).
  */
 
+#include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -43,12 +44,12 @@ static const unsigned g_fill_levels[] = { 70, 90, 100 };
 static unsigned g_fill_idx = 0;
 
 static menu_item_t g_storage_items[N_STORAGE_ROWS] = {
-    { .label = "Internal",  .icon = "", .target = PAGE_NONE },
-    { .label = "SD card",   .icon = "", .target = PAGE_NONE },
-    { .label = "Journal",   .icon = "", .target = PAGE_NONE },
-    { .label = "Messages",  .icon = "", .target = PAGE_NONE },
-    { .label = "Fill",      .icon = "", .target = PAGE_NONE },
-    { .label = "Eject SD",  .icon = "", .target = PAGE_NONE },
+    { .label = "Internal",  .icon = "", .target = UI_SCREEN_NONE },
+    { .label = "SD card",   .icon = "", .target = UI_SCREEN_NONE },
+    { .label = "Journal",   .icon = "", .target = UI_SCREEN_NONE },
+    { .label = "Messages",  .icon = "", .target = UI_SCREEN_NONE },
+    { .label = "Fill",      .icon = "", .target = UI_SCREEN_NONE },
+    { .label = "Eject SD",  .icon = "", .target = UI_SCREEN_NONE },
 };
 
 /* Row metas must live in static storage (the renderer borrows pointers). */
