@@ -1,7 +1,6 @@
 # Baseline quarantine for static_check.py (cppcheck --enable=warning).
-# One finding per line: <relpath>|<checkId>|<message>. Keep sorted and unique.
-# Do not widen it: fix the code, or --update-baseline after a deliberate change.
-ui/font_pixelify_m.c|syntaxError|failed to evaluate #if condition, undefined function-like macro invocation: LV_VERSION_CHECK( ... )
-ui/ui_wallpaper.c|arrayIndexOutOfBoundsCond|Either the condition 'hit_fg<20' is redundant or the array 'CITY_FG[10][3]' is accessed at index CITY_FG[19][0], which is out of bounds.
-ui/ui_wallpaper.c|arrayIndexOutOfBoundsCond|Either the condition 'hit_fg<20' is redundant or the array 'CITY_FG[10][3]' is accessed at index CITY_FG[19][1], which is out of bounds.
-ui/ui_wallpaper.c|arrayIndexOutOfBoundsCond|Either the condition 'hit_fg<20' is redundant or the array 'CITY_FG[10][3]' is accessed at index CITY_FG[19][2], which is out of bounds.
+# One finding per line: <relpath>|<checkId>|<message>|<count>. Keep sorted and unique.
+# Do not widen it: fix the code, or --update-baseline --allow-grow after a deliberate change.
+ui/ui_wallpaper.c|arrayIndexOutOfBoundsCond|Either the condition 'hit_fg<20' is redundant or the array 'CITY_FG[10][3]' is accessed at index CITY_FG[19][0], which is out of bounds.|1
+ui/ui_wallpaper.c|arrayIndexOutOfBoundsCond|Either the condition 'hit_fg<20' is redundant or the array 'CITY_FG[10][3]' is accessed at index CITY_FG[19][1], which is out of bounds.|1
+ui/ui_wallpaper.c|arrayIndexOutOfBoundsCond|Either the condition 'hit_fg<20' is redundant or the array 'CITY_FG[10][3]' is accessed at index CITY_FG[19][2], which is out of bounds.|1
