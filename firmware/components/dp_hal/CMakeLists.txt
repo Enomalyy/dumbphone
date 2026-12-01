@@ -72,5 +72,8 @@ idf_component_register(SRCS ${srcs} ${DP_SEAM_SRCS} ${DP_FONT_TABLE}
 # Zero warnings in our code. Guarded: in IDF script mode there is no target yet,
 # only the requirements being read.
 if(DEFINED COMPONENT_LIB)
-    target_compile_options(${COMPONENT_LIB} PRIVATE "-Wall;-Wextra")
+    # -fstack-usage for the Phase 0 budget gate (tools/budget_check.py) —
+    # same as the boundary components and main (see sources.cmake). Without
+    # it hal/ has zero .su files and the per-frame stack check is blind.
+    target_compile_options(${COMPONENT_LIB} PRIVATE "-Wall;-Wextra" "-fstack-usage")
 endif()

@@ -4,11 +4,13 @@
 Reads the real ESP32-S3 ELF (+ the -fstack-usage .su files) and asserts the
 ceilings in docs/constraints.json:
 
-  * .iram0.text + .dram0.data + .dram0.bss  <=  sram_static_iram_dram_max_bytes
+  * .iram0.text + .iram0.vectors + .iram0.text_end + .dram0.data + .dram0.bss
+                                               <=  sram_static_iram_dram_max_bytes
   * .ext_ram.bss                            <=  psram_static_bss_max_bytes
   * sizeof(g_page_buf)                      <=  t9_page_buf_max_bytes
-  * max per-function .su stack frame in ui/ and model/
+  * max per-function .su stack frame in ui/, model/, hal/ and main/
                                                <=  ui_task_max_frame_stack_bytes
+  * no .su entry with dynamic visibility (VLA/alloca) anywhere in those roots
 
 It names the symbol + delta when a check fails, so a 100 KB static buffer
 cannot land silently. Assertions that need a runtime (frame allocs, LVGL
@@ -98,19 +100,23 @@ def parse_su_file(path):
     with open(path, errors="replace") as fh:
         for line in fh:
             line = line.rstrip("\n")
-            # GCC -fstack-usage format (this toolchain):
-            #   <file_path>:<line>:<col>:<function_name>\t<bytes>\t<visibility>
             m = re.match(r"^(.*?):(\d+):(\d+):(.*?)\t(\d+)\t(\S+)\s*$", line)
             if not m:
                 continue
-            file_, line_, col, name, bytes_, _vis = m.groups()
-            entries.append(("%s:%s:%s:%s" % (file_, line_, col, name.strip()), int(bytes_)))
+            file_, line_, col, name, bytes_, vis = m.groups()
+            entries.append(("%s:%s:%s:%s" % (file_, line_, col, name.strip()), int(bytes_), vis))
     return entries
 
 
 def collect_su_frames(build_dir, src_roots):
-    """Return (worst_frame, worst_rel_path) over ui/ and model/ sources."""
+    """Return (worst_frame, dynamic-visibility count, rel-path list).
+
+    Each .su entry is (function, bytes, visibility). Dynamic visibility means
+    a VLA or alloca() — the fixed-frame ceiling cannot bound it, so the caller
+    treats any dynamic entry as a hard failure.
+    """
     worst = None
+    dynamic_hits = []
     for dirpath, _dirs, files in os.walk(build_dir):
         for name in files:
             if not name.endswith(".su"):
@@ -125,10 +131,12 @@ def collect_su_frames(build_dir, src_roots):
                 continue
             if m.group(1) not in src_roots:
                 continue
-            for func, bytes_ in parse_su_file(path):
+            for func, bytes_, vis in parse_su_file(path):
+                if "dynamic" in vis:
+                    dynamic_hits.append("%s (%s)" % (func, vis))
                 if worst is None or bytes_ > worst[1]:
                     worst = (func, bytes_, rel)
-    return worst
+    return worst, dynamic_hits
 
 
 def main():
@@ -164,16 +172,17 @@ def main():
         print("budget_check: FAIL - size -A exited %d: %s" % (res.returncode, res.stderr.strip()))
         return 2
     sections = parse_size_A(res.stdout)
-    sram_static = sum(sections.get(n, 0) for n in (".iram0.text", ".dram0.data", ".dram0.bss"))
+    sram_static = sum(sections.get(n, 0) for n in (
+        ".iram0.text", ".iram0.vectors", ".iram0.text_end", ".dram0.data", ".dram0.bss"))
     sram_limit = constraints.get("sram_static_iram_dram_max_bytes")
     status = "PASS" if (sram_limit is None or sram_static <= sram_limit) else "FAIL"
     delta = (sram_limit - sram_static) if sram_limit is not None else None
-    print("  .iram0.text + .dram0.data + .dram0.bss  = %10s B  (limit %s B, headroom %s B)  [%s]" % (
+    print("  .iram0.text + .iram0.vectors + .iram0.text_end + .dram0.data + .dram0.bss  = %10s B  (limit %s B, headroom %s B)  [%s]" % (
         format(sram_static, ","),
         format(sram_limit, ",") if sram_limit is not None else "?",
         format(delta, "+,") if delta is not None else "?",
         status))
-    for n in (".iram0.text", ".dram0.data", ".dram0.bss"):
+    for n in (".iram0.text", ".iram0.vectors", ".iram0.text_end", ".dram0.data", ".dram0.bss"):
         print("      %-18s = %10s B" % (n, format(sections.get(n, 0), ",")))
     if status == "FAIL":
         failures.append("static SRAM %s B exceeds %s B" % (format(sram_static, ","), format(sram_limit, ",")))
@@ -210,17 +219,17 @@ def main():
             failures.append("sizeof(%s) = %s B exceeds %s B" % (
                 args.symbol, format(page_buf, ","), format(t9_limit, ",")))
 
-    # --- 4. max .su stack frame in ui/ and model/ ---
-    worst = collect_su_frames(args.build_dir, ["ui", "model"])
+    # --- 4. max .su stack frame in ui/, model/, hal/ and main/ ---
+    worst, dynamic_hits = collect_su_frames(args.build_dir, ["ui", "model", "dp_hal", "main"])
     stack_limit = constraints.get("ui_task_max_frame_stack_bytes")
     if worst is None:
-        print("  max .su stack frame (ui/model) = UNAVAILABLE (no .su in build dir)")
+        print("  max .su stack frame (ui/model/hal/main) = UNAVAILABLE (no .su in build dir)")
         failures.append("no .su files found - rebuild with -fstack-usage (sources.cmake)")
     else:
         func, bytes_, rel = worst
         status = "PASS" if (stack_limit is None or bytes_ <= stack_limit) else "FAIL"
         delta = (stack_limit - bytes_) if stack_limit is not None else None
-        print("  max .su stack frame (ui/model) = %6s B  [%s]" % (format(bytes_, ","), func))
+        print("  max .su stack frame (ui/model/hal/main) = %6s B  [%s]" % (format(bytes_, ","), func))
         print("      file: %s" % rel)
         print("      limit %s B, headroom %s B  [%s]" % (
             format(stack_limit, ",") if stack_limit is not None else "?",
@@ -229,11 +238,28 @@ def main():
             failures.append("stack frame %s B in %s exceeds %s B" % (
                 format(bytes_, ","), func, format(stack_limit, ",")))
 
+    # --- 4b. dynamic-visibility .su entries (VLA/alloca) are unboundable ---
+    if dynamic_hits:
+        print("  dynamic-visibility .su entries (must be zero): %d" % len(dynamic_hits))
+        for h in dynamic_hits:
+            print("      %s" % h)
+        failures.append("%d dynamic-visibility .su entries in ui/, model/, hal/, main/" % len(dynamic_hits))
+    else:
+        print("  dynamic-visibility .su entries            = 0  [PASS]")
+
     print()
     if failures:
         print("FAIL: %d check(s) failed:" % len(failures))
         for f in failures:
             print("  - %s" % f)
+        # Name the largest symbols so a 100 KB buffer does not land silently.
+        res = run([nm, "--size-sort", elf])
+        lines = [l for l in res.stdout.splitlines() if l.split()]
+        if lines:
+            print()
+            print("largest symbols (nm --size-sort, last 10):")
+            for l in lines[-10:]:
+                print("  " + l)
         return 1
 
     headroom_sram = (sram_limit - sram_static) if sram_limit is not None else 0
