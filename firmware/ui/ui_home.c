@@ -309,8 +309,8 @@ static bool home_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
         return false;   /* the hold belongs to the shortcut (#23) */
     }
     char d[2] = { (char)('0' + (key - HAL_KEY_DIGIT_0)), '\0' };
-    ui_dial_open(d);
     ui_shell_push_screen(UI_SCREEN_DIAL);
+    ui_dial_open(d);
     return true;
 }
 

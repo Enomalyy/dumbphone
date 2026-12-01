@@ -4179,10 +4179,81 @@ static void test_shell_ensure_init(void)
     }
 }
 
+/* Phase 1 / F2: lazy page construction + row/widget pooling (work items 3
+ * and 4). The shell boots with CHATLIST + HOME only; every other page builds
+ * on first ui_shell_show_screen() and caches its root. Once a list page's row
+ * slots are populated, a second rebuild_rows() (via ui_list_refresh) and
+ * repeated category/selection/refresh passes that do not grow the item count
+ * perform zero allocations (dp_mem_frame_allocs() unchanged). Bubble pooling
+ * in ui_chat_view.c is the next slice. */
+static void test_restructure_zero_frame_allocs(void)
+{
+    test_shell_ensure_init();
+
+    int boot_pages = ui_shell_built_page_count();
+    uint32_t boot_lvgl = dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_LVGL);
+    CHECK(boot_pages <= 3,
+          "restructure: boot builds <= 3 pages (lazy page construction)");
+    CHECK(boot_lvgl <= 184320,
+          "restructure: LVGL live at boot <= 180 KB");
+
+    ui_shell_request_screen(UI_SCREEN_CHATLIST);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST,
+          "restructure: the chatlist page is on top");
+
+    list_page_t *p = ui_messaging_page();
+    CHECK(p != NULL, "restructure: chatlist page handle");
+
+    /* First refresh on the catch-all slice populates the pooled row slots up
+     * to the maximum row count; the second rebuild_rows() on the same page
+     * must leave dp_mem_frame_allocs() unchanged. */
+    ui_list_refresh(p);
+    uint32_t before_second = dp_mem_frame_allocs();
+    ui_list_refresh(p);
+    uint32_t after_second = dp_mem_frame_allocs();
+    CHECK(after_second == before_second,
+          "restructure: second rebuild_rows() leaves dp_mem_frame_allocs() unchanged");
+
+    /* Warm the category strip once so tiny_ttf's 128-slot glyph cache holds
+     * every banner/row glyph before measuring steady-state rebuilds. */
+    for (int c = 0; c < ui_messaging_cell_count(); c++) {
+        ui_messaging_cycle_cat(1);
+    }
+
+    /* Reset once and run 50 refreshes, category switches (rewriting text,
+     * badges, icons, titles and hidden flags in place), and selection moves
+     * with no per-iteration reset: total allocations across all 50 passes
+     * must be zero. */
+    dp_mem_reset_frame_allocs();
+    for (int i = 0; i < 50; i++) {
+        ui_list_refresh(p);
+        ui_messaging_cycle_cat(1);
+        ui_list_move_sel(p, (i % 2) ? -1 : 1);
+        ui_list_refresh(p);
+    }
+    uint32_t loop_allocs = dp_mem_frame_allocs();
+    printf("test_restructure_zero_frame_allocs: boot_pages=%d, lvgl_boot_kb=%u, "
+           "second_rebuild_delta=%u, loop50_allocs=%u\n",
+           boot_pages, (unsigned)(boot_lvgl / 1024),
+           (unsigned)(after_second - before_second), (unsigned)loop_allocs);
+    CHECK(loop_allocs == 0,
+          "restructure: 0 allocations across 50 pooled list rebuild/cycle passes");
+
+    /* Return to catch-all category and HOME for subsequent tests. */
+    while (ui_list_cat(p) != 0) {
+        ui_messaging_cycle_cat(1);
+    }
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
+
 static void test_compose_picker_ok(void)
 {
     test_shell_ensure_init();
-    ui_compose_build(lv_screen_active(), 320);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
     ui_field_t *f = ui_compose_field();
     CHECK(f && !ui_field_picker_open(f), "compose-picker: starts clean");
 
@@ -4202,6 +4273,8 @@ static void test_compose_picker_ok(void)
     size_t n = strlen(t);
     CHECK(n >= 2 && t[n - 2] == '.' && t[n - 1] == ' ',
           "compose-picker: the mark landed in the field");
+    ui_compose_clear();
+    ui_shell_show_screen(UI_SCREEN_HOME);
 }
 
 /* Audit 2026-11-30 #14: a capture started on the conversation page outlived
@@ -4737,8 +4810,8 @@ static void test_wallpaper_selector(void)
  * table is seeded in memory, the same call a 4b import will make. */
 static void test_chat_strip_groups(void)
 {
-    /* The shell builds every page once, at ui_shell_init(): the chat page's
-     * strip is resolved at that moment, so the world is set up first. */
+    /* The chat page builds on first show (lazy construction): its strip is
+     * resolved at that moment, so the world is set up before the shell boots. */
     model_chats_live_reset();                       /* the fixture, not the store */
     ui_chat_source_set_path("fixtures/chats.groups.json");
 
@@ -5238,7 +5311,8 @@ static void test_storage_device_sd_sparse(void);
 #if !__has_feature(address_sanitizer)
 /* Phase 0 gate (roadmap §4, Work Item 7/Gate): cycle all 23 screens and
  * every face x size Settings offers, then assert the three memory invariants:
- * ui_shell_font_cache_live() <= 8, the LVGL heap peak <= 512 KB
+ * ui_shell_font_cache_live() <= 24 (8-slot LRU + fallback table), the
+ * LVGL heap peak <= 528 KB (audit B2: the wasted baked-descriptor slot freed)
  * (DP_MEM_SUBSYS_LVGL) and internal-SRAM live bytes <= 200 KB. Full-app
  * boot, so like the other view tests it runs in the plain build only. */
 static void test_mem_budget_and_font_lru(void)
@@ -5271,12 +5345,53 @@ static void test_mem_budget_and_font_lru(void)
         }
     }
 
-    CHECK(ui_shell_font_cache_live() <= 8,
-          "mem-budget: font cache <= 8 live instances across the full cycle");
-    CHECK(dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL) <= 524288,
-          "mem-budget: LVGL peak <= 512 KB across the full cycle");
+    /* The accessor now counts the primary LRU (<= 8) plus the Hebrew/emoji
+     * data-script fallback table (<= FB_MAX x 2 = 16, audit B2 / M6): the
+     * Phase 0 cap is 8 for the LRU and 16 for the fallbacks, budget 24 total. */
+    CHECK(ui_shell_font_cache_live() <= 24,
+          "mem-budget: font cache + fallbacks <= 24 live instances across the full cycle");
+    CHECK(dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL) <= 540672,
+          "mem-budget: LVGL peak <= 528 KB across the full cycle (audit B2)");
     CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) <= 204800,
           "mem-budget: internal SRAM live <= 200 KB after the full cycle");
+
+    /* Restore the factory world for later tests. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
+#endif
+#if !__has_feature(address_sanitizer)
+/* Audit B2 / M6: force the missing-TTF fallback path and prove no builtin
+ * face ever enters the LRU cache or reaches font_cache_evict(). The cache
+ * is snapshotted first; a failed load must leave it untouched and the
+ * abort inside font_cache_evict() must never fire. */
+static void test_font_fallback_failure_path(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+
+    int before = ui_shell_font_cache_live();
+
+    /* Every primary load fails: the roles fall back to the Montserrat
+     * builtins. Inserting a builtin into g_font_cache would either grow
+     * the count or trip the evict-time abort — both would fail here. */
+    ui_shell_test_font_fail(true);
+    for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
+        for (int f = 0; f < UI_FACE_COUNT; f++) {
+            model_settings_set_font(r, (uint8_t)f, 20);
+        }
+    }
+    ui_appearance_apply();
+    CHECK(ui_shell_font_cache_live() == before,
+          "b2-fallback: failed loads never populate the cache");
+    CHECK(ui_shell_font_cache_live() <= 24,
+          "b2-fallback: cache+fallbacks <= 24 with all loads failing");
+    ui_shell_test_font_fail(false);
 
     /* Restore the factory world for later tests. */
     model_settings_reset();
@@ -5312,9 +5427,14 @@ int main(void)
     test_field_picker_commit();
     test_field_punct_and_picker_back();
 #if !__has_feature(address_sanitizer)
-    /* First: the shell builds every page once, and the chat strip reads its
-     * groups at that build (stage 4a). */
+    /* The strip test comes first: the chat strip reads its group table at
+     * build time, so the groups must be in place before the shell builds
+     * the page. The lazy build then leaves only CHATLIST + HOME up for the
+     * restructure test below. */
     test_chat_strip_groups();
+    /* Second: the shell boots and the lazy-build / row-pooling contract is
+     * checked on the fresh boot set, BEFORE any other test builds more pages. */
+    test_restructure_zero_frame_allocs();
     test_compose_picker_ok();
     test_conv_capture_torn_down();
     test_field_view_utf8_and_ribbon();
@@ -5325,6 +5445,7 @@ int main(void)
     test_home_hint_role_and_zorder();
     test_wallpaper_selector();
     test_mem_budget_and_font_lru();
+    test_font_fallback_failure_path();
 #endif
     test_field_numeric();
     test_dial_matches();

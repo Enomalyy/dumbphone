@@ -24,6 +24,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <limits.h>
 
 #include "hal/hal_mem.h"   /* DP_BIG_BSS: the page pool lives in PSRAM on the chip */
 #include "lvgl.h"
@@ -107,6 +108,23 @@ struct ui_list_page {
     lv_obj_t *row_sub[MENU_MAX_ITEMS];   /* optional second line       */
     lv_obj_t *row_meta[MENU_MAX_ITEMS];  /* optional right-hand value  */
     lv_obj_t *row_badge[MENU_MAX_ITEMS]; /* optional unread badge      */
+    /* Persistent per-row text buffers: pooled labels store the pointer, so
+     * the text must outlive the caller. One buffer set per row slot, reused
+     * on every refresh — zero allocation per refresh (item 4). */
+    char lbl_buf[MENU_MAX_ITEMS][96];     /* chat/item names            */
+    char sub_buf[MENU_MAX_ITEMS][144];    /* chat preview (prev)        */
+    char meta_buf[MENU_MAX_ITEMS][48];    /* times, numbers, values     */
+    char icon_buf[MENU_MAX_ITEMS][16];    /* Font Awesome glyphs        */
+    char badge_buf[MENU_MAX_ITEMS][16];   /* "[n]"                      */
+    char num_buf[MENU_MAX_ITEMS][16];     /* "n."                       */
+    char title_buf[128];
+    uint8_t row_mode[MENU_MAX_ITEMS];     /* 0=none, 1=list, 2=grid     */
+    int8_t  sig_sel[MENU_MAX_ITEMS];      /* -1=unstyled, 0=off, 1=on   */
+    uint8_t title_long;                   /* 0=unset, 1=long, 2=short   */
+    uint8_t cell_long_mode[MENU_MAX_CATS];
+    int     sig_strip_cat;                /* last (cat, px, moving)     */
+    int     sig_strip_px;
+    int     sig_strip_moving;
 };
 
 static DP_BIG_BSS list_page_t g_pool[LIST_POOL];
@@ -160,60 +178,61 @@ static lv_obj_t *mk_label(lv_obj_t *parent, const char *text, lv_font_t *font,
 static lv_obj_t *mk_center_label(lv_obj_t *parent, const char *text, lv_font_t *font,
                                  lv_color_t color, int y)
 {
+    (void)text;
     lv_obj_t *lbl = lv_label_create(parent);
-    lv_label_set_text(lbl, text);
+    lv_label_set_text_static(lbl, "");
     lv_obj_set_style_text_font(lbl, font, 0);
     lv_obj_set_style_text_color(lbl, color, 0);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_AUTO, 0);
+    lv_obj_set_style_base_dir(lbl, LV_BASE_DIR_LTR, 0);
+    lv_obj_set_width(lbl, LV_SIZE_CONTENT);
+    lv_obj_set_height(lbl, LV_SIZE_CONTENT);
     lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, y);
     return lbl;
 }
 
 static int text_px(const char *s, const lv_font_t *font);
+static void format_dots(char *out, size_t cap, const char *raw,
+                        const lv_font_t *font, int width, int height,
+                        lv_text_align_t align);
+static void set_static_if_changed(lv_obj_t *lbl, char *dst, const char *fitted,
+                                  lv_base_dir_t dir);
 
 /* Title text with the same one-line idiom as a tray cell: short names draw
  * exactly as before (auto width, no truncation); only a title wider than the
- * panel clips, with an ellipsis rather than panelling the fat middle. */
-static void set_title_text(lv_obj_t *lbl, const char *text)
+ * panel clips, with an ellipsis rather than panelling the fat middle. Uses
+ * the page's static title buffer and pre-seeded style slots so switching
+ * between short and long group titles performs zero allocations. */
+static void set_title_text_page(list_page_t *p, const char *text)
 {
-    lv_label_set_text(lbl, text);
-    const lv_font_t *f_ = lv_obj_get_style_text_font(lbl, 0);
-    (void)f_;
-    const lv_font_t *f = lv_obj_get_style_text_font(lbl, 0);
-    if (text_px(text, f) > PANEL_W - 40) {
-        int line_h = (int)lv_font_get_line_height(f);
-        lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_width(lbl, PANEL_W - 40);
-        lv_obj_set_height(lbl, line_h);
-        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
+    if (p->title_lbl == NULL) {
         return;
     }
-    /* Short name: restore the exact state mk_center_label leaves (WRAP +
-     * auto width), undoing anything a previous long-name call set. */
-    lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_WRAP);
-    lv_obj_remove_style(lbl, NULL, LV_STYLE_TEXT_ALIGN);
-    lv_obj_remove_style(lbl, NULL, LV_STYLE_WIDTH);
-    lv_obj_remove_style(lbl, NULL, LV_STYLE_HEIGHT);
-}
-
-/* A DATA-bearing one-line label: chat names, previews, contact names and
- * live values go through ui_text_set(), which also picks the base direction
- * (ui_text.h). Chrome labels keep mk_label(). */
-static lv_obj_t *mk_data_line_label(lv_obj_t *parent, const char *text,
-                                    lv_font_t *font, lv_color_t color,
-                                    int x, int y, int w, int h)
-{
-    lv_obj_t *lbl = mk_label(parent, "", font, color, x, y, w);
-    lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_height(lbl, h);
-    ui_text_set(lbl, text);
-    /* An RTL base direction makes LVGL's AUTO alignment right-align the
-     * paragraph, which would slide a Hebrew name out of its column and up
-     * against the time. The direction still orders the runs; the column
-     * grid stays left-anchored for every language. (meta overrides this
-     * with RIGHT below.) */
-    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
-    return lbl;
+    const char *s = text ? text : "";
+    const lv_font_t *f = lv_obj_get_style_text_font(p->title_lbl, 0);
+    char tmp[128];
+    if (text_px(s, f) > PANEL_W - 40) {
+        int line_h = (int)lv_font_get_line_height(f);
+        lv_obj_set_width(p->title_lbl, PANEL_W - 40);
+        lv_obj_set_height(p->title_lbl, line_h);
+        if (p->title_long != 1) {
+            lv_obj_set_style_text_align(p->title_lbl, LV_TEXT_ALIGN_CENTER, 0);
+            p->title_long = 1;
+        }
+        format_dots(tmp, sizeof p->title_buf, s, f, PANEL_W - 40, line_h,
+                    LV_TEXT_ALIGN_CENTER);
+        set_static_if_changed(p->title_lbl, p->title_buf, tmp, LV_BASE_DIR_LTR);
+        return;
+    }
+    lv_obj_set_width(p->title_lbl, LV_SIZE_CONTENT);
+    lv_obj_set_height(p->title_lbl, LV_SIZE_CONTENT);
+    if (p->title_long != 2) {
+        lv_obj_set_style_text_align(p->title_lbl, LV_TEXT_ALIGN_AUTO, 0);
+        p->title_long = 2;
+    }
+    snprintf(tmp, sizeof tmp, "%s", s);
+    set_static_if_changed(p->title_lbl, p->title_buf, tmp, LV_BASE_DIR_LTR);
 }
 
 /* The face a row's label is drawn in: its own level when it names one (the
@@ -485,11 +504,14 @@ static void style_cell(list_page_t *p, int idx)
     bool sel = (idx == m->cat_sel);
 
     /* Active category: accent border box + accent icon (picture 7). The
-     * hi sizing of the active cell is layout_strip()'s job (§14.5). */
+     * hi sizing of the active cell is layout_strip()'s job (§14.5).
+     * Only write the label's long mode when it changed: every call to
+     * set_long_mode refreshes the label (invalidate + redraw). */
     lv_obj_set_style_border_color(p->cells[idx], sel ? C_ACCENT : C_BORDER, 0);
     lv_obj_set_style_text_color(p->cell_icon[idx], sel ? C_ACCENT : C_TEXT_DIM, 0);
-    if (p->m->cat_style == CAT_STYLE_TEXT) {
+    if (p->m->cat_style == CAT_STYLE_TEXT && p->cell_long_mode[idx] != 1) {
         lv_label_set_long_mode(p->cell_icon[idx], LV_LABEL_LONG_MODE_DOTS);
+        p->cell_long_mode[idx] = 1;
     }
 }
 
@@ -519,6 +541,13 @@ static void style_row(list_page_t *p, int idx)
     if (!row) {
         return;
     }
+    /* Selection styling is a pure function of (idx, sel, palette): a row
+     * whose selection did not change needs no style writes — each style
+     * write invalidates the row and forces a redraw with a draw-buffer
+     * alloc, so this is the last steady-state allocator. */
+    if (p->sig_sel[idx] == (sel ? 1 : 0)) {
+        return;
+    }
 
     ui_row_style(row, idx, sel);
 
@@ -539,15 +568,19 @@ static void style_row(list_page_t *p, int idx)
     if (p->row_badge[idx]) lv_obj_set_style_text_color(p->row_badge[idx], ink_acc, 0);
 
     lv_obj_t *caret = p->row_caret[idx];
-    if (!caret) {
-        return;
+    if (caret) {
+        if (m->layout != LAYOUT_GRID) {
+            lv_obj_set_style_text_color(caret, ink_acc, 0);
+            if (sel) {
+                lv_obj_remove_flag(caret, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                lv_obj_add_flag(caret, LV_OBJ_FLAG_HIDDEN);
+            }
+        } else {
+            lv_obj_add_flag(caret, LV_OBJ_FLAG_HIDDEN);
+        }
     }
-    lv_obj_set_style_text_color(caret, ink_acc, 0);
-    if (sel) {
-        lv_obj_remove_flag(caret, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(caret, LV_OBJ_FLAG_HIDDEN);
-    }
+    p->sig_sel[idx] = sel ? 1 : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -608,30 +641,398 @@ static int cell_center_top(int ch, int bh)
     return (ch - bh) / 2;
 }
 
+/* ------------------------------------------------------------------
+ * Pooled row children (roadmap item 4). Rows and their 7 child labels
+ * are created once per slot and mutated in place — a refresh that does
+ * not grow the item count performs zero lv_obj_create/lv_obj_del and
+ * zero LVGL heap allocations.
+ * ------------------------------------------------------------------ */
+
+static void set_hidden(lv_obj_t *obj, bool hidden)
+{
+    if (!obj) {
+        return;
+    }
+    bool cur = lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    if (hidden && !cur) {
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    } else if (!hidden && cur) {
+        lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void set_font_if_changed(lv_obj_t *obj, const lv_font_t *font)
+{
+    if (lv_obj_get_style_text_font(obj, 0) != font) {
+        lv_obj_set_style_text_font(obj, font, 0);
+    }
+}
+
+/* Update a pooled label's persistent buffer only when the text or direction
+ * actually changed, avoiding needless invalidations and redraw task allocs. */
+static void set_static_if_changed(lv_obj_t *lbl, char *dst, const char *fitted,
+                                  lv_base_dir_t dir)
+{
+    if (lv_label_get_text(lbl) != dst || strcmp(dst, fitted) != 0) {
+        size_t n = strlen(fitted) + 1;
+        memcpy(dst, fitted, n);
+        lv_label_set_text_static(lbl, dst);
+    }
+    if (lv_obj_get_style_base_dir(lbl, 0) != dir) {
+        lv_obj_set_style_base_dir(lbl, dir, 0);
+    }
+}
+
+/* Pre-create one pooled child label with every local style slot it may ever
+ * touch already populated, so later in-place updates never realloc its style
+ * property array. */
+static lv_obj_t *mk_pool_label(lv_obj_t *row, lv_font_t *font, lv_color_t color)
+{
+    lv_obj_t *lbl = lv_label_create(row);
+    lv_label_set_text_static(lbl, "");
+    lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(lbl, 0, 0);
+    lv_obj_set_size(lbl, 0, LV_SIZE_CONTENT);
+    lv_obj_set_style_text_font(lbl, font, 0);
+    lv_obj_set_style_text_color(lbl, color, 0);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_AUTO, 0);
+    lv_obj_set_style_base_dir(lbl, LV_BASE_DIR_LTR, 0);
+    return lbl;
+}
+
+static uint32_t utf8_decode_one(const char *s, uint32_t *idx)
+{
+    const unsigned char *u = (const unsigned char *)s;
+    uint32_t i = *idx;
+    if (u[i] == 0) {
+        return 0;
+    }
+    if (u[i] < 0x80) {
+        *idx = i + 1;
+        return u[i];
+    }
+    uint32_t cp = 0;
+    uint32_t extra = 0;
+    if ((u[i] & 0xE0) == 0xC0)      { cp = u[i] & 0x1Fu; extra = 1; }
+    else if ((u[i] & 0xF0) == 0xE0) { cp = u[i] & 0x0Fu; extra = 2; }
+    else if ((u[i] & 0xF8) == 0xF0) { cp = u[i] & 0x07u; extra = 3; }
+    else { *idx = i + 1; return 0xFFFDu; }
+    for (uint32_t k = 1; k <= extra; k++) {
+        if (u[i + k] == 0 || (u[i + k] & 0xC0) != 0x80) {
+            *idx = i + 1;
+            return 0xFFFDu;
+        }
+        cp = (cp << 6) | (u[i + k] & 0x3Fu);
+    }
+    *idx = i + 1 + extra;
+    return cp;
+}
+
+static void utf8_step_prev(const char *s, uint32_t *idx)
+{
+    if (*idx == 0) {
+        return;
+    }
+    (*idx)--;
+    while (*idx > 0 && ((unsigned char)s[*idx] & 0xC0) == 0x80) {
+        (*idx)--;
+    }
+}
+
+/* Public-API static-buffer equivalent of LVGL's LV_LABEL_LONG_MODE_DOTS
+ * (lv_label.c:1297-1370): computes the same 1-line break and 3-dot cut
+ * point without dynamic text allocation. */
+static void format_dots(char *out, size_t cap, const char *raw,
+                        const lv_font_t *font, int width, int height,
+                        lv_text_align_t align)
+{
+    const char *s = raw ? raw : "";
+    if (cap == 0) {
+        return;
+    }
+    if (width <= 0 || height <= 0 || !font) {
+        snprintf(out, cap, "%s", s);
+        return;
+    }
+
+    lv_point_t sz = { 0, 0 };
+    lv_text_get_size(&sz, s, font, 0, 0, width, LV_TEXT_FLAG_NONE);
+    int32_t lh = lv_font_get_line_height(font);
+
+    uint32_t n_chars = 0;
+    for (uint32_t p = 0; s[p] != '\0'; n_chars++) {
+        utf8_decode_one(s, &p);
+    }
+    if (!(sz.y > height && sz.y > lh && n_chars > LV_LABEL_DOT_NUM)) {
+        snprintf(out, cap, "%s", s);
+        return;
+    }
+
+    /* Break-all scan of the visible line up to `width` px. */
+    uint32_t line_end = 0;
+    int32_t line_w = 0;
+    while (s[line_end] != '\0' && s[line_end] != '\n' && s[line_end] != '\r') {
+        uint32_t next = line_end;
+        uint32_t cp = utf8_decode_one(s, &next);
+        uint32_t peek = next;
+        uint32_t cp_next = utf8_decode_one(s, &peek);
+        int32_t gw = lv_font_get_glyph_width(font, cp, cp_next);
+        if (line_w + gw > width && line_end > 0) {
+            break;
+        }
+        line_w += gw;
+        line_end = next;
+        if (line_w > width) {
+            break;
+        }
+    }
+
+    int32_t x = 0;
+    if (align == LV_TEXT_ALIGN_CENTER) {
+        x = (width - line_w) / 2;
+    } else if (align == LV_TEXT_ALIGN_RIGHT) {
+        x = width - line_w;
+    }
+    int32_t px = width - lv_font_get_glyph_width(font, '.', '.') * LV_LABEL_DOT_NUM;
+
+    uint32_t cur = 0;
+    while (cur < line_end && s[cur] != '\0') {
+        uint32_t next = cur;
+        uint32_t cp = utf8_decode_one(s, &next);
+        uint32_t peek = next;
+        uint32_t cp_next = utf8_decode_one(s, &peek);
+        int32_t gw = lv_font_get_glyph_width(font, cp, cp_next);
+        if (px < x + gw) {
+            break;
+        }
+        x += gw;
+        cur = next;
+    }
+
+    uint32_t byte_id = cur;
+    size_t txt_len = strlen(s);
+    while (byte_id + LV_LABEL_DOT_NUM > txt_len && byte_id > 0) {
+        utf8_step_prev(s, &byte_id);
+    }
+    while (byte_id + LV_LABEL_DOT_NUM >= cap && byte_id > 0) {
+        utf8_step_prev(s, &byte_id);
+    }
+
+    memcpy(out, s, byte_id);
+    int d = 0;
+    for (; d < LV_LABEL_DOT_NUM && s[byte_id + (uint32_t)d] != '\0' &&
+           byte_id + (uint32_t)d + 1 < cap; d++) {
+        out[byte_id + (uint32_t)d] = '.';
+    }
+    out[byte_id + (uint32_t)d] = '\0';
+}
+
+/* Create one row slot and all 7 child labels once, pre-seeding style slots.
+ * Both LAYOUT_LIST and LAYOUT_GRID reuse the same widgets, so toggling the
+ * main menu's layout at runtime reconfigures slots without creating objects. */
+static void row_ensure(list_page_t *p, int i)
+{
+    if (p->rows[i]) {
+        return;
+    }
+    lv_obj_t *row = lv_obj_create(p->rows_box);
+    p->rows[i] = row;
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(row, 0, 0);
+    lv_obj_set_size(row, 0, 0);
+    ui_row_style(row, i, false);
+    lv_obj_add_event_cb(row, on_row_tap, LV_EVENT_RELEASED, p);
+
+    p->row_caret[i] = mk_pool_label(row, ui_font_icon_s(), C_ACCENT);
+    lv_label_set_text_static(p->row_caret[i], GLYPH_CARET_R);
+    lv_obj_set_pos(p->row_caret[i], 1, 18);
+    lv_obj_set_width(p->row_caret[i], 12);
+    lv_obj_add_flag(p->row_caret[i], LV_OBJ_FLAG_HIDDEN);
+
+    p->row_num[i]   = mk_pool_label(row, ui_font_body_l(), C_TEXT_DIM);
+    p->row_icon[i]  = mk_pool_label(row, ui_font_icon(), C_TEXT);
+    p->row_lbl[i]   = mk_pool_label(row, ui_font_body_l(), C_TEXT);
+    p->row_sub[i]   = mk_pool_label(row, ui_font_body_m(), C_TEXT_DIM);
+    lv_obj_add_flag(p->row_sub[i], LV_OBJ_FLAG_HIDDEN);
+    p->row_meta[i]  = mk_pool_label(row, ui_font_chrome_s(), C_TEXT_DIM);
+    lv_obj_add_flag(p->row_meta[i], LV_OBJ_FLAG_HIDDEN);
+    p->row_badge[i] = mk_pool_label(row, ui_font_chrome_s(), C_ACCENT);
+    lv_obj_add_flag(p->row_badge[i], LV_OBJ_FLAG_HIDDEN);
+
+    p->row_mode[i] = 0;
+    p->sig_sel[i] = -1;
+}
+
+static void update_row_grid(list_page_t *p, int i, const menu_item_t *it,
+                            int w, int h, int x, int y)
+{
+    lv_obj_t *row = p->rows[i];
+    if (p->row_mode[i] != 2) {
+        set_hidden(p->row_caret[i], true);
+        set_hidden(p->row_num[i], true);
+        set_hidden(p->row_sub[i], true);
+        set_hidden(p->row_meta[i], true);
+        set_hidden(p->row_badge[i], true);
+        set_hidden(p->row_icon[i], false);
+        set_hidden(p->row_lbl[i], false);
+        lv_obj_set_style_text_align(p->row_icon[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_align(p->row_lbl[i], LV_TEXT_ALIGN_CENTER, 0);
+        p->row_mode[i] = 2;
+        p->sig_sel[i] = -1;
+    }
+
+    lv_obj_set_size(row, w, h);
+    lv_obj_set_pos(row, x, y);
+
+    /* Cell: icon + label as ONE block, optically centred in the cell
+     * (spec §14.6, shared rule cell_center_top). The label wraps to two
+     * lines when it does not fit one; the block is measured from the real
+     * face line heights, so a one-line and a two-line label both sit
+     * centred. No number/caret — the highlight box IS the selection. */
+    lv_font_t *ic_f = ui_font_icon();
+    lv_font_t *lb_f = ui_font_body_m();
+    int icon_h = (int)lv_font_get_line_height(ic_f);
+    int line_h = (int)lv_font_get_line_height(lb_f);
+    int lines = text_px(it->label ? it->label : "", lb_f) > w - 8 ? 2 : 1;
+    int block_h = icon_h + UI_CELL_ICON_GAP + lines * line_h;
+    int top = cell_center_top(h, block_h);
+    if (top < 0) {
+        top = 0;   /* over-long label: pin to the top, clip */
+    }
+
+    char tmp[96];
+    lv_obj_t *ic = p->row_icon[i];
+    lv_obj_set_size(ic, w, icon_h);
+    lv_obj_set_pos(ic, 0, top);
+    set_font_if_changed(ic, ic_f);
+    snprintf(tmp, sizeof p->icon_buf[i], "%s", it->icon ? it->icon : "");
+    set_static_if_changed(ic, p->icon_buf[i], tmp, LV_BASE_DIR_LTR);
+
+    lv_obj_t *lb = p->row_lbl[i];
+    set_font_if_changed(lb, lb_f);
+    snprintf(tmp, sizeof p->lbl_buf[i], "%s", it->label ? it->label : "");
+    set_static_if_changed(lb, p->lbl_buf[i], tmp,
+                          ui_text_base_dir(it->label ? it->label : ""));
+    lv_obj_set_pos(lb, 4, top + icon_h + UI_CELL_ICON_GAP);
+    lv_obj_set_size(lb, w - 8, lines * line_h);
+}
+
+/* Rewrite one LIST row in place: geometry and every optional extra. */
+static void update_row_list(list_page_t *p, int i, const menu_item_t *it,
+                            int w, int h, int x, int y)
+{
+    lv_obj_t *row = p->rows[i];
+    if (p->row_mode[i] != 1) {
+        set_hidden(p->row_num[i], false);
+        set_hidden(p->row_icon[i], false);
+        set_hidden(p->row_lbl[i], false);
+
+        lv_obj_set_pos(p->row_num[i], 8, 1);
+        lv_obj_set_size(p->row_num[i], 22, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_align(p->row_num[i], LV_TEXT_ALIGN_AUTO, 0);
+
+        lv_obj_set_pos(p->row_icon[i], 32, 6);
+        lv_obj_set_size(p->row_icon[i], 26, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_align(p->row_icon[i], LV_TEXT_ALIGN_AUTO, 0);
+
+        lv_obj_set_pos(p->row_lbl[i], LABEL_X, 1);
+        lv_obj_set_style_text_align(p->row_lbl[i], LV_TEXT_ALIGN_LEFT, 0);
+
+        lv_obj_set_pos(p->row_sub[i], SUB_X, 26);
+        lv_obj_set_size(p->row_sub[i], SUB_W, 22);
+        lv_obj_set_style_text_align(p->row_sub[i], LV_TEXT_ALIGN_LEFT, 0);
+
+        lv_obj_set_pos(p->row_meta[i], META_X, 4);
+        lv_obj_set_size(p->row_meta[i], META_W, 20);
+        lv_obj_set_style_text_align(p->row_meta[i], LV_TEXT_ALIGN_RIGHT, 0);
+
+        lv_obj_set_pos(p->row_badge[i], BADGE_X, 4);
+        lv_obj_set_size(p->row_badge[i], BADGE_W, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_align(p->row_badge[i], LV_TEXT_ALIGN_RIGHT, 0);
+
+        p->row_mode[i] = 1;
+        p->sig_sel[i] = -1;
+    }
+
+    lv_obj_set_size(row, w, h);
+    lv_obj_set_pos(row, x, y);
+
+    char tmp[160];
+    set_font_if_changed(p->row_num[i], ui_font_body_l());
+    snprintf(tmp, sizeof p->num_buf[i], "%d.", i + 1);
+    set_static_if_changed(p->row_num[i], p->num_buf[i], tmp, LV_BASE_DIR_LTR);
+
+    set_font_if_changed(p->row_icon[i], ui_font_icon());
+    snprintf(tmp, sizeof p->icon_buf[i], "%s", it->icon ? it->icon : "");
+    set_static_if_changed(p->row_icon[i], p->icon_buf[i], tmp, LV_BASE_DIR_LTR);
+
+    lv_font_t *lbl_font = item_label_font(it->font_role);
+    int lbl_h = (int)lv_font_get_line_height(lbl_font) + 2;
+    if (lbl_h < 26) {
+        lbl_h = 26;
+    }
+    if (lbl_h > h - 2) {
+        lbl_h = h - 2;
+    }
+    int lbl_w = label_width(it, w);
+    lv_obj_t *lb = p->row_lbl[i];
+    set_font_if_changed(lb, lbl_font);
+    lv_obj_set_size(lb, lbl_w, lbl_h);
+    format_dots(tmp, sizeof p->lbl_buf[i], it->label, lbl_font, lbl_w, lbl_h,
+                LV_TEXT_ALIGN_LEFT);
+    set_static_if_changed(lb, p->lbl_buf[i], tmp,
+                          ui_text_base_dir(it->label ? it->label : ""));
+
+    lv_obj_t *sub = p->row_sub[i];
+    if (it->sub && it->sub[0]) {
+        lv_font_t *sub_f = ui_font_body_m();
+        set_font_if_changed(sub, sub_f);
+        format_dots(tmp, sizeof p->sub_buf[i], it->sub, sub_f, SUB_W, 22,
+                    LV_TEXT_ALIGN_LEFT);
+        set_static_if_changed(sub, p->sub_buf[i], tmp, ui_text_base_dir(it->sub));
+        set_hidden(sub, false);
+    } else {
+        set_hidden(sub, true);
+    }
+
+    lv_obj_t *meta = p->row_meta[i];
+    if (it->meta && it->meta[0]) {
+        lv_font_t *meta_f = ui_font_chrome_s();
+        set_font_if_changed(meta, meta_f);
+        format_dots(tmp, sizeof p->meta_buf[i], it->meta, meta_f, META_W, 20,
+                    LV_TEXT_ALIGN_RIGHT);
+        set_static_if_changed(meta, p->meta_buf[i], tmp, ui_text_base_dir(it->meta));
+        set_hidden(meta, false);
+    } else {
+        set_hidden(meta, true);
+    }
+
+    lv_obj_t *badge = p->row_badge[i];
+    if (it->badge > 0) {
+        set_font_if_changed(badge, ui_font_chrome_s());
+        snprintf(tmp, sizeof p->badge_buf[i], "[%d]", it->badge);
+        set_static_if_changed(badge, p->badge_buf[i], tmp, LV_BASE_DIR_LTR);
+        set_hidden(badge, false);
+    } else {
+        set_hidden(badge, true);
+    }
+}
+
 static void rebuild_rows(list_page_t *p)
 {
     menu_t *m = p->m;
+    int limit = m->n_items < MENU_MAX_ITEMS ? m->n_items : MENU_MAX_ITEMS;
 
-    for (int i = 0; i < MENU_MAX_ITEMS; i++) {
-        if (p->rows[i]) {
-            lv_obj_del(p->rows[i]);   /* children (caret/num/icon/lbl) go too */
-        }
-        p->rows[i] = p->row_caret[i] = p->row_num[i] = NULL;
-        p->row_icon[i] = p->row_lbl[i] = p->row_sub[i] = NULL;
-        p->row_meta[i] = p->row_badge[i] = NULL;
-    }
-
-    /* The row arrays are MENU_MAX_ITEMS wide; a list longer than that
-     * (bad data) drops its overflow rows instead of writing past them. */
-    for (int i = 0; i < m->n_items && i < MENU_MAX_ITEMS; i++) {
+    /* Update active slots in place (creating each slot's widgets once on
+     * first reach), and hide any trailing slots without touching active
+     * rows' visibility flags on steady-state refreshes. */
+    for (int i = 0; i < limit; i++) {
         const menu_item_t *it = &m->items[i];
         if (!it->label) {
-            continue;   /* empty slot: leave the row blank */
+            set_hidden(p->rows[i], true);
+            continue;
         }
 
-        /* Geometry per layout: full-width rows, or one 3-wide grid cell in
-         * reading order. The tap handler and selection styling below are
-         * layout-agnostic — they work off p->rows[i] either way. */
         int x, y, w, h;
         if (m->layout == LAYOUT_GRID) {
             x = (i % GRID_COLS) * GRID_CELL_W + 4;
@@ -644,115 +1045,27 @@ static void rebuild_rows(list_page_t *p)
             w = PANEL_W - ROW_INSET_W;
             h = ROW_H - 3;
         }
-        lv_obj_t *row = lv_obj_create(p->rows_box);
-        p->rows[i] = row;
-        lv_obj_set_size(row, w, h);
-        lv_obj_set_pos(row, x, y);
-        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-        /* Select on release: drags that start on the row scroll instead
-         * (spec §1) and never select it. */
-        lv_obj_add_event_cb(row, on_row_tap, LV_EVENT_RELEASED, p);
 
+        row_ensure(p, i);
+        set_hidden(p->rows[i], false);
         if (m->layout == LAYOUT_GRID) {
-            /* Cell: icon + label as ONE block, optically centred in the
-             * cell (spec §14.6, shared rule cell_center_top). The label
-             * wraps to two lines when it does not fit one; the block is
-             * measured from the real face line heights, so a one-line and
-             * a two-line label both sit centred. No number/caret — the
-             * highlight box IS the selection. */
-            lv_font_t *ic_f = ui_font_icon();
-            lv_font_t *lb_f = ui_font_body_m();
-            int icon_h = (int)lv_font_get_line_height(ic_f);
-            int line_h = (int)lv_font_get_line_height(lb_f);
-            int lines = text_px(it->label, lb_f) > w - 8 ? 2 : 1;
-            int block_h = icon_h + UI_CELL_ICON_GAP + lines * line_h;
-            int top = cell_center_top(h, block_h);
-            if (top < 0) {
-                top = 0;   /* over-long label: pin to the top, clip */
-            }
-
-            lv_obj_t *ic = mk_label(row, it->icon, ic_f, C_TEXT, 0, top, w);
-            lv_obj_set_height(ic, icon_h);
-            lv_obj_set_style_text_align(ic, LV_TEXT_ALIGN_CENTER, 0);
-            p->row_icon[i] = ic;
-
-            lv_obj_t *lb = lv_label_create(row);
-            lv_obj_set_style_text_font(lb, lb_f, 0);
-            lv_obj_set_style_text_color(lb, C_TEXT, 0);
-            lv_obj_remove_flag(lb, LV_OBJ_FLAG_CLICKABLE);
-            lv_label_set_long_mode(lb, LV_LABEL_LONG_MODE_WRAP);
-            lv_obj_set_pos(lb, 4, top + icon_h + UI_CELL_ICON_GAP);
-            lv_obj_set_size(lb, w - 8, lines * line_h);
-            lv_obj_set_style_text_align(lb, LV_TEXT_ALIGN_CENTER, 0);
-            ui_text_set(lb, it->label);
-            p->row_lbl[i] = lb;
+            update_row_grid(p, i, it, w, h, x, y);
         } else {
-            char num[8];
-            snprintf(num, sizeof num, "%d.", i + 1);
-            p->row_caret[i] = mk_label(row, GLYPH_CARET_R, ui_font_icon_s(), C_ACCENT,
-                                       1, 18, 12);
-            p->row_num[i]   = mk_label(row, num, ui_font_body_l(), C_TEXT_DIM,
-                                       8, 1, 22);
-            p->row_icon[i]  = mk_label(row, it->icon, ui_font_icon(), C_TEXT,
-                                       32, 6, 26);
-            /* A row draws its label in its own role face when it names one
-             * (the Font page: each row IS the level it sets), otherwise in
-             * the page default (TEXT). The label box spans the row height so
-             * a larger HEADER preview is not clipped; the text still sits at
-             * the same y, and DOTS still keeps it to one line. */
-            lv_font_t *lbl_font = item_label_font(it->font_role);
-            /* One line, tall enough for the face in use: a bigger TEXT or a
-             * HEADER-sized preview must not be clipped by the box, and the
-             * shipped VT323 24 works out to the original 26 px. */
-            int lbl_h = (int)lv_font_get_line_height(lbl_font) + 2;
-            if (lbl_h < 26) {
-                lbl_h = 26;
-            }
-            if (lbl_h > h - 2) {
-                lbl_h = h - 2;
-            }
-            p->row_lbl[i]   = mk_data_line_label(row, it->label, lbl_font,
-                                                 C_TEXT, LABEL_X, 1,
-                                                 label_width(it, w), lbl_h);
-
-            /* Optional row extras: second line, right-aligned meta (time),
-             * unread badge. Coords match the chat-row layout (gen-08). */
-            if (it->sub && it->sub[0]) {
-                p->row_sub[i] = mk_data_line_label(row, it->sub, ui_font_body_m(),
-                                                   C_TEXT_DIM, SUB_X, 26, SUB_W, 22);
-            }
-            if (it->meta && it->meta[0]) {
-                /* Right-aligned value/time column, one line only. The column
-                 * ends 12 px inside the row (UI_ROW_META_W): it used to run
-                 * into the row border, which clipped the last glyph — every
-                 * contact number lost its final digit and chat times lost the
-                 * last pixel of the minutes. The explicit height below
-                 * is what makes LVGL's DOTS mode one line; without it an
-                 * over-long value wrapped to a second line instead. */
-                lv_obj_t *t = mk_data_line_label(row, it->meta, ui_font_chrome_s(),
-                                                 C_TEXT_DIM, META_X, 4, META_W, 20);
-                lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_RIGHT, 0);
-                p->row_meta[i] = t;
-            }
-            if (it->badge > 0) {
-                char b[16]; /* "[%d]" of an int can be 12 bytes */
-                snprintf(b, sizeof b, "[%d]", it->badge);
-                lv_obj_t *bd = mk_label(row, b, ui_font_chrome_s(), C_ACCENT,
-                                        BADGE_X, 4, BADGE_W);
-                lv_obj_set_style_text_align(bd, LV_TEXT_ALIGN_RIGHT, 0);
-                p->row_badge[i] = bd;
-            }
+            update_row_list(p, i, it, w, h, x, y);
         }
+        style_row(p, i);
     }
 
-    for (int i = 0; i < m->n_items; i++) {
-        style_row(p, i);
+    for (int i = limit; i < MENU_MAX_ITEMS; i++) {
+        set_hidden(p->rows[i], true);
     }
 }
 
 /* ------------------------------------------------------------------ */
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
+
+static void strip_settle_cb(lv_timer_t *tmr);
 
 list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
 {
@@ -786,6 +1099,12 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
     list_page_t *p = &g_pool[g_pool_n++];
     memset(p, 0, sizeof *p);
     p->m = m;
+    for (int i = 0; i < MENU_MAX_ITEMS; i++) {
+        p->sig_sel[i] = -1;   /* force the first style_row pass */
+    }
+    p->sig_strip_cat = -1;
+    p->sig_strip_px  = INT_MAX;   /* force the first layout_strip pass */
+    p->sig_strip_moving = -1;
 
     p->root = lv_obj_create(parent);
     lv_obj_set_size(p->root, PANEL_W, CONTENT_H);
@@ -834,7 +1153,7 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
                              PANEL_W - 20, TITLE_Y + 4, 16);
         p->title_lbl = mk_center_label(p->root, m->cats[m->cat_sel].label,
                                        ui_font_title(), C_TEXT, TITLE_Y);
-        set_title_text(p->title_lbl, m->cats[m->cat_sel].label);
+        set_title_text_page(p, m->cats[m->cat_sel].label);
 
         /* Size + position every cell (the selected one hi-sized, §14.5),
          * then paint the accent on the active one. */
@@ -842,6 +1161,11 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
         for (int i = 0; i < n; i++) {
             style_cell(p, i);
         }
+        p->sig_strip_cat = (int)m->cat_sel;
+        p->sig_strip_px = p->strip_px;
+        p->sig_strip_moving = strip_carousel(p) ? 1 : 0;
+        p->strip_tmr = lv_timer_create(strip_settle_cb, 16, p);
+        lv_timer_pause(p->strip_tmr);
     } else if (m->title) {
         /* No category strip, but the page still has a name. Without it two
          * four-row settings pages are visually identical, so DISPLAY reads
@@ -849,7 +1173,7 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
          * (Eli, 27/11). Same slot as a strip page's title. */
         p->title_lbl = mk_center_label(p->root, m->title, ui_font_title(),
                                        C_TEXT, TITLE_Y);
-        set_title_text(p->title_lbl, m->title);
+        set_title_text_page(p, m->title);
     }
 
     /* --- scrollable row area: long lists (e.g. the chat list) hold more
@@ -894,15 +1218,16 @@ static void strip_settle_cb(lv_timer_t *tmr)
 {
     list_page_t *p = lv_timer_get_user_data(tmr);
     if (!p->strip_px) {
+        lv_timer_pause(tmr);
         return;   /* already settled */
     }
     if (lv_tick_get() - p->strip_anim_start < STRIP_ANIM_MS) {
         return;
     }
     p->strip_px = 0;
+    p->sig_strip_px = 0;
     layout_strip(p);
-    p->strip_tmr = NULL;
-    lv_timer_delete(tmr);
+    lv_timer_pause(tmr);
 }
 
 void ui_list_set_category(list_page_t *p, uint8_t cat)
@@ -929,17 +1254,29 @@ void ui_list_set_category(list_page_t *p, uint8_t cat)
         }
         p->strip_px = strip_step_px(d, strip_cell_w(p));
         p->strip_anim_start = lv_tick_get();
-        if (!p->strip_tmr) {
-            p->strip_tmr = lv_timer_create(strip_settle_cb, 16, p);
+        if (p->strip_tmr) {
+            lv_timer_resume(p->strip_tmr);
         }
     }
 
-    for (int i = 0; i < m->n_cats; i++) {
-        style_cell(p, i);
-    }
-    layout_strip(p);
-    if (p->title_lbl) {
-        set_title_text(p->title_lbl, m->cats[cat].label);
+    /* Strip/rows geometry is a pure function of (cat_sel, strip_px, moving,
+     * cell contents). When unchanged, skipping the writes avoids a redraw
+     * per cell — the strip is the one component whose furniture is a pure
+     * function of these inputs. */
+    bool strip_changed = (p->sig_strip_cat != (int)cat)
+                      || (p->sig_strip_px != p->strip_px)
+                      || (p->sig_strip_moving != (strip_carousel(p) ? 1 : 0));
+    if (strip_changed) {
+        for (int i = 0; i < m->n_cats; i++) {
+            style_cell(p, i);
+        }
+        layout_strip(p);
+        if (p->title_lbl) {
+            set_title_text_page(p, m->cats[cat].label);
+        }
+        p->sig_strip_cat = (int)cat;
+        p->sig_strip_px = p->strip_px;
+        p->sig_strip_moving = strip_carousel(p) ? 1 : 0;
     }
     rebuild_rows(p);
     lv_obj_scroll_to_y(p->rows_box, 0, LV_ANIM_OFF);   /* new list: top */
@@ -1004,6 +1341,41 @@ void ui_menu_restyle(void)
         if (!p->root) {
             continue;
         }
+        /* A restyle must re-render every cached path: colours, faces and
+         * geometry all come from the live role/theme state, which the
+         * steady-state caches would otherwise skip. One full pass per
+         * theme change; steady-state frames stay cached. */
+        p->sig_strip_cat = -1;
+        p->sig_strip_px = INT_MAX;
+        p->sig_strip_moving = -1;
+        p->title_long = 0;
+        p->title_buf[0] = '\0';
+        for (int j = 0; j < MENU_MAX_ITEMS; j++) {
+            p->sig_sel[j] = -1;
+            p->lbl_buf[j][0] = '\0';
+            p->sub_buf[j][0] = '\0';
+            p->meta_buf[j][0] = '\0';
+            p->icon_buf[j][0] = '\0';
+            p->badge_buf[j][0] = '\0';
+            p->num_buf[j][0] = '\0';
+        }
+        for (int c = 0; c < MENU_MAX_CATS; c++) {
+            p->cell_long_mode[c] = 0;   /* force style_cell re-eval */
+        }
+        /* Every row child label keeps its creation-time font pointer; after a
+         * font change the cached old face may be evicted, so a pooled label
+         * with a stale font would dereference freed memory on the next
+         * refresh. Re-set the furniture + role fonts here, before rebuild_rows
+         * forces the full path. */
+        for (int j = 0; j < MENU_MAX_ITEMS; j++) {
+            if (p->row_num[j])   lv_obj_set_style_text_font(p->row_num[j],   ui_font_body_l(), 0);
+            if (p->row_caret[j]) lv_obj_set_style_text_font(p->row_caret[j], ui_font_icon_s(), 0);
+            if (p->row_icon[j])  lv_obj_set_style_text_font(p->row_icon[j],  ui_font_icon(),  0);
+            if (p->row_lbl[j])   lv_obj_set_style_text_font(p->row_lbl[j],   ui_font_body_l(), 0);
+            if (p->row_sub[j])   lv_obj_set_style_text_font(p->row_sub[j],   ui_font_body_m(), 0);
+            if (p->row_meta[j])  lv_obj_set_style_text_font(p->row_meta[j],  ui_font_chrome_s(), 0);
+            if (p->row_badge[j]) lv_obj_set_style_text_font(p->row_badge[j], ui_font_chrome_s(), 0);
+        }
         lv_obj_set_style_bg_color(p->root, C_GROUND, 0);
         /* The rows start under the banner, whose slot follows the HEADERS
          * size (rows_y): a size change must move them in the same pass, or
@@ -1014,22 +1386,35 @@ void ui_menu_restyle(void)
             lv_obj_set_size(p->rows_box, PANEL_W, CONTENT_H - y0);
         }
         if (p->title_lbl) {
-            /* A page whose title is data (the Font role page names its role)
-             * re-reads it here; a category page's title is owned by the
-             * category switch (ui_list_set_category). */
-            if (p->m->n_cats == 0 && p->m->title) {
-                set_title_text(p->title_lbl, p->m->title);
-            }
+            /* Set the new HEADERS face FIRST, then re-measure and format the
+             * banner text against that live face (never the evicted old one). */
             lv_obj_set_style_text_color(p->title_lbl, C_TEXT, 0);
-            /* The banner wears the HEADERS role, so a font change has to
-             * reach it too — colours alone left every page title on the face
-             * it was built with (Eli, 27/11). */
             lv_obj_set_style_text_font(p->title_lbl, ui_font_title(), 0);
+            if (p->m->n_cats > 0 && p->m->cats) {
+                set_title_text_page(p, p->m->cats[p->m->cat_sel].label);
+            } else if (p->m->title) {
+                set_title_text_page(p, p->m->title);
+            }
+        }
+        /* The strip's own labels keep the fonts they were built with; the
+         * chevrons wear the icon-s face, the cells wear their style face.
+         * Re-set to the live faces before the full re-render. */
+        for (int c = 0; c < p->m->n_cats; c++) {
+            if (!p->cells[c]) {
+                continue;
+            }
+            if (p->m->cat_style == CAT_STYLE_TEXT) {
+                lv_obj_set_style_text_font(p->cell_icon[c], ui_font_chrome_s(), 0);
+            } else {
+                lv_obj_set_style_text_font(p->cell_icon[c], ui_font_icon(), 0);
+            }
         }
         if (p->chev_l) {
+            lv_obj_set_style_text_font(p->chev_l, ui_font_icon_s(), 0);
             lv_obj_set_style_text_color(p->chev_l, C_ACCENT, 0);
         }
         if (p->chev_r) {
+            lv_obj_set_style_text_font(p->chev_r, ui_font_icon_s(), 0);
             lv_obj_set_style_text_color(p->chev_r, C_ACCENT, 0);
         }
         for (int c = 0; c < p->m->n_cats; c++) {
@@ -1071,7 +1456,7 @@ void ui_list_refresh(list_page_t *p)
      * it is assigning, #23; the Font role page names its role). A category
      * page's banner belongs to the category switch. */
     if (p->title_lbl && p->m->n_cats == 0 && p->m->title) {
-        set_title_text(p->title_lbl, p->m->title);
+        set_title_text_page(p, p->m->title);
     }
     rebuild_rows(p);
     ensure_visible(p);

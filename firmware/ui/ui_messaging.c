@@ -734,8 +734,8 @@ static void chat_open_conversation(int idx, const char *name)
     model_chat_clear_unread(idx);
     store_journal_row(idx);   /* a read badge stays read across a reboot */
     tr_mark_read(model_chat_id(idx));
-    ui_chatview_open(idx, name);
     ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_chatview_open(idx, name);
 }
 
 static void chatlist_activate(void)
@@ -747,8 +747,7 @@ static void chatlist_activate(void)
     int idx = ui_messaging_selected_chat();
     const char *name = ui_list_selected_label(g_chat);
     if (idx < 0 || !name) {
-        ui_leaf_set_stub_title(name ? name : "");
-        ui_shell_push_screen(UI_SCREEN_STUB);
+        ui_shell_show_stub_title(name ? name : "");
         return;
     }
     chat_open_conversation(idx, name);

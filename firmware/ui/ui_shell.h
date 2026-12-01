@@ -119,10 +119,14 @@ void ui_shell_set_transport(const char *name);
 /* The page on top of the navigation stack (the screen on display). */
 ui_screen_id_t ui_shell_screen(void);
 
-/* Live cached font faces (test_mem_budget_and_font_lru): the 8-slot LRU
- * never holds more than the cap, and the count is the observable the
- * Phase 0 gate asserts on. */
+/* Live font faces (test_mem_budget_and_font_lru): the 8-slot LRU plus the
+ * Hebrew/emoji data-script fallback table (audit B2 / M6) — the observable
+ * the Phase 0 gate asserts on. Builtin .rodata faces never appear here. */
 int ui_shell_font_cache_live(void);
+
+/* How many pages have been constructed so far (Phase 1 lazy build): the
+ * boot path owns CHATLIST + HOME; everything else builds on first show. */
+int ui_shell_built_page_count(void);
 
 /* True while the HOME wallpaper tick timer is armed. */
 bool ui_shell_wallpaper_timer_armed(void);
@@ -132,6 +136,10 @@ void ui_shell_test_key(hal_key_t key, uint32_t held_ms);
 
 /* Perform the HOME pull-down that opens the quick-actions sheet. */
 void ui_shell_test_pull_down(void);
+
+/* Force every font load to fail (audit B2): the load_font() fallback path.
+ * Never called on the device. */
+void ui_shell_test_font_fail(bool fail);
 
 #ifdef __cplusplus
 }

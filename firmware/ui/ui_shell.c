@@ -19,6 +19,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -793,11 +794,12 @@ void ui_shell_wallpaper_timer_sync(void)
 }
 
 /* The stub page's content lives in ui_leaf.c; the push is navigation, so it
- * stays here. */
+ * stays here. Push first so lazy construction builds the stub label before
+ * its title is written. */
 static void show_stub_title(const char *title)
 {
-    ui_leaf_set_stub_title(title);
     push_screen(UI_SCREEN_STUB);
+    ui_leaf_set_stub_title(title);
 }
 
 void ui_shell_show_stub_title(const char *title)
@@ -924,6 +926,32 @@ const ui_page_t *ui_page_by_name(const char *name)
         }
     }
     return NULL;
+}
+
+/* Construct a page on demand and cache its root (item 3). Touching a row
+ * binds one shared tap callback; the build is the only place the page
+ * obtains its pool slot. */
+static lv_obj_t *build_page(const ui_page_t *pg)
+{
+    if (!pg || !pg->build) {
+        return NULL;
+    }
+    lv_obj_t *root = pg->build();
+    if (!root) {
+        printf("ui_shell: page '%s' failed to build\n", pg->name ? pg->name : "(null)");
+        return NULL;
+    }
+    page_roots[pg->screen] = root;
+    /* Touch on a row = select + activate (spec §1, issue #13): one shared
+     * callback for every list page; the shell decides what activation
+     * means. */
+    if (pg->list) {
+        list_page_t *p = pg->list();
+        if (p) {
+            ui_list_set_activate_cb(p, ui_shell_row_tap);
+        }
+    }
+    return root;
 }
 
 /* Boot-time validation of the table's invariants (spec §16.3): every screen
@@ -1151,12 +1179,23 @@ void ui_shell_show_screen(ui_screen_id_t id)
     }
     g_shown_screen = id;
 
-    /* Hide every page root, show the one for `id` — a loop over the page
-     * registry (spec §16.3), not a switch. A screen with no row shows
-     * nothing (only possible for ids outside the harness). */
     const ui_page_t *pg = ui_page_for_screen(id);
     const int backdrop = (pg && pg->kind == UI_PAGE_KIND_PREVIEW)
                             ? pg->backdrop : UI_SCREEN_NONE;
+
+    /* Lazy page build (item 3): a page is constructed the first time it is
+     * shown and cached; any preview backdrop builds first so it stays beneath
+     * the preview in content_area's child order. */
+    if (backdrop != UI_SCREEN_NONE && !page_roots[backdrop]) {
+        build_page(ui_page_for_screen((ui_screen_id_t)backdrop));
+    }
+    if (pg && !page_roots[pg->screen]) {
+        build_page(pg);
+    }
+
+    /* Hide every page root, show the one for `id` — a loop over the page
+     * registry (spec §16.3), not a switch. A screen with no row shows
+     * nothing (only possible for ids outside the harness). */
     for (int s = 0; s < UI_PAGE_COUNT; s++) {
         if (page_roots[s] && s != backdrop) {
             lv_obj_add_flag(page_roots[s], LV_OBJ_FLAG_HIDDEN);
@@ -1391,9 +1430,13 @@ static void on_key(hal_key_t key)
 
 /* Primary face loader: a missing TTF falls back to the built-in Montserrat
  * face so the simulator still starts on a tree without the assets. */
+/* Host-test seam (audit B2): force every ui_port_font() call to fail,
+ * exercising the missing-asset fallback path. Never set on the device. */
+static bool g_test_font_fail = false;
+
 static lv_font_t *load_font(const char *name, int px, const lv_font_t *fallback)
 {
-    lv_font_t *f = ui_port_font(name, px);
+    lv_font_t *f = g_test_font_fail ? NULL : ui_port_font(name, px);
     if (!f) {
         printf("ui_shell: font %s (%d px) missing, using built-in fallback\n",
                name, px);
@@ -1435,6 +1478,19 @@ static lv_font_t *fallback_face(int px, bool emoji)
     return emoji ? g_fb[i].emoji : g_fb[i].hebrew;
 }
 
+/* Hebrew/emoji data-script fallback faces: up to FB_MAX entries x 2 scripts,
+ * never evicted. Counted in ui_shell_font_cache_live() so the Phase 0 gate
+ * sees the full live tiny_ttf count (audit B2 / M6). */
+static int font_fallback_live(void)
+{
+    int n = 0;
+    for (int i = 0; i < g_fb_n; i++) {
+        if (g_fb[i].hebrew) n++;
+        if (g_fb[i].emoji)  n++;
+    }
+    return n;
+}
+
 /* Attach the chain to a primary face. `builtin` is the Montserrat pointer
  * load_font() may have returned; it lives in rodata and must never be
  * written to, so a missing TTF simply leaves that face unchained. */
@@ -1474,6 +1530,7 @@ static struct {
     lv_font_t *font;
     uint8_t    face;
     uint8_t    px;
+    uint8_t    heap;   /* 1 = allocated by ui_port_font: evictable via tiny_ttf */
     uint32_t   last_used_seq;
 } g_font_cache[FONT_CACHE_MAX];
 static int g_font_cache_n = 0;
@@ -1507,16 +1564,39 @@ static void font_cache_evict(void)
     }
     if (victim < 0) return;      /* everything is bound: leave the slot in place */
     lv_font_t *dead = g_font_cache[victim].font;
+    /* Audit B2: eviction must only ever see heap TTF faces. Builtins are
+     * never inserted (role_face), so reaching this line with a static
+     * descriptor is a hard bug, not a recoverable state. */
+    if (!g_font_cache[victim].heap || dead == &body_m_copy) {
+        fprintf(stderr, "ui_shell: font cache evict: static face %p reached "
+                "eviction — bug\n", (const void *)dead);
+        abort();
+    }
     g_font_cache[victim] = g_font_cache[--g_font_cache_n];
     /* The dead face is a tiny_ttf allocation: free it. (The baked
      * Pixelify descriptor is never in the cache.) */
     lv_tiny_ttf_destroy(dead);
 }
 
-/* Live cached faces, for the host test (test_mem_budget_and_font_lru). */
+/* Live font faces, for the host test (test_mem_budget_and_font_lru): the
+ * 8-slot LRU plus the Hebrew/emoji fallback table (audit B2 / M6). */
 int ui_shell_font_cache_live(void)
 {
-    return g_font_cache_n;
+    return g_font_cache_n + font_fallback_live();
+}
+
+/* How many pages have been constructed so far (the Phase 1 lazy-build
+ * accessor): the boot path owns CHATLIST + HOME; everything else builds on
+ * first show. */
+int ui_shell_built_page_count(void)
+{
+    int n = 0;
+    for (int s = 0; s < UI_PAGE_COUNT; s++) {
+        if (page_roots[s]) {
+            n++;
+        }
+    }
+    return n;
 }
 
 static const lv_font_t *role_builtin(ui_font_role_t role)
@@ -1553,9 +1633,17 @@ static lv_font_t *role_face(ui_font_role_t role, uint8_t face, uint8_t px)
     if (!f) {
         return NULL;
     }
-    if (f != &body_m_copy) {
-        chain_fallbacks(f, role_builtin(role), px);
+
+    /* Only heap-loaded TTF faces may enter the LRU cache. Anything else —
+     * the baked Pixelify descriptor (shared .rodata-adjacent bitmaps) or the
+     * Montserrat fallback load_font() returns when the TTF is missing — lives
+     * in static memory and must never reach font_cache_evict(), which calls
+     * lv_tiny_ttf_destroy() on it (audit B2). */
+    bool heap_face = (f != &body_m_copy && f != (const lv_font_t *)role_builtin(role));
+    if (!heap_face) {
+        return f;
     }
+    chain_fallbacks(f, role_builtin(role), px);
 
     if (g_font_cache_n >= FONT_CACHE_MAX) {
         font_cache_evict();
@@ -1569,6 +1657,7 @@ static lv_font_t *role_face(ui_font_role_t role, uint8_t face, uint8_t px)
     g_font_cache[g_font_cache_n].font = f;
     g_font_cache[g_font_cache_n].face = face;
     g_font_cache[g_font_cache_n].px   = px;
+    g_font_cache[g_font_cache_n].heap = 1;
     g_font_cache[g_font_cache_n].last_used_seq = ++g_font_cache_seq;
     g_font_cache_n++;
     return f;
@@ -1746,37 +1835,26 @@ int ui_shell_init(void)
     lv_obj_set_style_bg_opa(content_area, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(content_area, 0, 0);
 
-    /* Build every page in table order (CHATLIST first — the menu's unread
-     * badge reads the chat list). A page that failed to build must be
-     * reported here, not crash the first time it is shown. */
+    /* Lazy page build (item 3): only the boot path is eager — the chat
+     * list feeds HOME's unread badge, so it goes first; everything else
+     * builds on first show, inside ui_shell_show_screen(). A page that
+     * fails to build is reported at build time (here or on first show),
+     * not discovered by a crash. */
     if (!pages_selfcheck()) {
         return -1;
     }
-    for (int s = 0; s < UI_PAGE_COUNT; s++) {
-        const ui_page_t *pg = ui_pages[s];
-        if (!pg || !pg->build) {
-            page_roots[s] = NULL;
-            continue;
+    {
+        const ui_page_t *boot = ui_pages[UI_SCREEN_CHATLIST];
+        if (boot) {
+            page_roots[UI_SCREEN_CHATLIST] = build_page(boot);
         }
-        page_roots[s] = pg->build();
-    }
-    for (int s = 0; s < UI_PAGE_COUNT; s++) {
-        if (!page_roots[s]) {
-            printf("ui_shell: page '%s' failed to build\n",
-                   ui_pages[s] ? ui_pages[s]->name : "(null)");
+        boot = ui_pages[UI_SCREEN_HOME];
+        if (boot) {
+            page_roots[UI_SCREEN_HOME] = build_page(boot);
+        }
+        if (!page_roots[UI_SCREEN_CHATLIST] || !page_roots[UI_SCREEN_HOME]) {
+            printf("ui_shell: boot page failed to build\n");
             return -1;
-        }
-    }
-
-    /* Touch on a row = select + activate (spec §1, issue #13): one shared
-     * callback for every list page; the shell decides what activation means. */
-    for (int s = 0; s < UI_PAGE_COUNT; s++) {
-        const ui_page_t *pg = ui_pages[s];
-        if (pg && pg->list) {
-            list_page_t *p = pg->list();
-            if (p) {
-                ui_list_set_activate_cb(p, ui_shell_row_tap);
-            }
         }
     }
 
@@ -1845,9 +1923,14 @@ static void appearance_apply(void)
     ui_menu_restyle();      /* the shared list renderer */
     ui_sidebar_restyle();   /* the options panel         */
     ui_quick_restyle();     /* the quick-actions sheet    */
+    ui_chatview_restyle();  /* no-op until CONV is built; restyles compose */
+    ui_compose_restyle();   /* covers standalone compose builds in tests   */
+    ui_dial_restyle();      /* no-op until DIAL is built                   */
     for (int s = 0; s < UI_PAGE_COUNT; s++) {
         const ui_page_t *pg = ui_pages[s];
-        if (pg && pg->restyle) {
+        /* Lazy build: only built pages restyle; an unbuilt page wears the
+         * live theme at first show. */
+        if (pg && pg->restyle && page_roots[s]) {
             pg->restyle();
         }
     }
@@ -1863,7 +1946,7 @@ static void relayout_all(void)
     ui_sidebar_relayout();  /* the options panel        */
     for (int s = 0; s < UI_PAGE_COUNT; s++) {
         const ui_page_t *pg = ui_pages[s];
-        if (pg && pg->relayout) {
+        if (pg && pg->relayout && page_roots[s]) {
             pg->relayout();
         }
     }
@@ -2069,4 +2152,11 @@ void ui_shell_test_key(hal_key_t key, uint32_t held_ms)
 void ui_shell_test_pull_down(void)
 {
     page_vswipe(1, 0);
+}
+
+/* Force every font load to fail (audit B2): the load_font() fallback path.
+ * Never called on the device. */
+void ui_shell_test_font_fail(bool fail)
+{
+    g_test_font_fail = fail;
 }
