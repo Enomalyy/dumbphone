@@ -94,12 +94,16 @@
  * too (its first render fills the tiny_ttf cache). Everything else
  * allocating is a steady-state leak and fails the render.
  *
- * The monitor is armed by the shot path AFTER the scene has settled (the
- * boot ticks and the first-render-of-a-freshly-opened-page ticks are not
- * steady state), so the probe only watches idle steady frames. In the
- * ordinary frame loop the monitor is armed from boot and the report is
- * printed at shutdown for telemetry; the hard gate lives in the shot path
- * (and in test_host), where every scene is reproducible.
+ * The monitor is armed by the shot path right before the first injected
+ * key (after the one-time boot settle), so it observes every tick of the
+ * scene: screen pushes, cycle/key/swipe/tap injection ticks and idle ticks
+ * alike. The gate excludes only ticks that build a first-visit lazy page
+ * (page-count rise) and the one tick that presents a freshly built page.
+ * Input injection is not an exclusion — a pooled-widget path that allocates
+ * per keypress is exactly what the gate must see. Boot ticks (the one-time
+ * render of the boot pages) are excluded by the arm point, which is the
+ * one-time-init boundary rather than a per-scene judgment. The ordinary
+ * frame loop arms it report-only at boot for shutdown telemetry.
  */
 static bool steady_armed;
 static uint32_t g_steady_allocs;        /* allocs in steady ticks */
@@ -919,7 +923,12 @@ int main(int argc, char **argv)
     }
 
     if (shot_path || shot_win_path) {
+        /* Boot settle: the render of the boot pages (HOME + CHATLIST,
+         * built in ui_shell_init) is one-time init, not steady state.
+         * The monitor arms right before the first injected key — every
+         * tick from there on counts, including input-injection ticks. */
         settle(frames);
+        steady_arm();
 
         if (screen) {
             /* The page registry (spec §16.3) is the single source of the
@@ -1015,26 +1024,15 @@ int main(int argc, char **argv)
             printf("[main] wrote %s (window)\n", shot_win_path);
         }
 
-        /* Steady-state gate (Phase 1, item 3): everything has settled.
-         * Give the UI thread a couple of extra ticks to flush the pending
-         * render, then arm the monitor and count only the idle steady
-         * frames — the frame is already written, and the failure is
-         * reported loudly after the join. */
+        /* Let the UI thread flush the pending render, then quit and
+         * report. The verdict (per-scene ceiling from docs/constraints.json)
+         * is golden.sh's job — this binary reports the counts. */
         settle(2);
-        steady_arm();
-        settle(3);
 
         ui_shell_request_quit();
         pthread_join(ui, NULL);
         hal_display_shutdown();
         steady_report();
-        if (g_steady_allocs > 0) {
-            fprintf(stderr, "[frame-allocs] FAIL: %u allocation(s) in "
-                    "steady-state frame(s) (%u steady ticks, %u offending)\n",
-                    (unsigned)g_steady_allocs, (unsigned)g_steady_ticks,
-                    (unsigned)g_steady_alloc_ticks);
-            return 1;
-        }
         return 0;
     }
 

@@ -28,11 +28,14 @@
 # The steady-state allocation contract (Phase 1, item 3): every scene is also
 # checked for steady-state frame allocations. The render binary prints a
 # machine-readable `[frame-allocs] steady-state allocs=N (steady ticks=S,
-# alloc ticks=T, first-visit lazy ticks=V)` line on stderr and exits 1 when
-# N > 0 after the frame is written. The render below is therefore
-# doubly checked — pixels against the committed frame AND no steady-state
-# allocation — and a scene that regresses the budget fails the gate with
-# the count in its message, not with a bare "render failed".
+# alloc ticks=T, first-visit lazy ticks=V)` line on stderr and every tick
+# that is neither a first-visit lazy-build tick nor the one tick presenting
+# a freshly built page must count toward it. The per-scene ceiling lives in
+# docs/constraints.json ("steady_state_max_frame_allocs_by_scene") — a scene
+# that exceeds its ceiling, or that is missing from the table, fails the
+# gate with the count + ceiling in its message, not with a bare "render
+# failed". The render below is therefore doubly checked — pixels against
+# the committed frame AND allocation against the per-scene ceiling.
 #
 # `check` never touches ../screenshots/ — renders go to a temp dir. It also
 # fails if a committed frame has no recipe here (except the documented
@@ -87,6 +90,20 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$SCENES"
 n=${#frames[@]}
 
+# The per-scene steady-state allocation ceilings (docs/constraints.json,
+# "steady_state_max_frame_allocs_by_scene") — loaded once, keyed by scene
+# name. A scene missing from this table fails the gate.
+declare -A ceilings=()
+while IFS=$'\x01' read -r k v; do
+    ceilings["$k"]="$v"
+done < <(python3 - "$FW_DIR/../docs/constraints.json" <<'PY'
+import json, sys
+cons = json.load(open(sys.argv[1]))
+for k, v in cons.get('steady_state_max_frame_allocs_by_scene', {}).get('value', {}).items():
+    print(f"{k}\x01{v}")
+PY
+)
+
 # Seed every render with its own store and the pinned chat data (see the
 # header): a recipe that names no --data is rendered from the sample fixture.
 render_one() {
@@ -125,16 +142,27 @@ for ((i = 0; i < n; i++)); do
     ref="$SHOTS/$frame.png"
     ppm="$tmp/f$i.ppm"
 
-    # The machine-readable steady-state line, if the binary printed one. A
-    # nonzero count is a gate failure even if the render exited 0.
+    # The machine-readable steady-state line, if the binary printed one.
+    # The per-scene ceiling (docs/constraints.json,
+    # steady_state_max_frame_allocs_by_scene) is the hard contract: the
+    # scene must not allocate more than its ceiling-or-zero, and the scene
+    # must be in the table.
     steady=""
     if [ -f "$tmp/err-$i" ]; then
         steady=$(grep -o '\[frame-allocs\] steady-state allocs=[0-9]*' "$tmp/err-$i" | tail -1 | sed 's/.*=//')
     fi
-    if [ -n "$steady" ] && [ "$steady" != "0" ]; then
-        echo "FAIL $frame: steady-state allocs=$steady" >&2
-        fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(frame-allocs)"
-        continue
+    if [ -n "$steady" ]; then
+        ceiling=${ceilings[$frame]:-MISSING}
+        if [ "$ceiling" = "MISSING" ]; then
+            echo "FAIL $frame: steady-state allocs=$steady — no ceiling in docs/constraints.json (steady_state_max_frame_allocs_by_scene)" >&2
+            fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(frame-allocs)"
+            continue
+        fi
+        if [ "$steady" -gt "$ceiling" ]; then
+            echo "FAIL $frame: steady-state allocs=$steady exceeds ceiling=$ceiling (steady_state_max_frame_allocs_by_scene)" >&2
+            fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(frame-allocs)"
+            continue
+        fi
     fi
 
     if [ -f "$tmp/fail-$i" ] || [ ! -f "$ppm" ]; then
