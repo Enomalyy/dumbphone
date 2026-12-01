@@ -50,10 +50,13 @@ void ui_typing_apply_language(void)
      * the choice changes, drop whatever is in use — bound or mapped — so
      * ui_typing_dict() re-opens the new partition (or reports none). This
      * holds before the engine has started too: a seed then opens for the
-     * NEW language. */
+     * NEW language. The "already tried" marker is cleared with the pointer:
+     * a stale marker alone would make the next ui_typing_dict() skip the
+     * fresh open — and, with the partition now mapped, return NULL forever. */
     if (g_dict_p && g_dict_lang != model_settings()->keyboard_lang) {
         g_dict_p = NULL;
         g_dict_lang = -1;
+        g_tried_label[0] = '\0';
     }
 }
 
@@ -88,4 +91,7 @@ void ui_typing_set_dict(const t9_dict_t *dict)
 {
     g_dict_p = dict;
     g_dict_lang = dict ? model_settings()->keyboard_lang : -1;
+    if (!dict) {
+        g_tried_label[0] = '\0';
+    }
 }

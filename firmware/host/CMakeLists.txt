@@ -124,6 +124,7 @@ add_executable(dumbphone-desktop
 
 target_include_directories(dumbphone-desktop PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${DP_CONSTRAINTS_GEN_DIR}
     ${SDL2_INCLUDE_DIR}
     ${JPEG_INCLUDE_DIR}
 )
@@ -172,6 +173,11 @@ target_include_directories(test-host PRIVATE ${DP_CONSTRAINTS_GEN_DIR})
 target_compile_definitions(test-host PRIVATE
     T9_TEST_DICT="${FW_DIR}/build-host/t9_sample.base"
     T9_TEST_DICT_HE="${FW_DIR}/build-host/t9_sample_he.base"
+    # The partition mapper reads these as its t9_dict / t9_dict_he partitions:
+    # the fixture blobs, so the contract runs on a fresh clone. The desktop
+    # binary keeps the real blob paths (t9_dict_en/t9_dict_he.base).
+    T9_DICT_EN_PATH="${FW_DIR}/build-host/t9_sample.base"
+    T9_DICT_HE_PATH="${FW_DIR}/build-host/t9_sample_he.base"
     CHAT_DATA_PATH="${CMAKE_CURRENT_SOURCE_DIR}/data/chats.json"
     CHAT_SAMPLE_PATH="${FW_DIR}/fixtures/chats.sample.json")
 

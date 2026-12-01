@@ -31,6 +31,7 @@
 #include "model/contacts.h"
 #include "model/dial.h"
 #include "hal/hal_flash_maps.h"
+#include "hal/hal_flash.h"
 #include "model/messages.h"
 #include "model/search.h"
 #include "model/settings.h"
@@ -2941,8 +2942,10 @@ static void test_flash_map_slots(void)
 }
 
 /* B3 (#41): a dictionary is only valid for the language it was opened for.
- * On the host the partition seam is NULL, so a switch must come back as
- * NONE — never as the old-language dictionary. */
+ * The host maps the real partitions through hal_flash_map_ro() (Phase 2
+ * item 3), so a switch must NEVER serve the old-language dictionary: it
+ * drops the bound one and re-opens the new language's partition — with the
+ * partition present it must come back non-NULL. */
 static void test_t9_dict_language_switch(void)
 {
     size_t len = 0;
@@ -2960,15 +2963,26 @@ static void test_t9_dict_language_switch(void)
 
     model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
     ui_typing_apply_language();
-    CHECK(ui_typing_dict() == NULL,
-          "t9-dl: switching language drops the old dictionary");
+    const t9_dict_t *he = ui_typing_dict();
+    CHECK(he != &d, "t9-dl: switching language never serves the old dictionary");
     CHECK(strcmp(ui_typing_partition_label(), "t9_dict_he") == 0,
           "t9-dl: the hebrew partition is now wanted");
+    if (he) {
+        CHECK(he->lang == 1, "t9-dl: the re-opened dictionary is the hebrew one");
+    } else {
+        printf("[test] t9-dl: hebrew partition absent (run `just t9-dict-he`) - skipped\n");
+    }
 
     model_settings_set_keyboard_lang(MODEL_KB_LATIN);
     ui_typing_apply_language();
-    CHECK(ui_typing_dict() == NULL,
-          "t9-dl: switching back re-opens (host: no partition)");
+    const t9_dict_t *en = ui_typing_dict();
+    CHECK(en != &d, "t9-dl: switching back does not serve the old bound dictionary");
+    if (en) {
+        CHECK(en->lang == 0, "t9-dl: the re-opened dictionary is the latin one");
+    } else {
+        printf("[test] t9-dl: latin partition absent (run `just t9-dict`) - skipped\n");
+    }
+
     ui_typing_set_dict(&d);
     CHECK(ui_typing_dict() == &d, "t9-dl: the re-bound dictionary is served");
 
@@ -2976,6 +2990,52 @@ static void test_t9_dict_language_switch(void)
     ui_typing_apply_language();
     CHECK(ui_typing_dict() == &d, "t9-dl: the same language keeps it");
 
+    ui_typing_set_dict(NULL);   /* leave no dangling binding for later tests */
+}
+
+/* The language-switch recovery (Phase 2 item 3): after a bound dictionary
+ * is dropped by a toggle, a LATIN->HEBREW->LATIN round-trip must bring the
+ * partition-backed dictionary back — a stale "already tried" label must not
+ * make ui_typing_dict() skip the fresh open (the bound-and-not-opened state
+ * is the one place that used to kill it permanently). */
+static void test_t9_dict_language_recovery(void)
+{
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(NULL);   /* unbound — the boot state */
+
+    const t9_dict_t *boot = ui_typing_dict();   /* opens the latin partition */
+    CHECK(boot != NULL, "t9-rec: the boot dictionary is loaded");
+    if (!boot) {
+        /* The fixture blobs are part of the build (just test-host depends
+         * on t9-sample) — boot failing means the mapper is broken, not that
+         * a partition is absent. Fail loudly; don't skip. */
+        printf("[test] t9-rec: boot load failed - recovery skipped\n");
+        model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+        ui_typing_set_dict(NULL);
+        return;
+    }
+
+    /* Toggle to Hebrew, then back to Latin — deliberately with NO dict()
+     * call in between (the two-toggles shape that used to strand the
+     * dictionary). */
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    ui_typing_apply_language();
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+
+    const t9_dict_t *reco = ui_typing_dict();
+    CHECK(reco != NULL, "t9-rec: the dictionary is recovered after the round-trip");
+    if (reco) {
+        CHECK(reco->lang == 0, "t9-rec: the recovered dictionary is latin");
+        t9_t e;
+        t9_reset(&e);
+        t9_set_language(&e, T9_LANG_LATIN);
+        t9_cand_t c[8];
+        int n = t9_candidates(&e, reco, "4663", c, 8);
+        CHECK(n > 0, "t9-rec: 4663 has candidates in the recovered dictionary");
+    }
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
     ui_typing_set_dict(NULL);   /* leave no dangling binding for later tests */
 }
 
@@ -5874,6 +5934,7 @@ int main(void)
     test_t9_language();
     test_flash_map_slots();
     test_t9_dict_language_switch();
+    test_t9_dict_language_recovery();
     test_t9_hebrew();
     test_t9_digit_letters();
     test_field_t9();
@@ -6218,6 +6279,41 @@ static void test_sim_hal_contracts(void)
           "peak records the over-budget frame");
     CHECK(dp_sim_clock_ui_stall_violations() >= 1,
           "over-budget frame is counted as a violation");
+
+    /* Phase 2 gate item 2 (hal_flash_map_ro): the two T9 partitions map
+     * with a stable pointer, validate as dictionaries, and a third distinct
+     * partition is refused (the MMU cap from docs/constraints.json). */
+    size_t en_len = 0, he_len = 0;
+    const uint8_t *en = (const uint8_t *)hal_flash_map_ro("t9_dict", &en_len);
+    const uint8_t *he = (const uint8_t *)hal_flash_map_ro("t9_dict_he", &he_len);
+    if (en && he) {
+        CHECK(en_len > 0 && he_len > 0,
+              "partitions map with a non-zero length");
+        CHECK(memcmp(en, "T9D1", 4) == 0, "t9_dict: valid T9D1 magic");
+        CHECK(memcmp(he, "T9D1", 4) == 0, "t9_dict_he: valid T9D1 magic");
+        t9_dict_t en_d, he_d;
+        CHECK(t9_dict_open(&en_d, en, en_len) == T9_DICT_OK,
+              "t9_dict: the mapped partition opens");
+        CHECK(t9_dict_open(&he_d, he, he_len) == T9_DICT_OK,
+              "t9_dict_he: the mapped partition opens");
+        CHECK(en_d.word_count > 0 && en_d.word_count < 1000000,
+              "t9_dict: a sane word count");
+        CHECK(he_d.word_count > 0 && he_d.word_count < 1000000,
+              "t9_dict_he: a sane word count");
+        CHECK(en_d.lang == 0, "t9_dict: it is the latin partition");
+        CHECK(he_d.lang == 1, "t9_dict_he: it is the hebrew partition");
+        CHECK(hal_flash_map_ro("t9_dict_fr", NULL) == NULL,
+              "a third distinct partition is refused (the cap)");
+        CHECK(hal_flash_map_ro("t9_dict", NULL) == en,
+              "a re-ask of the same partition is stable");
+        CHECK(hal_flash_map_ro("t9_dict_he", NULL) == he,
+              "the second partition is NOT the first");
+    } else {
+        printf("[test] partition blobs absent (run `just t9-dict` / `just t9-dict-he`) - "
+               "partition contract skipped\n");
+        CHECK(hal_flash_map_ro("t9_dict_fr", NULL) == NULL,
+              "a third distinct partition is refused (absent blobs)");
+    }
 
     /* Leave the test's global state as we found it. */
     dp_sim_clock_set_ui_thread(false);

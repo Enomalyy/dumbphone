@@ -115,8 +115,16 @@ render_one() {
     *) flags="$flags --data $FW_DIR/fixtures/chats.sample.json" ;;
     esac
     mkdir -p "$tmp/store-$idx"
+    # The typing-hint frames are committed against the pinned fixture blob
+    # (t9_sample.base / t9_sample_he.base), so the shot path must NEVER
+    # read the machine's own real dictionary (build-host/t9_dict_en.base) —
+    # that would make a render irreproducible from a clean clone. Pin the
+    # mapper's backing paths to the fixture; the gate itself rebuilds them.
     # shellcheck disable=SC2086  # flags are verbatim CLI words from scenes.txt
-    if ! DP_DATA_DIR="$tmp/store-$idx" "$BIN" $shot_flag "$tmp/f$idx.ppm" \
+    if ! DP_DATA_DIR="$tmp/store-$idx" \
+         DP_DICT_EN_PATH="$FW_DIR/build-host/t9_sample.base" \
+         DP_DICT_HE_PATH="$FW_DIR/build-host/t9_sample_he.base" \
+         "$BIN" $shot_flag "$tmp/f$idx.ppm" \
          $flags --no-server >/dev/null 2>"$tmp/err-$idx"; then
         tail -3 "$tmp/err-$idx" > "$tmp/fail-$idx" 2>/dev/null || true
     fi

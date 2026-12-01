@@ -40,8 +40,9 @@ void ui_typing_set_dict(const t9_dict_t *dict);
  * overlay: the learned words are language-independent entries. */
 void ui_typing_apply_language(void);
 
-/* What ui_typing_dict() should map on a target with flash ("" when the
- * preference is Latin, "t9_dict_he" when Hebrew). Exposed for the tests. */
+/* The partition label ui_typing_dict() should map on a target with flash:
+ * "t9_dict" when the preference is Latin, "t9_dict_he" when Hebrew.
+ * Exposed for the tests. */
 const char *ui_typing_partition_label(void);
 
 #ifdef __cplusplus

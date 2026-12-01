@@ -70,6 +70,7 @@
 #include "model/transport.h"
 #include "ui/ui_field.h"
 #include "ui/ui_fieldlab.h"
+#include "ui/ui_typing.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_pages.h"
 #include "ui/ui_settings.h"
@@ -663,34 +664,51 @@ int main(int argc, char **argv)
      * the number; the demo's dim overlay reads it back. */
     hal_display_set_backlight(model_settings()->brightness);
 
-    /* The T9 base dictionary (#34 P1b). On the device ui_fieldlab.c maps the
-     * `t9_dict` flash partition; the simulator has no partition table, so it
-     * reads the sample blob the build produced (`just t9-sample`,
-     * T9_SAMPLE_PATH). Missing blob = the field runs overlay-only, which is
-     * still usable — say so once, then get on with it. */
+    /* The T9 base dictionary (#34 P1b). Host, WASM and device all reach it
+     * through hal_flash_map_ro() (the partition mapper — the simulator has
+     * no partition table, so the backing is the build's dictionary image).
+     * Only when the partition is GENUINELY ABSENT (the image was never
+     * built) does host fall back to the sample blob the build produced
+     * (`just t9-sample`, T9_SAMPLE_PATH): the field then still runs
+     * dictionary-backed, say so once, then get on with it. Missing sample
+     * blob too = the field runs overlay-only, also say so once. */
     {
-        static t9_dict_t t9_sample_dict;
-        static uint8_t  *t9_sample_bytes;
-        FILE *fp = fopen(T9_SAMPLE_PATH, "rb");
-        if (fp) {
-            fseek(fp, 0, SEEK_END);
-            long sz = ftell(fp);
-            fseek(fp, 0, SEEK_SET);
-            if (sz > 0 && (t9_sample_bytes = malloc((size_t)sz)) != NULL &&
-                fread(t9_sample_bytes, 1, (size_t)sz, fp) == (size_t)sz &&
-                t9_dict_open(&t9_sample_dict, t9_sample_bytes,
-                             (size_t)sz) == T9_DICT_OK) {
-                ui_fieldlab_set_dict(&t9_sample_dict);
-                printf("[main] t9: sample dictionary, %lu words\n",
-                       (unsigned long)t9_sample_dict.word_count);
-            } else {
-                printf("[main] t9: sample blob at %s is not a dictionary\n",
-                       T9_SAMPLE_PATH);
-            }
-            fclose(fp);
+        static t9_dict_t t9_dict_primary;
+        const char *partition = ui_typing_partition_label();
+        if (t9_dict_open_partition(&t9_dict_primary, partition) == T9_DICT_OK) {
+            ui_fieldlab_set_dict(&t9_dict_primary);
+            printf("[main] t9: %s partition, %lu words\n",
+                   partition, (unsigned long)t9_dict_primary.word_count);
         } else {
-            printf("[main] t9: no sample blob (run `just t9-sample`); the "
-                   "field runs overlay-only\n");
+#if defined(__EMSCRIPTEN__)
+            printf("[main] t9: partition %s absent; the field runs overlay-only\n",
+                   partition);
+#else
+            static uint8_t *t9_sample_bytes;
+            FILE *fp = fopen(T9_SAMPLE_PATH, "rb");
+            if (fp) {
+                fseek(fp, 0, SEEK_END);
+                long sz = ftell(fp);
+                fseek(fp, 0, SEEK_SET);
+                if (sz > 0 && (t9_sample_bytes = malloc((size_t)sz)) != NULL &&
+                    fread(t9_sample_bytes, 1, (size_t)sz, fp) == (size_t)sz &&
+                    t9_dict_open(&t9_dict_primary, t9_sample_bytes,
+                                 (size_t)sz) == T9_DICT_OK) {
+                    ui_fieldlab_set_dict(&t9_dict_primary);
+                    printf("[main] t9: %s absent; sample-blob fallback, %lu words\n",
+                           partition, (unsigned long)t9_dict_primary.word_count);
+                } else {
+                    printf("[main] t9: %s absent and the sample blob at %s is "
+                           "not a dictionary\n",
+                           partition, T9_SAMPLE_PATH);
+                }
+                fclose(fp);
+            } else {
+                printf("[main] t9: partition %s absent and no sample blob "
+                       "(run `just t9-sample`); the field runs overlay-only\n",
+                       partition);
+            }
+#endif
         }
     }
 

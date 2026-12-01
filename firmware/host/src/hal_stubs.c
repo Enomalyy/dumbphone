@@ -8,10 +8,16 @@
  */
 
 #include <errno.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <sys/stat.h>
+#if !defined(__EMSCRIPTEN__)
+#include <fcntl.h>
+#include <sys/mman.h>
+#endif
 
 #include "hal/hal_audio.h"
 #include "hal/hal_flash.h"
@@ -19,16 +25,155 @@
 #include "hal/hal_storage.h"
 #include "storage_device.h"
 #include "dp_sim_clock.h"
+#include "dp_constraints.h"   /* generated from docs/constraints.json */
 
-/* ---- flash (stub) --------------------------------------------------
- * There is no partition table on the host: the T9 dictionary image is a file
- * (fixtures/t9_sample.base or a build artefact) opened by the caller. */
+/* ---- flash (partition mapper) --------------------------------------
+ * A 2-slot read-only partition mapper mirroring the device side
+ * (hal/esp32s3/hal_flash_esp32.c + hal/hal_flash_maps.c): the label-keyed
+ * slot table, the free-slot rule and the third-distinct-partition refusal.
+ * The slot count is the MMU cap from docs/constraints.json
+ * (DP_CONSTRAINT_MMU_MAX_MAPPED_PARTITIONS); do not re-hardcode a second copy
+ * here.
+ *
+ * On the host the backing is an mmap()'d file image (process-lifetime, like
+ * the device — no unmap); under Emscripten the backing is a malloc'd buffer
+ * read from the preloaded MEMFS path (the same blob the browser build
+ * preloads, /t9_dict.base and /t9_dict_he.base). */
+
+#if defined(__EMSCRIPTEN__)
+#define T9_DICT_EN_PATH "/t9_dict.base"
+#define T9_DICT_HE_PATH "/t9_dict_he.base"
+#else
+#ifndef T9_DICT_EN_PATH
+#define T9_DICT_EN_PATH "build-host/t9_dict_en.base"
+#endif
+#ifndef T9_DICT_HE_PATH
+#define T9_DICT_HE_PATH "build-host/t9_dict_he.base"
+#endif
+#endif
+
+/* The backing path of a known partition. An env override exists for one
+ * purpose: golden.sh pins the rendered fixture (t9_sample.base) so the
+ * committed frames stay reproducible from a clean clone — the machine's
+ * own real blob (or a missing one) must never leak into the gate. The
+ * browser builds the same image; it has no env, so it always uses the
+ * compiled-in default (the preloaded MEMFS path). */
+static const char *partition_path(const char *label)
+{
+    if (strcmp(label, "t9_dict") == 0) {
+        const char *v = getenv("DP_DICT_EN_PATH");
+        return (v && *v) ? v : T9_DICT_EN_PATH;
+    }
+    if (strcmp(label, "t9_dict_he") == 0) {
+        const char *v = getenv("DP_DICT_HE_PATH");
+        return (v && *v) ? v : T9_DICT_HE_PATH;
+    }
+    return NULL;
+}
+
+/* On the host the backing is mmap()'d (zero-copy, the device's own shape);
+ * under Emscripten mmap is unavailable, so read the MEMFS file into a buffer. */
+#if defined(__EMSCRIPTEN__)
+static const void *partition_load(const char *path, size_t *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz <= 0 || fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    uint8_t *buf = malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) {
+        free(buf);
+        return NULL;
+    }
+    *out_len = (size_t)sz;
+    return buf;
+}
+#else
+static const void *partition_load(const char *path, size_t *out_len)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return NULL;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        close(fd);
+        return NULL;
+    }
+    size_t len = (size_t)st.st_size;
+    void *p = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (p == MAP_FAILED) {
+        return NULL;
+    }
+    *out_len = len;
+    return p;
+}
+#endif
+
+static struct {
+    const char *label;
+    const void *ptr;
+    size_t len;
+} s_slots[DP_CONSTRAINT_MMU_MAX_MAPPED_PARTITIONS];
 
 const void *hal_flash_map_ro(const char *partition_label, size_t *out_len)
 {
-    (void)partition_label;
-    (void)out_len;
-    return NULL;
+    if (!partition_label) {
+        return NULL;
+    }
+    /* Stable re-ask: the slot table never un-maps (commit-lifetime, like the device). */
+    for (unsigned i = 0; i < DP_CONSTRAINT_MMU_MAX_MAPPED_PARTITIONS; i++) {
+        if (s_slots[i].label && strcmp(s_slots[i].label, partition_label) == 0) {
+            if (out_len) {
+                *out_len = s_slots[i].len;
+            }
+            return s_slots[i].ptr;
+        }
+    }
+    /* Find the path for the label; unknown labels are refused immediately. */
+    const char *path = partition_path(partition_label);
+    if (!path) {
+        return NULL;
+    }
+    /* Free slot, or the third distinct partition is refused. */
+    unsigned slot = DP_CONSTRAINT_MMU_MAX_MAPPED_PARTITIONS;
+    for (unsigned i = 0; i < DP_CONSTRAINT_MMU_MAX_MAPPED_PARTITIONS; i++) {
+        if (!s_slots[i].label) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot >= DP_CONSTRAINT_MMU_MAX_MAPPED_PARTITIONS) {
+        return NULL;
+    }
+    size_t len = 0;
+    const void *p = partition_load(path, &len);
+    if (!p) {
+        return NULL;
+    }
+    s_slots[slot].label = partition_label;
+    s_slots[slot].ptr = p;
+    s_slots[slot].len = len;
+    if (out_len) {
+        *out_len = len;
+    }
+    return p;
 }
 
 /* ---- net (stub) --------------------------------------------------- */
