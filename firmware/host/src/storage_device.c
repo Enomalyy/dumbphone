@@ -7,7 +7,9 @@
  *
  *  - capacities per volume (flash = the user partition, 16 MB default from
  *    the #35 partition table; SD = 32 GB sparse file default, overridable),
- *  - a write latency knob (per-write usleep) so a slow device can be seen,
+ *  - a costed virtual I/O latency clock (dp_sim_clock) so flash/SD reads and
+ *    writes are charged deterministically instead of hiding behind a flat
+ *    per-write usleep,
  *  - SD presence, runtime-toggleable (eject/insert),
  *  - wear counts + free space, readable for the diagnostics page.
  *
@@ -16,6 +18,7 @@
  */
 
 #include "storage_device.h"
+#include "dp_sim_clock.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -24,14 +27,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
 #include <stdlib.h>
 
 static uint64_t s_flash_cap = 16ULL * 1024 * 1024;   /* 16 MB default */
 static uint64_t s_sd_cap = 32ULL * 1024 * 1024 * 1024ULL;  /* 32 GB default */
 static int      s_sd_present = 1;
-static uint32_t s_write_latency_ms = 2;
 static uint64_t s_total_writes = 0;
 static uint64_t s_over_cap_writes = 0;
 static char     s_dir[512] = "data";
@@ -47,7 +47,7 @@ void storage_device_set_config(uint64_t flash_bytes, uint64_t sd_bytes,
     if (sd_bytes > 0) s_sd_cap = sd_bytes;
     else s_sd_cap = 32ULL * 1024 * 1024 * 1024ULL;
     s_sd_present = sd_present ? 1 : 0;
-    s_write_latency_ms = write_latency_ms;
+    (void)write_latency_ms;   /* retired: dp_sim_clock replaces the usleep knob */
     /* A NULL/empty dir restores the default root (tests use it to undo their
      * own directory so later tests see the stock device). */
     if (dir && *dir) {
@@ -161,10 +161,10 @@ uint64_t storage_device_over_cap_events(void) { return s_over_cap_writes; }
  * hidden by a fast path. */
 void storage_device_tick_write(bool is_sd, size_t len)
 {
-    (void)len;
-    if (s_write_latency_ms > 0) {
-        usleep((useconds_t)s_write_latency_ms * 1000ULL);
-    }
+    /* Charge the virtual clock instead of sleeping: the frame stall is
+     * modelled per tier, not hidden behind a flat usleep. */
+    dp_sim_clock_charge_io(is_sd ? DP_TIER_SD : DP_TIER_FLASH, true, len,
+                           dp_sim_clock_ui_thread_active());
     s_total_writes++;
     if (is_sd && !s_sd_present) {
         s_over_cap_writes++;   /* an ejected card is the worst write */

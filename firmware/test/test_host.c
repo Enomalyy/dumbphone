@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include "../host/src/storage_device.h"
+#include "../host/include/dp_sim_clock.h"
 
 #include "hal/hal_display.h"
 #include "hal/hal_gram.h"
@@ -5364,6 +5365,7 @@ static void test_storage_device_cap(void);
 static void test_storage_device_sd(void);
 static void test_storage_device_full(void);
 static void test_storage_device_sd_sparse(void);
+static void test_sim_hal_contracts(void);
 
 #if !__has_feature(address_sanitizer)
 /* Phase 0 gate (roadmap §4, Work Item 7/Gate + audit M5): cycle all 23 screens
@@ -5817,6 +5819,7 @@ int main(void)
     test_storage_device_sd();
     test_storage_device_full();
     test_storage_device_sd_sparse();
+    test_sim_hal_contracts();
     test_dp_mem_budget_seams();
     test_dp_mem_realloc_semantics();
 
@@ -5987,6 +5990,7 @@ static void test_relay_web_transport(void)
 #include <sys/stat.h>
 #include <unistd.h>
 #include "../host/src/storage_device.h"
+#include "../host/include/dp_sim_clock.h"
 
 static void test_storage_device_cap(void)
 {
@@ -6082,6 +6086,68 @@ static void test_storage_device_sd_sparse(void)
     storage_device_reset_stats();
     rmdir("data-device-test-sd32/sd");
     rmdir("data-device-test-sd32");
+}
+
+/* Phase 2 gate item 1: the virtual I/O latency clock. A 4 KB UI-thread flash
+ * read must assert frame_ui_stall_us >= 260 and survive the 1000 µs budget;
+ * the accumulator resets per frame; an over-budget frame trips the gate. */
+static void test_sim_hal_contracts(void)
+{
+    storage_device_set_config(0, 0, 1, 0, "data-sim-clock-test");
+    storage_device_reset_stats();
+    mkdir("data-sim-clock-test", 0755);
+    mkdir("data-sim-clock-test/user", 0755);
+    mkdir("data-sim-clock-test/system", 0755);
+
+    dp_sim_clock_set_ui_thread(false);
+    dp_sim_clock_begin_frame();
+
+    /* A 4 KB flash write on a worker charges the worker accumulator, not the UI one. */
+    char buf[4096];
+    memset(buf, 0xAB, sizeof buf);
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, "sim-clock", buf, sizeof buf) == 0,
+          "4 KB file lands on flash");
+    CHECK(dp_sim_clock_frame_ui_stall_us() == 0,
+          "worker-side write does not count as UI stall");
+    CHECK(dp_sim_clock_frame_worker_us() > 0,
+          "worker-side write charges the worker accumulator");
+
+    /* Frame boundary, then a read on the flagged UI thread. */
+    dp_sim_clock_begin_frame();
+    dp_sim_clock_set_ui_thread(true);
+    size_t n = 0;
+    CHECK(hal_storage_read_file(HAL_STORAGE_USER, "sim-clock", buf, sizeof buf, &n) == 0,
+          "4 KB file reads back");
+    CHECK(n == 4096, "read 4 KB file");
+    CHECK(dp_sim_clock_frame_ui_stall_us() >= 260,
+          "4 KB UI-thread flash read charges >= 260 µs");
+    CHECK(dp_sim_clock_assert_frame_budget() == 0,
+          "4 KB read stays within the 1000 µs UI budget");
+
+    /* The clock is reset per frame. */
+    dp_sim_clock_begin_frame();
+    CHECK(dp_sim_clock_frame_ui_stall_us() == 0,
+          "frame accumulators reset at the frame boundary");
+
+    /* An over-budget frame fails the gate and is recorded. */
+    dp_sim_clock_charge_io(DP_TIER_FLASH, false, 8 * 4096, true);
+    /* 32 KB reads: 120 + 35 * 32 = 1240 µs */
+    CHECK(dp_sim_clock_assert_frame_budget() != 0,
+          "assert_frame_budget fails above the 1000 µs budget");
+    dp_sim_clock_begin_frame();
+    CHECK(dp_sim_clock_peak_ui_stall_us() >= 1240,
+          "peak records the over-budget frame");
+    CHECK(dp_sim_clock_ui_stall_violations() >= 1,
+          "over-budget frame is counted as a violation");
+
+    /* Leave the test's global state as we found it. */
+    dp_sim_clock_set_ui_thread(false);
+    hal_storage_remove(HAL_STORAGE_USER, "sim-clock");
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    rmdir("data-sim-clock-test/user");
+    rmdir("data-sim-clock-test/system");
+    rmdir("data-sim-clock-test");
 }
 
 static void test_storage_device_sd(void)

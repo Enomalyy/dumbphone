@@ -78,6 +78,7 @@
 #include "ui/ui_theme.h"
 
 #include "hal_sdl_host.h"
+#include "dp_sim_clock.h"
 #include "host/include/transport_ops.h"
 
 #ifdef __EMSCRIPTEN__
@@ -172,10 +173,13 @@ static void *ui_thread(void *arg)
     printf("[ui] shell ready\n");
     fflush(stdout);
 
+    dp_sim_clock_set_ui_thread(true);
     while (!ui_shell_quit_requested()) {
+        dp_sim_clock_begin_frame();   /* previous frame settles here */
         steady_monitor_tick();   /* drain HAL input queue + lv_timer_handler */
         sleep_ms(5);
     }
+    dp_sim_clock_set_ui_thread(false);
     return NULL;
 }
 

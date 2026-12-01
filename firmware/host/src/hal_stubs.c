@@ -18,6 +18,7 @@
 #include "hal/hal_net.h"
 #include "hal/hal_storage.h"
 #include "storage_device.h"
+#include "dp_sim_clock.h"
 
 /* ---- flash (stub) --------------------------------------------------
  * There is no partition table on the host: the T9 dictionary image is a file
@@ -149,6 +150,7 @@ int hal_storage_read_file(hal_storage_part_t part, const char *path,
     }
     size_t n = fread(buf, 1, buf_len, f);
     fclose(f);
+    dp_sim_clock_charge_io(DP_TIER_FLASH, false, n, dp_sim_clock_ui_thread_active());
     if (out_len) {
         *out_len = n;
     }
@@ -166,6 +168,7 @@ int hal_storage_read_head(hal_storage_part_t part, const char *path,
     }
     size_t n = fread(buf, 1, buf_len, f);
     fclose(f);
+    dp_sim_clock_charge_io(DP_TIER_FLASH, false, n, dp_sim_clock_ui_thread_active());
     if (out_len) {
         *out_len = n;
     }
