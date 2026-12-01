@@ -109,15 +109,63 @@ def parse_su_file(path):
 
 
 
+BUILD_INPUT_EXTS = (
+    ".c", ".h", ".cpp", ".hpp", ".cc", ".cxx", ".S", ".s", ".inc",
+    ".cmake", ".ld", ".lf",
+    ".ttf", ".otf", ".bin", ".pem", ".crt", ".der",
+)
+
+BUILD_INPUT_NAMES = frozenset((
+    "CMakeLists.txt",
+    "Kconfig",
+    "Kconfig.projbuild",
+    "idf_component.yml",
+    "sdkconfig",
+    "sdkconfig.defaults",
+    "partitions.csv",
+    "libs.txt",
+    "env.sh",
+))
+
+
+def _is_build_input(rel_dir, name):
+    # host/ is the Linux SDL2 simulator; only host/assets/ (fonts embedded via
+    # EMBED_FILES in components/dp_hal/CMakeLists.txt) feeds the S3 image.
+    if rel_dir == "host":
+        return False
+    # vendor/lvgl is consumed through components/lvgl/CMakeLists.txt, which
+    # compiles vendor/lvgl/src/** and includes top-level headers in vendor/lvgl/.
+    if rel_dir == "vendor/lvgl":
+        return name.endswith(".h")
+    if name in BUILD_INPUT_NAMES:
+        return True
+    if name.startswith(("sdkconfig.defaults.", "Kconfig.")):
+        return True
+    if rel_dir == "." and name.endswith(".csv"):
+        return True
+    return name.endswith(BUILD_INPUT_EXTS)
+
+
 def stale_elf(fw_dir, elf):
-    """Return (stale, newest_src, newest_src_mtime) for a stale ELF, else (False, None, None)."""
+    """Return (stale, newest_input, newest_mtime) if any S3 build input outdates elf."""
     newest = None
     newest_mtime = 0.0
     for dirpath, dirs, files in os.walk(fw_dir):
-        skip = {"build", "build-host", "__pycache__", ".git"}
-        dirs[:] = [d for d in dirs if d not in skip]
+        rel_dir = os.path.relpath(dirpath, fw_dir).replace("\\", "/")
+        if rel_dir == ".":
+            dirs[:] = [
+                d for d in dirs
+                if d not in {".git", "__pycache__", "build", "data", "fixtures", "test", "tools"}
+                and not d.startswith(("build-", "data-"))
+            ]
+        elif rel_dir == "host":
+            dirs[:] = [d for d in dirs if d == "assets"]
+        elif rel_dir == "vendor/lvgl":
+            dirs[:] = [d for d in dirs if d == "src"]
+        else:
+            dirs[:] = [d for d in dirs if d not in {".git", "__pycache__"}]
         for name in files:
-            if not name.endswith((".c", ".h")):
+            if not _is_build_input(rel_dir, name):
                 continue
             path = os.path.join(dirpath, name)
             mtime = os.path.getmtime(path)
@@ -190,8 +238,8 @@ def main():
 
     stale, newest_src, _ = stale_elf(FW_DIR, elf)
     if stale:
-        print("budget_check: FAIL - ELF %s is older than source file %s\n"
-              "             rebuild with `just build-s3` first)" % (elf, newest_src))
+        print("budget_check: FAIL - ELF %s is older than build input %s\n"
+              "             (rebuild with `just build-s3` first)" % (elf, newest_src))
         return 2
 
     failures = []

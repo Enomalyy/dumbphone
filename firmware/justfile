@@ -240,9 +240,10 @@ check-desktop-only: build-desktop t9-sample
 budget-check:
     . {{idf_export}} && python3 tools/budget_check.py
 
-# Privacy guard: fail if any committed file (fixtures, goldens, data files)
-# carries a real chat id — an E.164 number or an @c.us / @g.us jid. Known
-# synthetic test ids are quarantined in tools/privacy_guard.py.
+# Privacy guard: fail if any repo file (fixtures, goldens, data files, sources)
+# carries a real WhatsApp jid, WAHA composite id, E.164/local phone number, or
+# (when ~/whatsapp-chat/contacts.md is present) a known contact name. Known
+# synthetic test/doc placeholders are quarantined in tools/privacy_guard.py.
 privacy-guard:
     python3 tools/privacy_guard.py
 

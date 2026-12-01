@@ -5364,25 +5364,68 @@ static void test_storage_device_full(void);
 static void test_storage_device_sd_sparse(void);
 
 #if !__has_feature(address_sanitizer)
-/* Phase 0 gate (roadmap §4, Work Item 7/Gate): cycle all 23 screens and
- * every face x size Settings offers, then assert the three memory invariants:
- * ui_shell_font_cache_live() <= primary-LRU + fallback ceiling, the
- * LVGL heap peak <= the lvgl_heap_max_bytes ceiling (audit B2: the wasted
- * baked-descriptor slot freed) (DP_MEM_SUBSYS_LVGL) and internal-SRAM live
- * bytes <= the sram_dynamic_live_max_bytes ceiling. All three numbers come
- * from docs/constraints.json via the generated dp_constraints.h. Full-app
- * boot, so like the other view tests it runs in the plain build only. */
+/* Phase 0 gate (roadmap §4, Work Item 7/Gate + audit M5): cycle all 23 screens
+ * with HOME's PSRAM wallpaper canvas attached, open UI_SCREEN_CONV with all 24
+ * pooled bubble slots populated and live, and cycle every face x size Settings
+ * offers through ui_appearance_apply(), then assert the four memory invariants:
+ *   1. ui_shell_font_cache_live() <= primary-LRU + fallback ceiling
+ *   2. LVGL heap peak <= lvgl_heap_max_bytes (audit B2)
+ *   3. internal-SRAM live bytes <= sram_dynamic_live_max_bytes
+ *   4. PSRAM peak <= psram_total_used_max_bytes - psram_static_bss_max_bytes
+ *      (audit M5: host builds expand DP_BIG_BSS to nothing and have no
+ *      .ext_ram.bss section, while budget_check.py enforces the S3 ELF's
+ *      .ext_ram.bss <= psram_static_bss_max_bytes; bounding the host's
+ *      dp_mem_peak_bytes(DP_MEM_REGION_PSRAM) against the remaining budget
+ *      proves static .ext_ram.bss + dynamic PSRAM peak <= psram_total_used_max_bytes).
+ * Every ceiling comes from docs/constraints.json via generated dp_constraints.h.
+ * Full-app boot, so like the other view tests it runs in the plain build only. */
+_Static_assert(DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES >
+               DP_CONSTRAINT_PSRAM_STATIC_BSS_MAX_BYTES,
+               "psram_total_used_max_bytes must exceed psram_static_bss_max_bytes");
 static void test_mem_budget_and_font_lru(void)
 {
     test_shell_ensure_init();
     model_settings_reset();
     hal_storage_remove(HAL_STORAGE_USER, "settings");
 
-    /* Cycle all 23 screens in order. */
+    /* Attach a real HOME wallpaper so its RGB565 PSRAM canvas (DP_MEM_SUBSYS_UI)
+     * stays live simultaneously with the 23 built pages, the 24-slot bubble pool
+     * and the font caches — the true resident peak on a configured device. */
+    model_settings_set_wallpaper(UI_WP_CITY);
+    ui_home_restyle();
+
+    /* Cycle all 23 screens in order so every lazy page is constructed. */
     for (int i = 0; i < UI_SCREEN_COUNT; i++) {
         ui_shell_request_screen((ui_screen_id_t)i);
         ui_shell_run_iteration();
     }
+
+    /* Audit M5: open UI_SCREEN_CONV with a full 24-message thread so all 24
+     * pooled bubble slots are live (unhidden) and restyled across every font
+     * switch below, rather than skipped by ui_chatview_restyle()'s HIDDEN guard. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    tr_event_t ce = ev_chat("c-m5", "Sam");
+    snprintf(ce.last, sizeof ce.last, "hi");
+    snprintf(ce.time, sizeof ce.time, "20:00");
+    sync_apply(&ce);
+    for (int m = 0; m < UI_MSG_MAX_PER_CHAT; m++) {
+        char id[16], body[48];
+        snprintf(id, sizeof id, "m5-%d", m);
+        snprintf(body, sizeof body, "message slot %d", m);
+        tr_event_t me = ev_msg(id, "c-m5", body,
+                               ui_msg_ts_from_local(0, 20, (uint8_t)(m % 60)),
+                               (m % 2 == 0), true);
+        sync_apply(&me);
+    }
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_request_screen(UI_SCREEN_CONV);
+    ui_shell_run_iteration();
+    ui_chatview_open(0, "Sam");
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "mem-budget: UI_SCREEN_CONV is live before font sweep");
 
     /* Settings: every face x every size each role offers (spec §14.12).
      * Sizes mirror the rings ui_theme.c ships; the test would pass with a
@@ -5398,23 +5441,44 @@ static void test_mem_budget_and_font_lru(void)
             for (int s = 0; s < role_size_n[r]; s++) {
                 model_settings_set_font(r, (uint8_t)f, role_sizes[r][s]);
                 ui_appearance_apply();
+                ui_shell_run_iteration();
             }
         }
     }
+
+    const uint32_t host_psram_peak_max =
+        DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES -
+        DP_CONSTRAINT_PSRAM_STATIC_BSS_MAX_BYTES;
+    const uint32_t psram_peak = dp_mem_peak_bytes(DP_MEM_REGION_PSRAM);
+    const uint32_t lvgl_peak = dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL);
+    printf("test_mem_budget_and_font_lru: psram_peak=%u B (limit %u B = "
+           "total %u B - static_bss %u B), lvgl_peak=%u B (limit %u B)\n",
+           (unsigned)psram_peak, (unsigned)host_psram_peak_max,
+           (unsigned)DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES,
+           (unsigned)DP_CONSTRAINT_PSRAM_STATIC_BSS_MAX_BYTES,
+           (unsigned)lvgl_peak,
+           (unsigned)DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES);
 
     /* The accessor now counts the primary LRU (<= 8) plus the Hebrew/emoji
      * data-script fallback table (<= FB_MAX x 2 = 16, audit B2 / M6): the
      * Phase 0 cap is 8 for the LRU and 16 for the fallbacks, budget 24 total. */
     CHECK(ui_shell_font_cache_live() <= DP_CONSTRAINT_FONT_CACHE_MAX_LIVE_INSTANCES + DP_CONSTRAINT_FONT_FALLBACK_MAX_LIVE_INSTANCES,
           "mem-budget: font cache + fallbacks <= budget across the full cycle");
-    CHECK(dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL) <= DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES,
+    CHECK(lvgl_peak <= DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES,
           "mem-budget: LVGL peak <= ceiling across the full cycle (audit B2)");
     CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
           "mem-budget: internal SRAM live <= ceiling after the full cycle");
+    CHECK(psram_peak <= host_psram_peak_max,
+          "mem-budget: peak PSRAM <= total ceiling minus static .ext_ram.bss ceiling (audit M5)");
 
     /* Restore the factory world for later tests. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ui_chatview_refresh();
     model_settings_reset();
     hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_home_restyle();
     ui_appearance_apply();
     ui_shell_request_screen(UI_SCREEN_HOME);
     ui_shell_run_iteration();
