@@ -13,6 +13,8 @@
  */
 
 #include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
 #include <stdio.h>
 
 #include "model/chat_groups.h"
@@ -97,3 +99,59 @@ const keymap_t *ui_messaging_groups_keymap(void)
 {
     return &km_groups;
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h).                       */
+/* ----------------------------------------------------------------- */
+
+static list_page_t *g_msg_groups_list;
+
+static lv_obj_t *msg_groups_build(void)
+{
+    g_msg_groups_list = ui_list_build(ui_shell_content_area(), ui_messaging_groups_page());
+    return g_msg_groups_list ? ui_list_root(g_msg_groups_list) : NULL;
+}
+
+static menu_t *msg_groups_menu(void)
+{
+    return ui_messaging_groups_page();
+}
+
+static list_page_t *msg_groups_list(void)
+{
+    return g_msg_groups_list;
+}
+
+static void msg_groups_activate(void)
+{
+    if (!g_msg_groups_list) {
+        return;
+    }
+    ui_messaging_groups_activate(ui_list_sel(g_msg_groups_list));
+    ui_messaging_groups_refresh();
+    ui_list_refresh(g_msg_groups_list);
+}
+
+/* The rows are filled by an activate() call, so a re-show after transport
+ * events must refresh them again, or they show stale boot-time rows. */
+static void msg_groups_on_show(void)
+{
+    if (!g_msg_groups_list) {
+        return;
+    }
+    ui_messaging_groups_refresh();
+    ui_list_refresh(g_msg_groups_list);
+}
+
+const ui_page_t ui_page_messaging_groups = {
+    .name    = "groups",
+    .screen  = UI_SCREEN_MESSAGING_GROUPS,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = msg_groups_build,
+    .menu    = msg_groups_menu,
+    .list    = msg_groups_list,
+    .keymap  = ui_messaging_groups_keymap,
+    .activate = msg_groups_activate,
+    .options = ui_opts_messaging_settings,
+    .on_show = msg_groups_on_show,
+};

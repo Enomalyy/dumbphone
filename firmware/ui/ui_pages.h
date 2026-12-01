@@ -1,14 +1,10 @@
 /*
  * ui_pages.h — the page registry (ui-architecture.md §16.3, issue #8).
  *
- * One row per page: the harness --screen name, the screen id (the single
- * identity — menu items target screens, never a second page enum), and the
- * callbacks the shell needs to show / keymap / activate / move / swipe /
- * option a page. The table itself (ui_pages[] in ui_shell.c) is the one
- * place that knows the app's page set — every dispatch in the shell is a
- * loop over it, and the renderer's list pool is sized from its length, so
- * a page not in the table cannot be reached and the pool cannot be
- * under-counted.
+ * The registry is the ONE place that knows the app's page set: one self-
+ * contained struct per page, owned by the page's own module (ui_<name>.c),
+ * indexed by ui_screen_id_t in the shell's table. Every dispatch in the shell
+ * is a look-up by screen id — never a switch over screens.
  */
 #pragma once
 
@@ -16,13 +12,14 @@
 #include "ui_menu.h"    /* menu_t, lv_obj_t (forward), ui_screen_id_t */
 #include "ui_options.h" /* opt_entry_t */
 #include "ui_shell.h"   /* ui_screen_id_t */
+#include "ui_field.h"   /* ui_field_t (forward) */
 
 /* How the shell dispatches this page (roadmap Phase 1, work item 2): LIST
- * pages bind to the shared 3-slot list pool, PREVIEW pages keep a backdrop
- * visible underneath, EDITOR pages route BACK to the field's backspace,
- * MODAL pages push/pop a modal stack, and APP_VIEW pages own their own
- * layout. The dispatch is implemented by the kind handlers; the fields
- * below are what those handlers read. */
+ * pages are rendered through the shared renderer from their `menu`; PREVIEW
+ * pages are shown over a backdrop page (the selector floats on HOME);
+ * EDITOR pages own a live text field; MODAL pages push a modal stack;
+ * APP_VIEW pages own their layout. The fields below are what the kind
+ * dispatch reads. */
 typedef enum {
     UI_PAGE_KIND_LIST = 0,
     UI_PAGE_KIND_PREVIEW,
@@ -35,11 +32,12 @@ typedef struct {
     const char *name;                       /* harness --screen name        */
     ui_screen_id_t screen;                  /* the screen on display        */
     ui_page_kind_t kind;                    /* how the shell dispatches it  */
-    ui_screen_id_t backdrop;                /* screen kept visible beneath (NULL) */
-    menu_t *(*menu)(void);                   /* LIST: the menu_t this page renders */
-    ui_field_t *(*field)(void);              /* EDITOR: the field this page owns */
-    void (*restyle)(void);                   /* apply theme/font to this page */
-    lv_obj_t *(*build)(void);              /* build under the content area */
+    ui_screen_id_t backdrop;                /* screen kept visible beneath (UI_SCREEN_NONE) */
+    menu_t *(*menu)(void);                  /* LIST: the menu_t this page renders */
+    list_page_t *(*list)(void);             /* LIST: the rendered list handle */
+    ui_field_t *(*field)(void);             /* EDITOR: the field this page owns */
+    void (*restyle)(void);                  /* apply theme/font to this page */
+    lv_obj_t *(*build)(void);               /* build under the content area */
     const keymap_t *(*keymap)(void);        /* contextual keys for this page */
     void (*activate)(void);                 /* CENTER / tap semantics (NULL: none) */
     void (*cycle)(int dir);                 /* category-strip cycling (NULL: none) */
@@ -75,15 +73,15 @@ typedef struct {
     void (*relayout)(void);
 } ui_page_t;
 
-extern const ui_page_t ui_pages[];
-
-/* The table's length. UI_PAGE_COUNT is the compile-time constant usable as
- * an array bound in any TU (C forbids an extern const as a bound);
- * ui_page_count is the same value at runtime. A static assert in ui_shell.c
- * keeps the two in lockstep — adding a screen is one row plus the ASSERT
- * in ui_shell.c; forgetting either half fails the build. */
+/* The table's length, used as an array bound everywhere. UI_PAGE_COUNT is
+ * UI_SCREEN_COUNT — one row per screen. */
 #define UI_PAGE_COUNT UI_SCREEN_COUNT
-extern const int ui_page_count;             /* = ARRAY_LEN(ui_pages)       */
+
+/* The table: indexed by ui_screen_id_t — the screen id IS the slot in the
+ * array, so a lookup is one index, never a scan. Every row is a pointer to
+ * the self-contained page struct in the page's own module. */
+extern const ui_page_t *ui_pages[UI_PAGE_COUNT];
+extern const int ui_page_count;             /* = UI_PAGE_COUNT            */
 
 /* The row for a screen id (NULL if not a page). */
 const ui_page_t *ui_page_for_screen(ui_screen_id_t screen);

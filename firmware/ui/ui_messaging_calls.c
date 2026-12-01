@@ -7,6 +7,8 @@
  */
 
 #include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
 #include <stdio.h>
 
 #include "model/call_log.h"
@@ -84,3 +86,47 @@ const keymap_t *ui_messaging_calls_keymap(void)
 {
     return &km_calls;
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h).                       */
+/* ----------------------------------------------------------------- */
+
+static list_page_t *g_msg_calls_list;
+
+static lv_obj_t *msg_calls_build(void)
+{
+    g_msg_calls_list = ui_list_build(ui_shell_content_area(), ui_messaging_calls_page());
+    return g_msg_calls_list ? ui_list_root(g_msg_calls_list) : NULL;
+}
+
+static menu_t *msg_calls_menu(void)
+{
+    return ui_messaging_calls_page();
+}
+
+static list_page_t *msg_calls_list(void)
+{
+    return g_msg_calls_list;
+}
+
+static void msg_calls_activate(void)
+{
+    if (!g_msg_calls_list) {
+        return;
+    }
+    ui_messaging_calls_activate(ui_list_sel(g_msg_calls_list));
+    ui_messaging_calls_refresh();
+    ui_list_refresh(g_msg_calls_list);
+}
+
+const ui_page_t ui_page_messaging_calls = {
+    .name    = "calls",
+    .screen  = UI_SCREEN_MESSAGING_CALLS,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = msg_calls_build,
+    .menu    = msg_calls_menu,
+    .list    = msg_calls_list,
+    .keymap  = ui_messaging_calls_keymap,
+    .activate = msg_calls_activate,
+    .options = ui_opts_messaging_settings,
+};

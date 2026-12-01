@@ -32,11 +32,16 @@
 #include "hal/hal_mem.h"   /* DP_BIG_BSS: the row pools live in PSRAM on the chip */
 #include "model/chat_groups.h"   /* the strip's groups (stage 4a)                 */
 #include "model/chat_model.h"
+#include "model/store.h"      /* store_journal_row: a read row stays read */
+#include "model/transport.h"  /* tr_mark_read: the backend sees it too    */
 #include "model/contacts.h" /* the search also finds people (#29)             */
 #include "model/search.h"   /* the one name matcher (#29, and #22's dial)     */
 #include "ui_field.h"       /* the shared editor (#34 P1b) — the search box   */
 #include "ui_theme.h"       /* UI_PANEL_W: the box spans the panel minus insets */
 #include "ui_home.h"      /* ui_home_set_unread: the other reader of the total */
+#include "ui_leaf.h"      /* ui_leaf_set_stub_title: the stub fallback      */
+#include "ui_chat_view.h" /* ui_chatview_open: the conversation             */
+#include "ui_shell.h"      /* ui_shell_push_screen: navigation              */
 #include "ui_icons.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
@@ -695,3 +700,81 @@ int ui_messaging_selected_chat(void)
     }
     return g_row_chat[row];
 }
+
+/* ------------------------------------------------------------------ */
+/* The self-contained page struct (ui_pages.h).                        */
+/* ------------------------------------------------------------------ */
+
+static lv_obj_t *chatlist_build(void)
+{
+    list_page_t *p = ui_messaging_build(ui_shell_content_area());
+    return p ? ui_list_root(p) : NULL;
+}
+
+static menu_t *chatlist_menu(void)
+{
+    /* The page's menu_t is module-owned; the list renderer reads it at
+     * build time. Nothing here rebuilds it. */
+    return &g_chat_m;
+}
+
+static list_page_t *chatlist_list(void)
+{
+    return g_chat;
+}
+
+/* Open a chat conversation — the shared path for the row tap and CENTER. */
+static void chat_open_conversation(int idx, const char *name)
+{
+    if (name == NULL) {
+        name = "";
+    }
+    /* Opening a chat reads it: clear the local unread count, and tell the
+     * backend (fire-and-forget — tr_mark_read never blocks the UI task). */
+    model_chat_clear_unread(idx);
+    store_journal_row(idx);   /* a read badge stays read across a reboot */
+    tr_mark_read(model_chat_id(idx));
+    ui_chatview_open(idx, name);
+    ui_shell_push_screen(UI_SCREEN_CONV);
+}
+
+static void chatlist_activate(void)
+{
+    /* The selected chat row opens its CONVERSATION (spec §14.7): the model's
+     * per-chat store was filled by the source when the list loaded. A
+     * synthetic row (New Chat / Archive) or a missing selection keeps the
+     * old stub behaviour — an honest placeholder until those stages land. */
+    int idx = ui_messaging_selected_chat();
+    const char *name = ui_list_selected_label(g_chat);
+    if (idx < 0 || !name) {
+        ui_leaf_set_stub_title(name ? name : "");
+        ui_shell_push_screen(UI_SCREEN_STUB);
+        return;
+    }
+    chat_open_conversation(idx, name);
+}
+
+/* The search box's state belongs to the page, and a filter must never
+ * outlive the screen: coming back to Messaging always starts on the whole
+ * list with the keys on the rows (#29). */
+static void chatlist_on_show(void)
+{
+    ui_messaging_clear_search();
+}
+
+const ui_page_t ui_page_chatlist = {
+    .name    = "chat",
+    .screen  = UI_SCREEN_CHATLIST,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = chatlist_build,
+    .menu    = chatlist_menu,
+    .list    = chatlist_list,
+    .keymap  = ui_messaging_keymap,
+    .activate = chatlist_activate,
+    .cycle   = ui_messaging_cycle_cat,
+    .options = ui_opts_chatlist,
+    .on_show = chatlist_on_show,
+    .key     = ui_messaging_key,
+    .restyle = ui_messaging_restyle,
+    .relayout = ui_messaging_relayout,
+};

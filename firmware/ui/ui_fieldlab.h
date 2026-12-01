@@ -14,6 +14,7 @@
 
 #include "model/t9_dict.h"
 #include "ui_keymap.h"   /* keymap_t, hal_key_t */
+#include "ui_pages.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -35,6 +36,9 @@ void             ui_fieldlab_relayout(void);
 /* The field claims the typing strip for this screen (the shell clears the
  * strip on every screen switch, so the page re-claims it in on_show). */
 void             ui_fieldlab_on_show(void);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_field;
 
 #ifdef __cplusplus
 }

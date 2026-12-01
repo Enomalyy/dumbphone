@@ -15,6 +15,8 @@
  */
 
 #include "ui_fieldlab.h"
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -148,3 +150,25 @@ void ui_fieldlab_relayout(void)
     lv_obj_set_size(g_root, UI_PANEL_W, UI_CONTENT_H);
     ui_field_relayout(&g_field);
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h).                       */
+/* ----------------------------------------------------------------- */
+
+static lv_obj_t *fieldlab_build(void)
+{
+    return ui_fieldlab_build(ui_shell_content_area());
+}
+
+const ui_page_t ui_page_field = {
+    .name      = "field",
+    .screen    = UI_SCREEN_FIELD,
+    .kind      = UI_PAGE_KIND_EDITOR,
+    .build     = fieldlab_build,
+    .keymap    = ui_fieldlab_keymap,
+    .options   = ui_opts_field,
+    .on_show   = ui_fieldlab_on_show,
+    .key       = ui_fieldlab_key,
+    .restyle   = ui_fieldlab_restyle,
+    .relayout  = ui_fieldlab_relayout,
+};

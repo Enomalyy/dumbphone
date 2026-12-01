@@ -18,6 +18,8 @@
  */
 
 #include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
 #include <stdio.h>
 
 #include "model/contacts.h"
@@ -302,3 +304,107 @@ void ui_shortcut_pick(int row)
                                     (uint8_t)(row - PICK_HEAD));
     }
 }
+
+/* ----------------------------------------------------------------- */
+/* The page structs — the config + picker pages (ui_pages.h).        */
+/* ----------------------------------------------------------------- */
+
+static list_page_t *g_shortcuts_list;
+static list_page_t *g_picker_list;
+
+static lv_obj_t *shortcuts_build(void)
+{
+    g_shortcuts_list = ui_list_build(ui_shell_content_area(), ui_shortcuts_page());
+    return g_shortcuts_list ? ui_list_root(g_shortcuts_list) : NULL;
+}
+
+static lv_obj_t *shortcutpick_build(void)
+{
+    g_picker_list = ui_list_build(ui_shell_content_area(), ui_shortcut_picker_page());
+    return g_picker_list ? ui_list_root(g_picker_list) : NULL;
+}
+
+static const keymap_t *shortcuts_keymap(void)
+{
+    return &ui_shortcuts_page()->keys;
+}
+
+static const keymap_t *shortcutpick_keymap(void)
+{
+    return &ui_shortcut_picker_page()->keys;
+}
+
+static menu_t *shortcuts_menu(void)
+{
+    return ui_shortcuts_page();
+}
+
+static menu_t *shortcutpick_menu(void)
+{
+    return ui_shortcut_picker_page();
+}
+
+static list_page_t *shortcuts_list(void)
+{
+    return g_shortcuts_list;
+}
+
+static list_page_t *shortcutpick_list(void)
+{
+    return g_picker_list;
+}
+
+static void shortcuts_activate(void)
+{
+    /* CENTER on a key row arms the picker for it and opens it. */
+    ui_shortcuts_begin_pick(ui_list_sel(g_shortcuts_list));
+    ui_shell_open_page(UI_SCREEN_SHORTCUT_PICK);
+}
+
+static void shortcuts_on_show(void)
+{
+    ui_shortcuts_refresh();
+    if (g_shortcuts_list) {
+        ui_list_refresh(g_shortcuts_list);
+    }
+}
+
+static void shortcutpick_on_show(void)
+{
+    ui_shortcut_picker_refresh();
+    if (g_picker_list) {
+        ui_list_refresh(g_picker_list);
+    }
+}
+
+static void shortcutpick_activate(void)
+{
+    ui_shortcut_pick(ui_list_sel(g_picker_list));
+    ui_shell_go_back();   /* back to the key list; its on_show re-reads the model */
+}
+
+const ui_page_t ui_page_shortcuts = {
+    .name    = "shortcuts",
+    .screen  = UI_SCREEN_SHORTCUTS,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = shortcuts_build,
+    .menu    = shortcuts_menu,
+    .list    = shortcuts_list,
+    .keymap  = shortcuts_keymap,
+    .activate = shortcuts_activate,
+    .options = ui_opts_shortcuts,
+    .on_show = shortcuts_on_show,
+};
+
+const ui_page_t ui_page_shortcutpick = {
+    .name    = "shortcutpick",
+    .screen  = UI_SCREEN_SHORTCUT_PICK,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = shortcutpick_build,
+    .menu    = shortcutpick_menu,
+    .list    = shortcutpick_list,
+    .keymap  = shortcutpick_keymap,
+    .activate = shortcutpick_activate,
+    .options = ui_opts_shortcuts,
+    .on_show = shortcutpick_on_show,
+};

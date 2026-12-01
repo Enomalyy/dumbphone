@@ -14,6 +14,7 @@
 
 #include "ui_menu.h"     /* menu_t, list_page_t */
 #include "ui_keymap.h"   /* keymap_t */
+#include "ui_pages.h"    /* ui_page_t */
 
 /* The SETTINGS category's index in the strip (MESSAGING · CALLS · MAPS ·
  * SETTINGS) — the sidebar's settings entry lands here (spec §14.13). */
@@ -54,6 +55,9 @@ void ui_mainmenu_refresh_meta(void);
  * the Settings page, so the layout is synced each time the menu is shown
  * or an option changes it (spec §2). */
 void ui_mainmenu_sync_layout(void);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_menu;
 
 #ifdef __cplusplus
 }

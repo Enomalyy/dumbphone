@@ -20,6 +20,9 @@
 #include "ui_menu.h"
 #include "ui_settings.h"   /* menu style: carousel vs grid */
 #include "ui_mainmenu.h"
+#include "ui_options.h"    /* ui_opts_menu()            */
+#include "ui_pages.h"      /* ui_page_t                */
+#include "ui_shell.h"      /* seams                    */
 
 /* The page this module owns. */
 static list_page_t *g_menu;
@@ -219,3 +222,67 @@ void ui_mainmenu_sync_layout(void)
         ui_list_refresh(g_menu);   /* rebuild the rows in the new layout */
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* The self-contained page struct (ui_pages.h).                        */
+/* ------------------------------------------------------------------ */
+
+static lv_obj_t *menu_build(void)
+{
+    list_page_t *p = ui_mainmenu_build(ui_shell_content_area());
+    return p ? ui_list_root(p) : NULL;
+}
+
+static menu_t *menu_menu(void)
+{
+    return &g_menu_m;
+}
+
+static list_page_t *menu_list(void)
+{
+    return g_menu;
+}
+
+static void menu_on_show(void)
+{
+    ui_mainmenu_sync_layout();
+    ui_mainmenu_refresh_meta();
+}
+
+static void menu_activate(void)
+{
+    const char *stub_title = ui_list_selected_stub_title(g_menu);
+    if (stub_title) {
+        /* A stub row: a placeholder for a page that does not exist yet. */
+        ui_shell_show_stub_title(stub_title);
+        return;
+    }
+    ui_screen_id_t t = ui_list_selected_target(g_menu);
+    if (t == UI_SCREEN_NONE) {
+        /* A value item of the SETTINGS category: toggle in place through
+         * the settings handler, then show the new value on the row's meta
+         * column. UI_SCREEN_NONE elsewhere is inert. */
+        int row = ui_mainmenu_selected_setting();
+        if (row >= 0) {
+            ui_settings_activate((uint8_t)row);
+            ui_mainmenu_refresh_meta();
+            ui_list_refresh(g_menu);
+        }
+        return;
+    }
+    ui_shell_open_page(t);   /* real target: Display / Shortcuts (#23) */
+}
+
+const ui_page_t ui_page_menu = {
+    .name    = "menu",
+    .screen  = UI_SCREEN_MENU,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = menu_build,
+    .menu    = menu_menu,
+    .list    = menu_list,
+    .keymap  = ui_mainmenu_keymap,
+    .activate = menu_activate,
+    .cycle   = ui_mainmenu_cycle_cat,
+    .options = ui_opts_menu,
+    .on_show = menu_on_show,
+};

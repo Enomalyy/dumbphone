@@ -9,6 +9,8 @@
  */
 
 #include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -236,3 +238,59 @@ void ui_storage_activate(uint8_t sel)
 #endif
     }
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h).                       */
+/* ----------------------------------------------------------------- */
+
+static list_page_t *g_storage_list;
+
+static lv_obj_t *storage_build(void)
+{
+    g_storage_list = ui_list_build(ui_shell_content_area(), ui_storage_page());
+    return g_storage_list ? ui_list_root(g_storage_list) : NULL;
+}
+
+static menu_t *storage_menu(void)
+{
+    return ui_storage_page();
+}
+
+static list_page_t *storage_list(void)
+{
+    return g_storage_list;
+}
+
+static void storage_activate(void)
+{
+    if (!g_storage_list) {
+        return;
+    }
+    ui_storage_activate(ui_list_sel(g_storage_list));
+    ui_storage_refresh();
+    ui_list_refresh(g_storage_list);
+}
+
+/* The rows are filled by an activate() call, so a re-show after transport
+ * events must refresh them again, or they show stale boot-time rows. */
+static void storage_on_show(void)
+{
+    if (!g_storage_list) {
+        return;
+    }
+    ui_storage_refresh();
+    ui_list_refresh(g_storage_list);
+}
+
+const ui_page_t ui_page_storage = {
+    .name    = "storage",
+    .screen  = UI_SCREEN_STORAGE,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = storage_build,
+    .menu    = storage_menu,
+    .list    = storage_list,
+    .keymap  = ui_storage_keymap,
+    .activate = storage_activate,
+    .options = ui_opts_storage,
+    .on_show = storage_on_show,
+};

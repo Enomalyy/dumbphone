@@ -21,6 +21,7 @@
 #include "lvgl.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
+#include "ui_pages.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,6 +56,9 @@ const char *ui_dial_number(void);
 /* Appearance / geometry passes (spec §14.9). */
 void ui_dial_restyle(void);
 void ui_dial_relayout(void);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_dial;
 
 #ifdef __cplusplus
 }

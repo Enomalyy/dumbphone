@@ -24,6 +24,10 @@
 #include "ui_wallpaper.h"
 #include "ui_messaging.h"  /* ui_messaging_unread_total() */
 #include "ui_shell.h"      /* ui_shell_battery_pct()      */
+#include "ui_dial.h"       /* ui_dial_open()             */
+#include "ui_options.h"    /* ui_opts_home()              */
+#include "ui_input.h"      /* UI_LONG_PRESS_MS            */
+#include "ui_pages.h"      /* ui_page_t                   */
 #include "ui_theme.h"
 #include "model/settings.h"   /* the flavour text (the HOME hint line) */
 
@@ -269,3 +273,56 @@ void ui_home_set_unread(int n)
     snprintf(buf, sizeof buf, "%d", n < 0 ? 0 : n);
     lv_label_set_text(g_unread_val, buf);
 }
+
+/* ------------------------------------------------------------------ */
+/* The self-contained page struct (ui_pages.h). Navigation stays the  */
+/* shell's; HOME's own hooks live here.                               */
+/* ------------------------------------------------------------------ */
+
+static lv_obj_t *home_build(void)
+{
+    return ui_home_build(ui_shell_content_area());
+}
+
+static void home_activate(void)
+{
+    ui_shell_push_screen(UI_SCREEN_MENU);
+}
+
+/* HOME's key hook. Digits (#22): a TAP opens the dial screen with that
+ * digit; a HOLD is the shortcut (#23), so a held digit is left to the shell
+ * (which fires the assignment, if any). Arrows (#23): an ASSIGNED arrow
+ * fires its shortcut on a plain press and no longer navigates — the issue's
+ * settled rule; an unassigned arrow is untouched. */
+static bool home_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    (void)now_ms;
+    if (key >= HAL_KEY_UP && key <= HAL_KEY_RIGHT) {
+        return ui_shell_fire_shortcut(key);   /* true only when one is assigned */
+    }
+    /* #46 (Eli, 13:11): on HOME `0` is a dial digit too — the sheet loses its
+     * HOME `0` trigger. A held digit is still the shortcut (#23). */
+    if (key < HAL_KEY_DIGIT_0 || key > HAL_KEY_DIGIT_9) {
+        return false;
+    }
+    if (held_ms >= UI_LONG_PRESS_MS) {
+        return false;   /* the hold belongs to the shortcut (#23) */
+    }
+    char d[2] = { (char)('0' + (key - HAL_KEY_DIGIT_0)), '\0' };
+    ui_dial_open(d);
+    ui_shell_push_screen(UI_SCREEN_DIAL);
+    return true;
+}
+
+const ui_page_t ui_page_home = {
+    .name    = "home",
+    .screen  = UI_SCREEN_HOME,
+    .kind    = UI_PAGE_KIND_APP_VIEW,
+    .build   = home_build,
+    .keymap  = ui_home_keymap,
+    .activate = home_activate,
+    .options = ui_opts_home,
+    .restyle = ui_home_restyle,
+    .relayout = ui_home_relayout,
+    .key     = home_key,
+};

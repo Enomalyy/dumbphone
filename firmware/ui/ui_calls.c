@@ -25,6 +25,9 @@
 #include "ui/ui_calls.h"
 #include "ui/ui_icons.h"
 #include "ui/ui_keymap.h"
+#include "ui/ui_pages.h"
+#include "ui/ui_shell.h"
+#include "ui/ui_options.h"
 
 /* Both pages share one keymap: back with shoulder-R, home with END,
  * up/down moves the selection. CENTER is inert — the rows have no target. */
@@ -121,3 +124,94 @@ menu_t *ui_calls_contacts_page(void)
     fill_contacts();
     return &g_contact_page;
 }
+
+/* ----------------------------------------------------------------- */
+/* The page structs — call history + contacts (ui_pages.h).           */
+/* ----------------------------------------------------------------- */
+
+static list_page_t *g_hist_list;
+static list_page_t *g_contact_list;
+
+static lv_obj_t *calls_history_build(void)
+{
+    g_hist_list = ui_list_build(ui_shell_content_area(), ui_calls_history_page());
+    return g_hist_list ? ui_list_root(g_hist_list) : NULL;
+}
+
+static lv_obj_t *calls_contacts_build(void)
+{
+    g_contact_list = ui_list_build(ui_shell_content_area(), ui_calls_contacts_page());
+    return g_contact_list ? ui_list_root(g_contact_list) : NULL;
+}
+
+static const keymap_t *calls_history_keymap(void)
+{
+    return &ui_calls_history_page()->keys;
+}
+
+static const keymap_t *calls_contacts_keymap(void)
+{
+    return &ui_calls_contacts_page()->keys;
+}
+
+static menu_t *calls_history_menu(void)
+{
+    return ui_calls_history_page();
+}
+
+static menu_t *calls_contacts_menu(void)
+{
+    return ui_calls_contacts_page();
+}
+
+static list_page_t *calls_history_list(void)
+{
+    return g_hist_list;
+}
+
+static list_page_t *calls_contacts_list(void)
+{
+    return g_contact_list;
+}
+
+/* #46: CALL places the call on the selected row of the call history /
+ * contacts pages — the honest stub, same as the dial. */
+static void calls_history_activate(void)
+{
+    int sel = ui_list_sel(g_hist_list);
+    if (sel < model_calls_count()) {
+        ui_shell_show_stub_title(model_call_name(sel));
+    }
+}
+
+static void calls_contacts_activate(void)
+{
+    int sel = ui_list_sel(g_contact_list);
+    if (sel < model_contacts_count()) {
+        ui_shell_show_stub_title(model_contact_name(sel));
+    }
+}
+
+const ui_page_t ui_page_callhist = {
+    .name    = "callhist",
+    .screen  = UI_SCREEN_CALLHIST,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = calls_history_build,
+    .menu    = calls_history_menu,
+    .list    = calls_history_list,
+    .keymap  = calls_history_keymap,
+    .activate = calls_history_activate,
+    .options = ui_opts_callhist,
+};
+
+const ui_page_t ui_page_contacts = {
+    .name    = "contacts",
+    .screen  = UI_SCREEN_CONTACTS,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = calls_contacts_build,
+    .menu    = calls_contacts_menu,
+    .list    = calls_contacts_list,
+    .keymap  = calls_contacts_keymap,
+    .activate = calls_contacts_activate,
+    .options = ui_opts_contacts,
+};

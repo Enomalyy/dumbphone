@@ -16,6 +16,7 @@
 
 #include "lvgl.h"
 #include "ui_keymap.h"
+#include "ui_pages.h"
 
 /* Build HOME under `parent` (the shell's content area). Returns the root
  * object; NULL on failure. Call AFTER ui_messaging_build() — the unread
@@ -46,3 +47,6 @@ void ui_home_set_date(const char *date);
  * place that knows the total, and it re-resolves on every transport event,
  * so it feeds this. Negative values read as 0. */
 void ui_home_set_unread(int n);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_home;

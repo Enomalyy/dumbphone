@@ -15,6 +15,7 @@
 #include "lvgl.h"
 
 #include "ui_keymap.h"   /* keymap_t  */
+#include "ui_pages.h"    /* ui_page_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,6 +56,10 @@ void ui_leaf_set_stub_title(const char *title);
 /* Stub leaf page: options with shoulder-L, back with shoulder-R, home with
  * END; nothing else. */
 const keymap_t *ui_leaf_stub_keymap(void);
+
+/* The two self-contained page structs (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_lock;
+extern const ui_page_t ui_page_stub;
 
 #ifdef __cplusplus
 }

@@ -50,6 +50,12 @@
 #include "ui/ui_keymap.h"
 #include "ui/ui_theme.h"
 #include "ui/ui_wallpaper.h"
+#include "ui/ui_menu.h"
+#include "ui/ui_pages.h"
+#include "ui/ui_shell.h"
+#include "ui/ui_options.h"
+#include "ui/ui_mainmenu.h"   /* ui_mainmenu_sync_layout — the menu view */
+#include "ui/ui_home.h"       /* ui_home_restyle — the wallpaper canvas */
 
 /* Display strings. Row metas must fit the measured value column; the face
  * names are short on purpose (see ui_face_short) because "SILKSCREEN 24"
@@ -427,3 +433,203 @@ void ui_settings_set_menu_style(uint8_t style)
     }
     model_settings_set_menu_style(style);
 }
+
+/* ----------------------------------------------------------------- */
+/* The page structs — the four settings pages (ui_pages.h).           */
+/* ----------------------------------------------------------------- */
+
+static list_page_t *g_display_list;
+static list_page_t *g_theme_list;
+static list_page_t *g_font_list;
+static list_page_t *g_font_detail_list;
+
+static lv_obj_t *settings_display_build(void)
+{
+    g_display_list = ui_list_build(ui_shell_content_area(), ui_settings_display_page());
+    return g_display_list ? ui_list_root(g_display_list) : NULL;
+}
+
+static lv_obj_t *settings_theme_build(void)
+{
+    g_theme_list = ui_list_build(ui_shell_content_area(), ui_settings_theme_page());
+    return g_theme_list ? ui_list_root(g_theme_list) : NULL;
+}
+
+static lv_obj_t *settings_font_build(void)
+{
+    g_font_list = ui_list_build(ui_shell_content_area(), ui_settings_font_page());
+    return g_font_list ? ui_list_root(g_font_list) : NULL;
+}
+
+static lv_obj_t *settings_font_detail_build(void)
+{
+    g_font_detail_list = ui_list_build(ui_shell_content_area(),
+                                       ui_settings_font_role_page());
+    return g_font_detail_list ? ui_list_root(g_font_detail_list) : NULL;
+}
+
+static const keymap_t *settings_display_keymap(void)
+{
+    return &ui_settings_display_page()->keys;
+}
+
+static const keymap_t *settings_theme_keymap(void)
+{
+    return &ui_settings_theme_page()->keys;
+}
+
+static const keymap_t *settings_font_keymap(void)
+{
+    return &ui_settings_font_page()->keys;
+}
+
+static const keymap_t *settings_font_detail_keymap(void)
+{
+    return &ui_settings_font_role_page()->keys;
+}
+
+static menu_t *settings_display_menu(void)
+{
+    return ui_settings_display_page();
+}
+
+static menu_t *settings_theme_menu(void)
+{
+    return ui_settings_theme_page();
+}
+
+static menu_t *settings_font_menu(void)
+{
+    return ui_settings_font_page();
+}
+
+static menu_t *settings_font_detail_menu(void)
+{
+    return ui_settings_font_role_page();
+}
+
+static list_page_t *settings_display_list(void)  { return g_display_list; }
+static list_page_t *settings_theme_list(void)    { return g_theme_list; }
+static list_page_t *settings_font_list(void)     { return g_font_list; }
+static list_page_t *settings_font_detail_list(void) { return g_font_detail_list; }
+
+/* The Display page: the rows re-read their values when shown and the
+ * effects of each change are applied. The navigation push is the shell's. */
+static void settings_display_on_show(void)
+{
+    ui_settings_display_page();   /* refresh_values(): re-point meta at the live model */
+    if (g_display_list) {
+        ui_list_refresh(g_display_list);
+    }
+}
+
+static void settings_display_activate(void)
+{
+    ui_screen_id_t t = ui_list_selected_target(g_display_list);
+    if (t == UI_SCREEN_NONE) {
+        ui_setting_effect_t fx = ui_settings_display_activate(ui_list_sel(g_display_list));
+        ui_list_refresh(g_display_list);
+        if (fx == UI_SETTING_EFFECT_MENU_STYLE) {
+            ui_mainmenu_sync_layout();   /* the menu view changed */
+        } else if (fx == UI_SETTING_EFFECT_SOFTKEYS) {
+            ui_shell_relayout();         /* content area changed  */
+        } else if (fx == UI_SETTING_EFFECT_WALLPAPER) {
+            ui_home_restyle();           /* the wallpaper canvas is re-drawn */
+            ui_shell_wallpaper_timer_sync();
+        } else if (fx == UI_SETTING_EFFECT_ANIMATION) {
+            ui_shell_wallpaper_timer_sync();
+            if (!model_settings()->wallpaper_animate) {
+                ui_wallpaper_redraw();   /* off: static still holds the screen */
+            }
+        }
+    } else {
+        ui_shell_open_page(t);
+    }
+}
+
+/* The theme page: the palette applies immediately; only the rows' ACTIVE
+ * marker needs refreshing. */
+static void settings_theme_activate(void)
+{
+    ui_settings_theme_activate(ui_list_sel(g_theme_list));
+    ui_list_refresh(g_theme_list);
+}
+
+/* The Font page re-reads its values on show and navigates to the role page. */
+static void settings_font_on_show(void)
+{
+    ui_settings_font_page();       /* refresh the meta strings */
+    ui_list_refresh(g_font_list);
+}
+
+static void settings_font_activate(void)
+{
+    /* The rows NAVIGATE now: the selected role opens its Face/Size page
+     * (issue #16 — nothing cycles on this page any more). */
+    ui_settings_font_open(ui_list_sel(g_font_list));
+    ui_shell_open_page(UI_SCREEN_FONT_DETAIL);
+}
+
+/* The role page re-reads its rows and title for the role just selected. */
+static void settings_font_detail_on_show(void)
+{
+    ui_settings_font_role_page();  /* refresh rows + title */
+    ui_list_refresh(g_font_detail_list);
+}
+
+static void settings_font_detail_activate(void)
+{
+    ui_settings_font_role_activate(ui_list_sel(g_font_detail_list));
+    ui_list_refresh(g_font_detail_list);
+}
+
+const ui_page_t ui_page_display = {
+    .name    = "display",
+    .screen  = UI_SCREEN_DISPLAY,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = settings_display_build,
+    .menu    = settings_display_menu,
+    .list    = settings_display_list,
+    .keymap  = settings_display_keymap,
+    .activate = settings_display_activate,
+    .options = ui_opts_display,
+    .on_show = settings_display_on_show,
+};
+
+const ui_page_t ui_page_theme = {
+    .name    = "theme",
+    .screen  = UI_SCREEN_THEME,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = settings_theme_build,
+    .menu    = settings_theme_menu,
+    .list    = settings_theme_list,
+    .keymap  = settings_theme_keymap,
+    .activate = settings_theme_activate,
+    .options = ui_opts_theme,
+};
+
+const ui_page_t ui_page_font = {
+    .name    = "font",
+    .screen  = UI_SCREEN_FONT,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = settings_font_build,
+    .menu    = settings_font_menu,
+    .list    = settings_font_list,
+    .keymap  = settings_font_keymap,
+    .activate = settings_font_activate,
+    .options = ui_opts_font,
+    .on_show = settings_font_on_show,
+};
+
+const ui_page_t ui_page_fontdetail = {
+    .name    = "fontdetail",
+    .screen  = UI_SCREEN_FONT_DETAIL,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = settings_font_detail_build,
+    .menu    = settings_font_detail_menu,
+    .list    = settings_font_detail_list,
+    .keymap  = settings_font_detail_keymap,
+    .activate = settings_font_detail_activate,
+    .options = ui_opts_font,
+    .on_show = settings_font_detail_on_show,
+};

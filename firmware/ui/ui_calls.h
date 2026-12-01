@@ -10,6 +10,7 @@
 #pragma once
 
 #include "ui_menu.h"
+#include "ui_pages.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -24,6 +25,10 @@ menu_t *ui_calls_history_page(void);
 /* The Contacts page: name + number (the number in the renderer's meta
  * column). Rows are inert — no compose screen yet (charter scope). */
 menu_t *ui_calls_contacts_page(void);
+
+/* The self-contained page structs (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_callhist;
+extern const ui_page_t ui_page_contacts;
 
 #ifdef __cplusplus
 }

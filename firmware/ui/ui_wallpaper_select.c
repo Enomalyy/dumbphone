@@ -40,6 +40,9 @@
 #include "ui_theme.h"
 #include "ui_wallpaper.h"
 #include "ui_wallpaper_select.h"
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
+#include "ui_shell.h"
 
 /* Colours are ROLES (ui_theme.h); the theme table owns the values. */
 #define C_GROUND   ui_color(UI_ROLE_GROUND)
@@ -252,3 +255,35 @@ int ui_wallpaper_select_original(void)
 {
     return g_original;
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h).                       */
+/* ----------------------------------------------------------------- */
+
+static lv_obj_t *wallpaper_build(void)
+{
+    return ui_wallpaper_select_build(ui_shell_content_area());
+}
+
+/* OK on the selector: persist the design on screen (the ONE write) and
+ * return to Display. BACK never reaches here — it pops, and the page's
+ * on_hide hands HOME its stored choice back. */
+static void wallpaper_activate(void)
+{
+    ui_wallpaper_select_apply();
+    ui_shell_go_back();
+}
+
+const ui_page_t ui_page_wallpaper = {
+    .name      = "wallpaper",
+    .screen    = UI_SCREEN_WALLPAPER,
+    .kind      = UI_PAGE_KIND_PREVIEW,
+    .backdrop  = UI_SCREEN_HOME,
+    .build     = wallpaper_build,
+    .keymap    = ui_wallpaper_select_keymap,
+    .activate  = wallpaper_activate,
+    .cycle     = ui_wallpaper_select_cycle,
+    .options   = ui_opts_wallpaper,
+    .on_show   = ui_wallpaper_select_on_show,
+    .on_hide   = ui_wallpaper_select_on_hide,
+};

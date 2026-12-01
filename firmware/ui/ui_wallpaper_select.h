@@ -24,6 +24,7 @@
 
 #include "lvgl.h"
 #include "ui_keymap.h"
+#include "ui_pages.h"
 
 /* Build the page. The registry's root is an empty slot (the page has no
  * furniture of its own); the overlay is built INSIDE HOME's root so the
@@ -50,3 +51,6 @@ void ui_wallpaper_select_apply(void);
  * (ui_wp_type_t values). */
 int ui_wallpaper_select_candidate(void);
 int ui_wallpaper_select_original(void);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_wallpaper;

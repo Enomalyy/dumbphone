@@ -21,6 +21,7 @@
 
 #include "hal/hal_input.h"
 #include "ui_menu.h"   /* ui_screen_id_t */
+#include "ui_pages.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,6 +74,10 @@ void ui_shortcut_picker_refresh(void);
 
 /* Apply picker row `row` to the armed slot and save. */
 void ui_shortcut_pick(int row);
+
+/* The self-contained page structs (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_shortcuts;
+extern const ui_page_t ui_page_shortcutpick;
 
 #ifdef __cplusplus
 }

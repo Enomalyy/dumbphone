@@ -15,6 +15,7 @@
 #include <stdint.h>
 
 #include "ui_menu.h"
+#include "ui_pages.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,6 +29,9 @@ void ui_messaging_settings_activate(uint8_t sel);
 void ui_messaging_settings_refresh(void);
 
 const keymap_t *ui_messaging_settings_keymap(void);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_messaging_settings;
 
 #ifdef __cplusplus
 }

@@ -63,6 +63,34 @@ void ui_shell_request_stub(const char *title);
  * UI thread. Used by the harness to capture a representative leaf page. */
 void ui_shell_show_stub(const char *title);
 
+/* --------------------------------------------------------------- */
+/* Page-module seams — the self-contained page structs (ui_pages.h) */
+/* live in their own modules and reach the shell through these. The */
+/* modules own their widgets, callbacks and data; the shell owns the */
+/* frame, the navigation stack and the appearance/layout passes. */
+/* --------------------------------------------------------------- */
+
+/* The content area every page builds into (UI thread). */
+lv_obj_t *ui_shell_content_area(void);
+
+/* The shared row-tap handler: a row tap = select + activate, routed to
+ * the shell's own activate() (the same path CENTER uses). */
+void ui_shell_row_tap(list_page_t *p, int idx);
+
+/* Navigation — what the modules ask the shell to do with a target. */
+void ui_shell_go_back(void);
+void ui_shell_push_screen(ui_screen_id_t id);
+void ui_shell_open_page(ui_screen_id_t id);
+void ui_shell_show_stub_title(const char *title);
+
+/* Shortcut dispatch (#23): a page's own key hook asks these first. */
+bool ui_shell_fire_shortcut(hal_key_t key);
+bool ui_shell_fire_shortcut_check(hal_key_t key);
+
+/* The HOME wallpaper loop's sync — a page restyle/relayout pass that */
+/* changed HOME's frame (the wallpaper) re-arms the tick here. */
+void ui_shell_wallpaper_timer_sync(void);
+
 /* The typing bar (#43): the strip's other face. A focused text field claims
  * it (left = input mode ABC/T9/123, right = language En/עברית); anything
  * else hands the caps back. Call after the page changes its focus state.

@@ -18,6 +18,9 @@
 #include "ui_text.h"
 #include "ui_theme.h"
 #include "ui_leaf.h"
+#include "ui_options.h"
+#include "ui_pages.h"
+#include "ui_shell.h"
 
 /* Colours are ROLES (ui_theme.h); the theme table owns the values. */
 #define C_GROUND      ui_color(UI_ROLE_GROUND)
@@ -226,3 +229,42 @@ const keymap_t *ui_leaf_stub_keymap(void)
 {
     return &km_stub;
 }
+
+/* ------------------------------------------------------------------ */
+/* The page structs — one self-contained row per page (ui_pages.h).    */
+/* Navigation stays the shell's; the modules own their widgets.        */
+/* ------------------------------------------------------------------ */
+
+static lv_obj_t *leaf_lock_build(void)
+{
+    ui_leaf_build_lock(ui_shell_content_area());
+    return ui_leaf_lock_root();
+}
+
+static lv_obj_t *leaf_stub_build(void)
+{
+    ui_leaf_build_stub(ui_shell_content_area());
+    return ui_leaf_stub_root();
+}
+
+const ui_page_t ui_page_lock = {
+    .name    = "lock",
+    .screen  = UI_SCREEN_LOCK,
+    .kind    = UI_PAGE_KIND_APP_VIEW,
+    .build   = leaf_lock_build,
+    .keymap  = ui_leaf_lock_keymap,
+    .options = ui_opts_lock,
+    .restyle = ui_leaf_restyle,
+    .relayout = ui_leaf_relayout,
+};
+
+const ui_page_t ui_page_stub = {
+    .name    = "stub",
+    .screen  = UI_SCREEN_STUB,
+    .kind    = UI_PAGE_KIND_APP_VIEW,
+    .build   = leaf_stub_build,
+    .keymap  = ui_leaf_stub_keymap,
+    .options = ui_opts_stub,
+    .restyle = ui_leaf_restyle,
+    .relayout = ui_leaf_relayout,
+};

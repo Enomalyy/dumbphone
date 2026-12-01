@@ -16,8 +16,9 @@
  * A row without a `target` is a VALUE row: CENTER cycles it. The page
  * function that handles the press returns what the change needs from the
  * shell — a value was flipped and the rows just need a refresh, a theme
- * switch and restyle, a font reload, or a re-layout — because the shell owns
- * the LVGL objects and the appearance passes. This module is LVGL-free.
+ * switch and restyle, a font reload, or a re-layout. The module owns the
+ * pages (build, keymap, selection and the four page structs); the shell owns
+ * the shared renderer loop, the appearance passes and the screen lifecycle.
  *
  * State lives in the model layer (model/settings.c, spec §16.4) and persists
  * through hal_storage.
@@ -28,6 +29,7 @@
 #include <stdint.h>
 
 #include "ui_menu.h"
+#include "ui_pages.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -74,8 +76,8 @@ typedef enum {
 #define CALL_PREF_WHATSAPP  0
 #define CALL_PREF_STANDARD  1
 
-/* The three pages (static data; the shell builds the renderer on top of
- * each once, and refreshes the rows after a change). */
+/* The three pages: static data; each module builds the renderer on top of
+ * it, refreshes the rows after a change, and owns the page struct. */
 menu_t *ui_settings_display_page(void);
 menu_t *ui_settings_theme_page(void);
 menu_t *ui_settings_font_page(void);
@@ -85,6 +87,12 @@ menu_t *ui_settings_font_page(void);
  * function refreshes its rows and title from that role. */
 void   ui_settings_font_open(uint8_t role);
 menu_t *ui_settings_font_role_page(void);
+
+/* The self-contained page structs (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_display;
+extern const ui_page_t ui_page_theme;
+extern const ui_page_t ui_page_font;
+extern const ui_page_t ui_page_fontdetail;
 
 /* The current Call Preference value as its display string ("WHATSAPP" /
  * "STANDARD"). The main menu's SETTINGS category shows it on its Call

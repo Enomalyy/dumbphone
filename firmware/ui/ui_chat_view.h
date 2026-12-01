@@ -17,6 +17,7 @@
 
 #include "lvgl.h"
 #include "ui_keymap.h"
+#include "ui_pages.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -58,6 +59,9 @@ void ui_chatview_refresh(void);
 /* Re-wear palette roles + font faces after a theme/font change (the shell's
  * appearance pass calls this). */
 void ui_chatview_restyle(void);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_conv;
 
 /* Re-derive sizes after a geometry change (the shell's relayout pass calls
  * this). Bubble widths depend only on the panel width, which is fixed per

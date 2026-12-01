@@ -20,6 +20,8 @@
 #include "model/settings.h"
 #include "ui_field.h"
 #include "ui_flavourtext.h"
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
 #include "ui_geometry.h"
 #include "ui_home.h"      /* ui_home_restyle — HOME re-wears on commit */
 #include "ui_shell.h"     /* ui_shell_typing_sync — the strip */
@@ -185,3 +187,34 @@ bool ui_flavourtext_commit(void)
     ui_home_restyle();                     /* HOME shows the new line now */
     return true;
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h).                       */
+/* ----------------------------------------------------------------- */
+
+static lv_obj_t *flavourtext_build(void)
+{
+    return ui_flavourtext_build(ui_shell_content_area());
+}
+
+/* OK commits and pops; BACK leaves without saving — the model is never
+ * written from a draft, so the previous value stands. */
+static void flavourtext_activate(void)
+{
+    ui_flavourtext_commit();   /* persists + re-wears HOME live (no-op if unchanged) */
+    ui_shell_go_back();        /* back to Display, whatever the commit did */
+}
+
+const ui_page_t ui_page_flavour = {
+    .name      = "flavour",
+    .screen    = UI_SCREEN_FLAVOUR_TEXT,
+    .kind      = UI_PAGE_KIND_EDITOR,
+    .build     = flavourtext_build,
+    .keymap    = ui_flavourtext_keymap,
+    .activate  = flavourtext_activate,
+    .options   = ui_opts_flavourtext,
+    .field     = ui_flavourtext_field,
+    .on_show   = ui_flavourtext_on_show,
+    .key       = ui_flavourtext_key,
+    .restyle   = ui_flavourtext_restyle,
+};

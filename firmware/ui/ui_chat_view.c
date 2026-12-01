@@ -25,6 +25,8 @@
 #include "model/messages.h"
 #include "ui_chat_view.h"
 #include "ui_compose.h"     /* the compose row (#25): editor, mic, STT, send */
+#include "ui_pages.h"
+#include "ui_options.h"
 #include "ui_icons.h"
 #include "ui_keymap.h"
 #include "ui_shell.h"
@@ -631,3 +633,33 @@ lv_obj_t *ui_chatview_build(lv_obj_t *parent)
 
     return g_root;
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h). Navigation stays      */
+/* the shell's; this module owns the widgets + the key hooks.         */
+/* ----------------------------------------------------------------- */
+
+static lv_obj_t *chatview_build(void)
+{
+    return ui_chatview_build(ui_shell_content_area());
+}
+
+static void chatview_on_hide(void)
+{
+    ui_compose_clear();
+}
+
+const ui_page_t ui_page_conv = {
+    .name      = "conv",
+    .screen    = UI_SCREEN_CONV,
+    .kind      = UI_PAGE_KIND_EDITOR,
+    .build     = chatview_build,
+    .keymap    = ui_chatview_keymap,
+    .options   = ui_opts_conv,
+    .on_hide   = chatview_on_hide,
+    .key       = ui_chatview_key,
+    .key_down  = ui_chatview_key_down,
+    .repeatable = ui_chatview_repeatable,
+    .full_height = true,
+    .relayout  = ui_chatview_relayout,
+};

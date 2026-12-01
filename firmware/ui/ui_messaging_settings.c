@@ -8,6 +8,8 @@
  */
 
 #include "ui_shell.h"   /* the screen enum: UI_SCREEN_* */
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
 #include "model/settings.h"
 #include "ui/ui_messaging_settings.h"
 #include "ui/ui_icons.h"
@@ -104,3 +106,47 @@ const keymap_t *ui_messaging_settings_keymap(void)
 {
     return &km_msg;
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h).                       */
+/* ----------------------------------------------------------------- */
+
+static list_page_t *g_msg_settings_list;
+
+static lv_obj_t *msg_settings_build(void)
+{
+    g_msg_settings_list = ui_list_build(ui_shell_content_area(), ui_messaging_settings_page());
+    return g_msg_settings_list ? ui_list_root(g_msg_settings_list) : NULL;
+}
+
+static menu_t *msg_settings_menu(void)
+{
+    return ui_messaging_settings_page();
+}
+
+static list_page_t *msg_settings_list(void)
+{
+    return g_msg_settings_list;
+}
+
+static void msg_settings_activate(void)
+{
+    if (!g_msg_settings_list) {
+        return;
+    }
+    ui_messaging_settings_activate(ui_list_sel(g_msg_settings_list));
+    ui_messaging_settings_refresh();
+    ui_list_refresh(g_msg_settings_list);
+}
+
+const ui_page_t ui_page_messaging_settings = {
+    .name    = "messaging",
+    .screen  = UI_SCREEN_MESSAGING_SETTINGS,
+    .kind    = UI_PAGE_KIND_LIST,
+    .build   = msg_settings_build,
+    .menu    = msg_settings_menu,
+    .list    = msg_settings_list,
+    .keymap  = ui_messaging_settings_keymap,
+    .activate = msg_settings_activate,
+    .options = ui_opts_messaging_settings,
+};

@@ -23,6 +23,7 @@
 #include "lvgl.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
+#include "ui_pages.h"
 
 /* Build the page under `parent` (the shell's content area). Returns the
  * list_page_t; NULL when the chat source is unavailable — the shell then
@@ -81,3 +82,6 @@ const char *ui_messaging_query(void);
 /* Appearance / geometry passes (the shell calls these with the rest). */
 void ui_messaging_restyle(void);
 void ui_messaging_relayout(void);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_chatlist;

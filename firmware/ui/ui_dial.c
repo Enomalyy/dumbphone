@@ -23,6 +23,8 @@
 #include "ui_theme.h"         /* UI_PANEL_W */
 #include "ui_typing.h"        /* the phone's one engine (name -> T9 digits) */
 #include "ui_dial.h"
+#include "ui/ui_pages.h"
+#include "ui/ui_options.h"
 
 #define DIAL_INSET_X  8   /* the field's inset from the panel edges */
 #define DIAL_GAP_Y    6   /* clearance between the field and the rows */
@@ -254,3 +256,41 @@ void ui_dial_relayout(void)
     dial_layout();
     ui_field_relayout(&g_field);
 }
+
+/* ----------------------------------------------------------------- */
+/* The self-contained page struct (ui_pages.h).                       */
+/* ----------------------------------------------------------------- */
+
+static lv_obj_t *dial_build(void)
+{
+    list_page_t *p = ui_dial_build(ui_shell_content_area());
+    return p ? ui_list_root(p) : NULL;
+}
+
+static list_page_t *dial_list(void)
+{
+    return ui_dial_page();
+}
+
+/* The dial page's OK / right softkey / CALL: the call is the honest stub
+ * the shortcuts' call action opens — there is no modem until R5b (#22). */
+static void dial_activate(void)
+{
+    const char *title = ui_dial_call_title();
+    if (title[0]) {
+        ui_shell_show_stub_title(title);
+    }
+}
+
+const ui_page_t ui_page_dial = {
+    .name      = "dial",
+    .screen    = UI_SCREEN_DIAL,
+    .kind      = UI_PAGE_KIND_EDITOR,
+    .build     = dial_build,
+    .keymap    = ui_dial_keymap,
+    .activate  = dial_activate,
+    .list      = dial_list,
+    .options   = ui_opts_dial,
+    .key       = ui_dial_key,
+    .relayout  = ui_dial_relayout,
+};

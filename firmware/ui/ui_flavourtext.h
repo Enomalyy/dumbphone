@@ -19,7 +19,8 @@
 
 #include "lvgl.h"   /* lv_obj_t */
 #include "ui_field.h"   /* ui_field_t */
-#include "ui_keymap.h"   /* keymap_t, hal_key_t */
+#include "ui_keymap.h"
+#include "ui_pages.h"   /* keymap_t, hal_key_t */
 
 #ifdef __cplusplus
 extern "C" {
@@ -43,6 +44,9 @@ bool             ui_flavourtext_key(hal_key_t key, uint32_t held_ms,
 /* Commit the current draft: persist it (if changed) and re-apply HOME
  * live. Returns true if the model changed. Safe before the page is built. */
 bool             ui_flavourtext_commit(void);
+
+/* The self-contained page struct (ui_pages.h), built in this module. */
+extern const ui_page_t ui_page_flavour;
 
 #ifdef __cplusplus
 }
