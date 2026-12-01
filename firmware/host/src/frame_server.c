@@ -25,6 +25,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -35,6 +36,7 @@
 #include <SDL2/SDL.h>
 
 #include "bezel.h"
+#include "frame_route.h"
 #include "hal/hal_input.h"
 #include "hal_sdl_host.h"
 
@@ -188,7 +190,17 @@ static const char PAGE_FMT[] =
 "let x=Math.round((e.clientX-r.left)/r.width*cv.width);"
 "let y=Math.round((e.clientY-r.top)/r.height*cv.height);"
 "return {x:Math.max(0,Math.min(cv.width-1,x)),y:Math.max(0,Math.min(cv.height-1,y))};}"
-"cv.addEventListener('pointerdown',e=>{e.preventDefault();const p=pt(e);send({tap:true,x:p.x,y:p.y});});"
+"function keyName(e){if(e.key.length===1&&e.key>='0'&&e.key<='9')return 'DIGIT_'+e.key;"
+"const m={'ArrowUp':'UP','ArrowDown':'DOWN','ArrowLeft':'LEFT','ArrowRight':'RIGHT',"
+"'Enter':'OK',' ':'OK','Backspace':'BACK','Escape':'BACK','Delete':'BACK',"
+"'Home':'HOME','Menu':'MENU','*':'STAR','#':'HASH'};"
+"return m[e.key]||null;}"
+"window.addEventListener('keydown',e=>{const k=keyName(e);if(!k||e.repeat)return;e.preventDefault();send({key:k,down:true});});"
+"window.addEventListener('keyup',e=>{const k=keyName(e);if(!k)return;e.preventDefault();send({key:k,down:false});});"
+"cv.addEventListener('pointerdown',e=>{e.preventDefault();const p=pt(e);send({down:true,x:p.x,y:p.y});});"
+"cv.addEventListener('pointermove',e=>{if(!(e.buttons&1))return;const p=pt(e);send({move:true,x:p.x,y:p.y});});"
+"cv.addEventListener('pointerup',e=>{const p=pt(e);send({up:true,x:p.x,y:p.y});});"
+"cv.addEventListener('pointercancel',e=>{const p=pt(e);send({up:true,x:p.x,y:p.y});});"
 "cv.addEventListener('contextmenu',e=>e.preventDefault());"
 "connect();</script></body></html>";
 
@@ -330,7 +342,40 @@ static void flush_releases(void)
     pthread_mutex_unlock(&s_pending_lock);
 }
 
-/* ---- tiny JSON scan ---------------------------------------------- */
+/* The JSON dispatch lives in frame_route.c (shared with test-host); only
+ * the bezel/tap-specific paths — the legacy tap and the legacy bezel-cap
+ * key — stay here. */
+static void handle_message(const char *json, size_t len)
+{
+    if (frame_route_message(json, len)) {
+        return;
+    }
+    char buf[512];
+    if (len >= sizeof buf) {
+        return;
+    }
+    memcpy(buf, json, len);
+    buf[len] = '\0';
+
+    int x, y;
+    if (json_int(buf, "x", &x) && json_int(buf, "y", &y)) {
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x >= s_win_w) x = s_win_w - 1;
+        if (y >= s_win_h) y = s_win_h - 1;
+        if (strstr(buf, "\"tap\"")) {
+            do_tap(x, y);
+            return;
+        }
+    }
+
+    char key[32];
+    if (json_str(buf, "key", key, sizeof key)) {
+        do_key(key);
+    }
+}
+
+/* ---- tiny JSON scan (legacy fallback only) ---------------------- */
 
 static bool json_int(const char *s, const char *key, int *out)
 {
@@ -369,31 +414,6 @@ static bool json_str(const char *s, const char *key, char *out, size_t out_len)
     }
     out[i] = '\0';
     return i > 0;
-}
-
-static void handle_message(const char *json, size_t len)
-{
-    char buf[512];
-    if (len >= sizeof buf) {
-        return;
-    }
-    memcpy(buf, json, len);
-    buf[len] = '\0';
-
-    int x, y;
-    if (json_int(buf, "x", &x) && json_int(buf, "y", &y) &&
-        strstr(buf, "\"tap\"")) {
-        if (x < 0) x = 0;
-        if (y < 0) y = 0;
-        if (x >= s_win_w) x = s_win_w - 1;
-        if (y >= s_win_h) y = s_win_h - 1;
-        do_tap(x, y);
-        return;
-    }
-    char key[32];
-    if (json_str(buf, "key", key, sizeof key)) {
-        do_key(key);
-    }
 }
 
 /* ---- WebSocket framing ------------------------------------------- */
@@ -728,6 +748,10 @@ int frame_server_start(const char *bind_ip, int port, int fps)
     if (s_win_w <= 0 || s_win_h <= 0) {
         return 0;
     }
+    frame_route_set_window(s_win_w, s_win_h);
+    int panel_x = 0, panel_y = 0, panel_w = 0, panel_h = 0;
+    bezel_panel_rect(&panel_x, &panel_y, &panel_w, &panel_h);
+    frame_route_set_panel(panel_x, panel_y, bezel_scale());
     size_t bytes = (size_t)s_win_w * (size_t)s_win_h * 4;
     s_argb = malloc(bytes);
     s_prev = malloc(bytes);

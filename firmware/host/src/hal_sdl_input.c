@@ -18,6 +18,7 @@
 #include "bezel.h"
 #include "hal/hal_input.h"
 #include "hal_sdl_host.h"
+#include "ui/ui_geometry.h"
 
 #define RING_SIZE 64
 
@@ -91,8 +92,8 @@ static void push_touch(hal_input_type_t type, int wx, int wy)
     int y = (int)((float)(wy - py) / scale);
     if (x < 0) x = 0;
     if (y < 0) y = 0;
-    if (x > 319) x = 319;
-    if (y > 479) y = 479;
+    if (x > ui_geom_w() - 1) x = ui_geom_w() - 1;
+    if (y > ui_geom_h() - 1) y = ui_geom_h() - 1;
 
     hal_input_event_t ev = { .type = type };
     ev.u.touch.x = (uint16_t)x;

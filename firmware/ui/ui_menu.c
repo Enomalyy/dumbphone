@@ -1484,6 +1484,8 @@ uint8_t ui_list_sel(const list_page_t *p) { return p ? p->m->sel : 0; }
 uint8_t ui_list_cat(const list_page_t *p) { return p ? p->m->cat_sel : 0; }
 lv_obj_t *ui_list_root(const list_page_t *p) { return p ? p->root : NULL; }
 
+lv_obj_t *ui_list_rows_box(const list_page_t *p) { return p ? p->rows_box : NULL; }
+
 void ui_list_set_gesture_cb(list_page_t *p, ui_list_gesture_cb cb)
 {
     if (p) {

@@ -41,6 +41,7 @@
 #include "model/sync.h"
 #include "model/t9.h"
 #include "model/t9_dict.h"
+#include "lvgl.h"
 #include "ui/ui_capture.h"
 #include "ui/ui_chat_view.h"
 #include "ui/ui_compose.h"
@@ -4900,6 +4901,12 @@ static void test_home_hint_role_and_zorder(void)
     CHECK(ui_wallpaper_get() == UI_WP_NONE, "home-hint: NONE restored");
     CHECK(lv_color_eq(lv_obj_get_style_text_color(hint, 0), ui_color(UI_ROLE_ACCENT)),
           "home-hint: NONE keeps ACCENT");
+
+    /* The root this test built by hand is an orphan: the shell tracks only the
+     * boot-time page roots, so the hide/show loop never touches it. Leave the
+     * screen exactly as the boot path would have left it — the orphan must not
+     * sit visible and intercept input in the tests that follow. */
+    lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* Stage 3 — the wallpaper selector, driven the way the panel drives it: the
@@ -6290,6 +6297,28 @@ static void test_storage_device_sd_sparse(void)
 /* Phase 2 gate item 1: the virtual I/O latency clock. A 4 KB UI-thread flash
  * read must assert frame_ui_stall_us >= 260 and survive the 1000 µs budget;
  * the accumulator resets per frame; an over-budget frame trips the gate. */
+/* The press/move/release phase machine for the drag test (file scope so the
+ * indev callback sees it). */
+/* The production arc: an initial release, then press / move / release. */
+static void drag_read_cb(lv_indev_t *indev, lv_indev_data_t *d)
+{
+    static const struct { bool pressed; int y; } arc[6] = {
+        { false, 160 },
+        { true, 160 },
+        { true, 120 },
+        { true, 60 },
+        { false, 60 },
+    };
+    static int phase = 0;
+    (void)indev;
+    if (phase >= (int)(sizeof(arc) / sizeof(arc[0]))) phase = 0;
+    d->point.x = 160;
+    d->point.y = arc[phase].y;
+    d->state = arc[phase].pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    printf("DBG  cb phase%d state%d (y=%d)\n", phase, (int)d->state, d->point.y);
+    phase = (phase + 1) % (int)(sizeof(arc) / sizeof(arc[0]));
+}
+
 static void test_sim_hal_contracts(void)
 {
     storage_device_set_config(0, 0, 1, 0, "data-sim-clock-test");
@@ -6373,6 +6402,79 @@ static void test_sim_hal_contracts(void)
         CHECK(hal_flash_map_ro("t9_dict_fr", NULL) == NULL,
               "a third distinct partition is refused (absent blobs)");
     }
+
+    /* Phase 2 gate item 4: a touch drag scrolls the row area without
+     * activating a row. The drag is driven through LVGL's own indev machinery
+     * — the same press->move->release arc the frame server / SDL path feeds
+     * (ui_input.c). An earlier test rebuilt ui_home's module root by hand
+     * (not the shell-managed page root), so it is hidden here — the same
+     * state a device shows with no stray root. */
+    {
+        test_shell_ensure_init();
+        lv_obj_add_flag(ui_home_root(), LV_OBJ_FLAG_HIDDEN);
+        ui_shell_request_screen(UI_SCREEN_CHATLIST);
+        ui_shell_run_iteration();
+        list_page_t *p = ui_messaging_page();
+        lv_obj_t *rows = p ? ui_list_rows_box(p) : NULL;
+        CHECK(rows != NULL, "drag-scroll: chatlist page has rows");
+        CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST,
+              "drag-scroll: CHATLIST is the active screen");
+
+        int sel_before = (int)ui_list_sel(p);
+        int sy_before = (int)lv_obj_get_scroll_y(rows);
+
+        /* One indev, four reads. The press lands on the first row (the
+         * rows carry PRESS_LOCK), so the same row is held for the whole drag.
+         * The drag is a real 100 px upward move across two press frames. */
+        lv_indev_t *indev = lv_indev_create();
+        lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
+        lv_indev_set_scroll_limit(indev, UI_SCROLL_DEADZONE_PX);
+        lv_indev_set_read_cb(indev, drag_read_cb);
+        for (int i = 0; i < 5; i++) {
+            lv_indev_read(indev);
+            printf("DBG  after read%d: sy=%d active_obj=%p press_moved=%d scroll_obj=%p\n",
+                   i + 1, (int)lv_obj_get_scroll_y(rows),
+                   (void*)lv_indev_get_active_obj(),
+                   lv_indev_get_press_moved(indev),
+                   (void*)lv_indev_get_scroll_obj(indev));
+        }
+        lv_indev_delete(indev);
+
+        uint32_t rc = lv_obj_get_child_count(rows);
+        printf("DBG  row count=%u\n", (unsigned)rc);
+        int max_vis_y2 = 0;
+        for (uint32_t i = 0; i < rc; i++) {
+            lv_obj_t *r = lv_obj_get_child(rows, (int)i);
+            lv_area_t ra;
+            lv_obj_get_coords(r, &ra);
+            int hidden = lv_obj_has_flag(r, LV_OBJ_FLAG_HIDDEN);
+            printf("DBG    row[%u] y2=%ld hidden=%d\n", (unsigned)i, (long)ra.y2, hidden);
+            if (!hidden && ra.y2 > max_vis_y2) max_vis_y2 = (int)ra.y2;
+        }
+        printf("DBG  max visible row y2=%d\n", max_vis_y2);
+        printf("DBG  box ht=%ld content st=%d sb=%d rect=(%ld,%ld)-(%ld,%ld)\n",
+               (long)(lv_obj_get_height(rows)),
+               (int)lv_obj_get_scroll_top(rows),
+               (int)lv_obj_get_scroll_bottom(rows),
+               (long)({lv_area_t a; lv_obj_get_coords(rows, &a); a.x1;}),
+               (long)({lv_area_t a; lv_obj_get_coords(rows, &a); a.y1;}),
+               (long)({lv_area_t a; lv_obj_get_coords(rows, &a); a.x2;}),
+               (long)({lv_area_t a; lv_obj_get_coords(rows, &a); a.y2;}));
+        int sel_after = (int)ui_list_sel(p);
+        int sy_after = (int)lv_obj_get_scroll_y(rows);
+        printf("DBG  sel=%d->%d sy=%d->%d press_moved_release=%d\n", sel_before, sel_after, sy_before, sy_after, 0);
+        CHECK(sel_after == sel_before,
+              "drag-scroll: the row selection did not change");
+        CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST,
+              "drag-scroll: the screen is unchanged");
+        CHECK(sy_after != sy_before,
+              "drag-scroll: the row area scrolled vertically");
+
+        /* restore the shell to the state it started in */
+        ui_shell_request_screen(UI_SCREEN_HOME);
+        ui_shell_run_iteration();
+    }
+
 
     /* Leave the test's global state as we found it. */
     dp_sim_clock_set_ui_thread(false);

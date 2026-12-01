@@ -188,6 +188,11 @@ uint8_t ui_list_cat(const list_page_t *p);
 /* The page's root LVGL object (the shell shows/hides it as a screen). */
 lv_obj_t *ui_list_root(const list_page_t *p);
 
+/* The scrollable row area (the LVGL scroll target). Exposed for the tests,
+ * which read its scroll offset to prove a drag scrolls without activating
+ * a row. NULL when the page is not built. */
+lv_obj_t *ui_list_rows_box(const list_page_t *p);
+
 /* Set the page's horizontal-swipe handler (NULL = no swipe handling). The
  * shell wires it for pages with a category strip. */
 void ui_list_set_gesture_cb(list_page_t *p, ui_list_gesture_cb cb);
