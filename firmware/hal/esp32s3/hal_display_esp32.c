@@ -305,7 +305,7 @@ int hal_display_init(void)
         .data5_io_num    = -1,
         .data6_io_num    = -1,
         .data7_io_num    = -1,
-        .max_transfer_sz = (int)shadow_len,
+        .max_transfer_sz = (int)DMA_BOUNCE_BUF_BYTES,
     };
     /* IDF 5.5's third argument is the DMA channel selector, not a memory type. */
     if (spi_bus_initialize(DP_SPI_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) {

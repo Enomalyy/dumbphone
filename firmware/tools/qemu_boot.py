@@ -20,6 +20,30 @@ import sys
 FW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+
+def stale_elf(fw_dir, elf):
+    """Return (stale, newest_src) for a stale ELF, else (False, None)."""
+    newest = None
+    newest_mtime = 0.0
+    for dirpath, dirs, files in os.walk(fw_dir):
+        skip = {"build", "build-host", "__pycache__", ".git"}
+        dirs[:] = [d for d in dirs if d not in skip]
+        for name in files:
+            if not name.endswith((".c", ".h")):
+                continue
+            path = os.path.join(dirpath, name)
+            mtime = os.path.getmtime(path)
+            if mtime > newest_mtime:
+                newest_mtime, newest = mtime, path
+    try:
+        elf_mtime = os.path.getmtime(elf)
+    except OSError:
+        return False, None
+    if newest and newest_mtime > elf_mtime:
+        return True, newest
+    return False, None
+
+
 def main():
     ap = argparse.ArgumentParser(description="Headless QEMU boot assertion")
     ap.add_argument("--firmware-dir", default=FW_DIR)
@@ -33,6 +57,12 @@ def main():
 
     if not os.path.isfile(elf):
         print("qemu_boot: FAIL - ELF %s not found (run `just build-s3` first)" % elf)
+        return 2
+
+    stale, newest_src = stale_elf(fw, elf)
+    if stale:
+        print("qemu_boot: FAIL - ELF %s is older than source file %s\n"
+              "           rebuild with `just build-s3` first)" % (elf, newest_src))
         return 2
 
     # flash image: merge the same parts idf.py qemu merges, at the configured size

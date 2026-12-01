@@ -108,6 +108,30 @@ def parse_su_file(path):
     return entries
 
 
+
+def stale_elf(fw_dir, elf):
+    """Return (stale, newest_src, newest_src_mtime) for a stale ELF, else (False, None, None)."""
+    newest = None
+    newest_mtime = 0.0
+    for dirpath, dirs, files in os.walk(fw_dir):
+        skip = {"build", "build-host", "__pycache__", ".git"}
+        dirs[:] = [d for d in dirs if d not in skip]
+        for name in files:
+            if not name.endswith((".c", ".h")):
+                continue
+            path = os.path.join(dirpath, name)
+            mtime = os.path.getmtime(path)
+            if mtime > newest_mtime:
+                newest_mtime, newest = mtime, path
+    try:
+        elf_mtime = os.path.getmtime(elf)
+    except OSError:
+        return False, None, None
+    if newest and newest_mtime > elf_mtime:
+        return True, newest, newest_mtime
+    return False, None, None
+
+
 def collect_su_frames(build_dir, src_roots):
     """Return (worst_frame, dynamic-visibility count, rel-path list).
 
@@ -162,6 +186,12 @@ def main():
 
     if not os.path.isfile(elf):
         print("budget_check: FAIL - ELF %s not found (run `just build-s3` first)" % elf)
+        return 2
+
+    stale, newest_src, _ = stale_elf(FW_DIR, elf)
+    if stale:
+        print("budget_check: FAIL - ELF %s is older than source file %s\n"
+              "             rebuild with `just build-s3` first)" % (elf, newest_src))
         return 2
 
     failures = []
