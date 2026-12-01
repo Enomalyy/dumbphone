@@ -21,6 +21,7 @@
 
 #include "../host/src/storage_device.h"
 
+#include "hal/hal_display.h"
 #include "hal/hal_gram.h"
 #include "hal/hal_storage.h"
 #include "model/chat_groups.h"
@@ -4177,6 +4178,7 @@ static void test_shell_ensure_init(void)
     if (!g_shell_up) {
         g_shell_up = 1;
         ui_geometry_set(320, 480);
+        hal_display_init();
         ui_shell_init();   /* fonts + display for the compose view */
     }
 }
@@ -5451,13 +5453,18 @@ static void test_mem_budget_and_font_lru(void)
         DP_CONSTRAINT_PSRAM_STATIC_BSS_MAX_BYTES;
     const uint32_t psram_peak = dp_mem_peak_bytes(DP_MEM_REGION_PSRAM);
     const uint32_t lvgl_peak = dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL);
+    const uint32_t sram_live = dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM);
+    const uint32_t sram_peak = dp_mem_peak_bytes(DP_MEM_REGION_INTERNAL_SRAM);
     printf("test_mem_budget_and_font_lru: psram_peak=%u B (limit %u B = "
-           "total %u B - static_bss %u B), lvgl_peak=%u B (limit %u B)\n",
+           "total %u B - static_bss %u B), lvgl_peak=%u B (limit %u B), "
+           "sram_live=%u B, sram_peak=%u B (limit %u B)\n",
            (unsigned)psram_peak, (unsigned)host_psram_peak_max,
            (unsigned)DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES,
            (unsigned)DP_CONSTRAINT_PSRAM_STATIC_BSS_MAX_BYTES,
            (unsigned)lvgl_peak,
-           (unsigned)DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES);
+           (unsigned)DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES,
+           (unsigned)sram_live, (unsigned)sram_peak,
+           (unsigned)DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES);
 
     /* The accessor now counts the primary LRU (<= 8) plus the Hebrew/emoji
      * data-script fallback table (<= FB_MAX x 2 = 16, audit B2 / M6): the
@@ -5466,8 +5473,12 @@ static void test_mem_budget_and_font_lru(void)
           "mem-budget: font cache + fallbacks <= budget across the full cycle");
     CHECK(lvgl_peak <= DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES,
           "mem-budget: LVGL peak <= ceiling across the full cycle (audit B2)");
-    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+    CHECK(sram_live > 0,
+          "mem-budget: internal SRAM live > 0 (production callers tracked, audit B1)");
+    CHECK(sram_live <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
           "mem-budget: internal SRAM live <= ceiling after the full cycle");
+    CHECK(sram_peak <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+          "mem-budget: internal SRAM peak <= ceiling across the full cycle");
     CHECK(psram_peak <= host_psram_peak_max,
           "mem-budget: peak PSRAM <= total ceiling minus static .ext_ram.bss ceiling (audit M5)");
 
@@ -5571,9 +5582,15 @@ static void test_font_eviction_restyle(void)
  * so the shell being up (LVGL + font cache) cannot hide a regression. */
 static void test_dp_mem_budget_seams(void)
 {
+    test_shell_ensure_init();
     uint32_t sram0 = dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM);
     uint32_t psram0 = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
     uint32_t other0 = dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_OTHER);
+
+    CHECK(sram0 > 0,
+          "b1: production boot tracks non-zero internal SRAM");
+    CHECK(sram0 <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+          "b1: production internal SRAM baseline fits under ceiling");
 
     /* Untagged <= 256 B: internal SRAM, subsys OTHER. */
     uint8_t *p256 = (uint8_t *)dp_mem_alloc(256);
@@ -5635,6 +5652,27 @@ static void test_dp_mem_budget_seams(void)
           "b1: PSRAM live returns to baseline");
     CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_OTHER) == other0,
           "b1: OTHER subsys live returns to baseline");
+
+    /* Synthetic over-allocation: dp_mem_budget is instrumentation (see
+     * dp_mem_budget.h), so allocating 1 B past the remaining internal-SRAM
+     * headroom must push both live and peak past sram_dynamic_live_max_bytes —
+     * proving the ceiling comparison fires on an overrun — and freeing it must
+     * restore the live baseline cleanly. */
+    if (sram0 <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES) {
+        size_t over_bytes =
+            (size_t)(DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES - sram0) + 1u;
+        uint8_t *over = (uint8_t *)dp_sram_alloc(DP_MEM_SUBSYS_MODEL, over_bytes);
+        CHECK(over != NULL, "b1: synthetic over-ceiling SRAM alloc succeeds");
+        CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) >
+                  DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+              "b1: synthetic over-allocation trips the internal-SRAM ceiling check");
+        CHECK(dp_mem_peak_bytes(DP_MEM_REGION_INTERNAL_SRAM) >
+                  DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+              "b1: peak internal SRAM records the synthetic ceiling overrun");
+        dp_mem_free(over);
+        CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0,
+              "b1: internal SRAM live returns to baseline after over-allocation");
+    }
 }
 
 

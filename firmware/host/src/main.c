@@ -62,6 +62,7 @@
 #include "hal/hal_input.h"
 #include "hal/hal_storage.h"
 #include "model/chat_groups.h"
+#include "model/dp_mem_budget.h"
 #include "model/chat_model.h"
 #include "model/settings.h"
 #include "model/store.h"
@@ -83,6 +84,77 @@
 #include <emscripten.h>
 #endif
 
+/* ---- Steady-state frame-alloc monitor (Phase 1 gate, item 3) -------
+ *
+ * Any ui_shell_run_iteration() tick that does not build a first-visit lazy
+ * page must allocate zero (dp_mem_frame_allocs() flat across the tick). A
+ * lazy build is visible as a rise in ui_shell_built_page_count() across the
+ * tick, and the one frame that presents the freshly built page is excluded
+ * too (its first render fills the tiny_ttf cache). Everything else
+ * allocating is a steady-state leak and fails the render.
+ *
+ * The monitor is armed by the shot path AFTER the scene has settled (the
+ * boot ticks and the first-render-of-a-freshly-opened-page ticks are not
+ * steady state), so the probe only watches idle steady frames. In the
+ * ordinary frame loop the monitor is armed from boot and the report is
+ * printed at shutdown for telemetry; the hard gate lives in the shot path
+ * (and in test_host), where every scene is reproducible.
+ */
+static bool steady_armed;
+static uint32_t g_steady_allocs;        /* allocs in steady ticks */
+static uint32_t g_steady_alloc_ticks;   /* steady ticks that allocated */
+static uint32_t g_steady_ticks;         /* steady ticks seen */
+static uint32_t g_first_visit_ticks;    /* ticks that built a lazy page */
+static int g_just_built_page;           /* one tick of render grace */
+
+static void steady_arm(void)
+{
+    steady_armed = true;
+    g_steady_allocs = 0;
+    g_steady_alloc_ticks = 0;
+    g_steady_ticks = 0;
+    g_first_visit_ticks = 0;
+    g_just_built_page = 0;
+}
+
+/* One frame tick of the monitor (called from the UI thread only). */
+static void steady_monitor_tick(void)
+{
+    /* Always run the frame tick — the monitor only observes it when armed. */
+    bool armed = steady_armed;
+    uint32_t before = 0;
+    int pages_before = 0;
+    if (armed) {
+        before = dp_mem_frame_allocs();
+        pages_before = ui_shell_built_page_count();
+    }
+    ui_shell_run_iteration();
+    if (!armed) {
+        return;
+    }
+    uint32_t delta = dp_mem_frame_allocs() - before;
+    int pages_after = ui_shell_built_page_count();
+    if (pages_after > pages_before) {
+        g_first_visit_ticks++;
+        g_just_built_page = 1;
+    } else if (g_just_built_page) {
+        g_just_built_page = 0;   /* the fresh page's first render */
+    } else if (delta > 0) {
+        g_steady_allocs += delta;
+        g_steady_alloc_ticks++;
+    }
+    g_steady_ticks++;
+}
+
+static void steady_report(void)
+{
+    /* stderr: golden.sh captures it per scene and gates on it. */
+    fprintf(stderr, "[frame-allocs] steady-state allocs=%u (steady ticks=%u, "
+            "alloc ticks=%u, first-visit lazy ticks=%u)\n",
+            (unsigned)g_steady_allocs, (unsigned)g_steady_ticks,
+            (unsigned)g_steady_alloc_ticks, (unsigned)g_first_visit_ticks);
+}
+
 static void sleep_ms(long ms)
 {
     struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
@@ -101,7 +173,7 @@ static void *ui_thread(void *arg)
     fflush(stdout);
 
     while (!ui_shell_quit_requested()) {
-        ui_shell_run_iteration();   /* drain HAL input queue + lv_timer_handler */
+        steady_monitor_tick();   /* drain HAL input queue + lv_timer_handler */
         sleep_ms(5);
     }
     return NULL;
@@ -939,9 +1011,26 @@ int main(int argc, char **argv)
             printf("[main] wrote %s (window)\n", shot_win_path);
         }
 
+        /* Steady-state gate (Phase 1, item 3): everything has settled.
+         * Give the UI thread a couple of extra ticks to flush the pending
+         * render, then arm the monitor and count only the idle steady
+         * frames — the frame is already written, and the failure is
+         * reported loudly after the join. */
+        settle(2);
+        steady_arm();
+        settle(3);
+
         ui_shell_request_quit();
         pthread_join(ui, NULL);
         hal_display_shutdown();
+        steady_report();
+        if (g_steady_allocs > 0) {
+            fprintf(stderr, "[frame-allocs] FAIL: %u allocation(s) in "
+                    "steady-state frame(s) (%u steady ticks, %u offending)\n",
+                    (unsigned)g_steady_allocs, (unsigned)g_steady_ticks,
+                    (unsigned)g_steady_alloc_ticks);
+            return 1;
+        }
         return 0;
     }
 
@@ -959,6 +1048,7 @@ int main(int argc, char **argv)
     }
 
     /* Core 0: pump SDL until the window closes or the power key quits. */
+    steady_arm();   /* report-only telemetry in the ordinary loop */
     while (!hal_display_quit_requested() && !ui_shell_quit_requested()) {
         hal_display_pump();
         sleep_ms(8);
@@ -969,6 +1059,7 @@ int main(int argc, char **argv)
     ui_shell_request_quit();
     pthread_join(ui, NULL);
     hal_display_shutdown();
+    steady_report();
 #endif
     return 0;
 }

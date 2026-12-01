@@ -25,6 +25,15 @@
 # a frame only when its pixels actually moved — a leg that fixes one screen
 # does not churn all 90 files.
 #
+# The steady-state allocation contract (Phase 1, item 3): every scene is also
+# checked for steady-state frame allocations. The render binary prints a
+# machine-readable `[frame-allocs] steady-state allocs=N (steady ticks=S,
+# alloc ticks=T, first-visit lazy ticks=V)` line on stderr and exits 1 when
+# N > 0 after the frame is written. The render below is therefore
+# doubly checked — pixels against the committed frame AND no steady-state
+# allocation — and a scene that regresses the budget fails the gate with
+# the count in its message, not with a bare "render failed".
+#
 # `check` never touches ../screenshots/ — renders go to a temp dir. It also
 # fails if a committed frame has no recipe here (except the documented
 # exclusions below), so a frame can never silently drop out of the gate.
@@ -115,6 +124,18 @@ for ((i = 0; i < n; i++)); do
     frame=${frames[$i]}
     ref="$SHOTS/$frame.png"
     ppm="$tmp/f$i.ppm"
+
+    # The machine-readable steady-state line, if the binary printed one. A
+    # nonzero count is a gate failure even if the render exited 0.
+    steady=""
+    if [ -f "$tmp/err-$i" ]; then
+        steady=$(grep -o '\[frame-allocs\] steady-state allocs=[0-9]*' "$tmp/err-$i" | tail -1 | sed 's/.*=//')
+    fi
+    if [ -n "$steady" ] && [ "$steady" != "0" ]; then
+        echo "FAIL $frame: steady-state allocs=$steady" >&2
+        fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(frame-allocs)"
+        continue
+    fi
 
     if [ -f "$tmp/fail-$i" ] || [ ! -f "$ppm" ]; then
         echo "FAIL $frame: render failed" >&2

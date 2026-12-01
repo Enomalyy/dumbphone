@@ -20,9 +20,13 @@
 #include "bezel.h"
 #include "hal/hal_display.h"
 #include "hal_sdl_host.h"
+#include "model/dp_mem_budget.h"
 #include "ui/ui_geometry.h"
 
+#define DMA_BOUNCE_STRIP_ROWS 24
+
 static uint16_t *frame;               /* canonical panel buffer, RGB565 */
+static uint8_t  *s_dma_bounce;        /* 24-row internal-SRAM DMA bounce model */
 static int s_fb_w, s_fb_h;            /* runtime panel size (device px)  */
 static SDL_Window *window;
 static SDL_Surface *fb_surface;       /* wraps `frame`, zero-copy */
@@ -58,6 +62,15 @@ int hal_display_init(void)
     frame = malloc((size_t)s_fb_w * s_fb_h * sizeof(uint16_t));
     if (!frame) {
         SDL_Log("panel framebuffer allocation failed");
+        return -1;
+    }
+    s_dma_bounce = (uint8_t *)dp_sram_alloc(
+        DP_MEM_SUBSYS_UI,
+        (size_t)s_fb_w * DMA_BOUNCE_STRIP_ROWS * sizeof(uint16_t));
+    if (!s_dma_bounce) {
+        SDL_Log("internal-SRAM DMA bounce allocation failed");
+        free(frame);
+        frame = NULL;
         return -1;
     }
 
@@ -178,7 +191,7 @@ static int compose_and_present(const SDL_Rect *panel_area)
 int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
                           uint16_t w, uint16_t h)
 {
-    if (!window || !fb_surface || !compose || !gfx_lock || !pixels) {
+    if (!window || !fb_surface || !compose || !gfx_lock || !s_dma_bounce || !pixels) {
         return -1;
     }
     if (w == 0 || h == 0 || x + w > s_fb_w || y + h > s_fb_h) {
@@ -187,9 +200,19 @@ int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
     int rc;
     SDL_LockMutex(gfx_lock);
     const uint8_t *src = (const uint8_t *)pixels;
-    for (uint16_t ry = 0; ry < h; ry++) {
-        memcpy(&frame[(size_t)(y + ry) * s_fb_w + x], src + (size_t)ry * w * 2,
-               (size_t)w * 2);
+    size_t row_bytes = (size_t)w * 2;
+    /* Stage 24-row strips through s_dma_bounce, mirroring hal_display_esp32.c's
+     * internal-SRAM SPI2 DMA bounce path (Rule S1 + audit B1). */
+    for (uint16_t strip_off = 0; strip_off < h; strip_off += DMA_BOUNCE_STRIP_ROWS) {
+        uint16_t strip_h = (uint16_t)(h - strip_off);
+        if (strip_h > DMA_BOUNCE_STRIP_ROWS) strip_h = DMA_BOUNCE_STRIP_ROWS;
+        memcpy(s_dma_bounce, src + (size_t)strip_off * row_bytes,
+               (size_t)strip_h * row_bytes);
+        for (uint16_t ry = 0; ry < strip_h; ry++) {
+            memcpy(&frame[(size_t)(y + strip_off + ry) * s_fb_w + x],
+                   s_dma_bounce + (size_t)ry * row_bytes,
+                   row_bytes);
+        }
     }
     SDL_Rect area = { x, y, w, h };
     rc = compose_and_present(&area);
@@ -263,6 +286,8 @@ bool hal_display_quit_requested(void)
 
 void hal_display_shutdown(void)
 {
+    dp_mem_free(s_dma_bounce);
+    s_dma_bounce = NULL;
     free(frame);
     frame = NULL;
     if (fb_surface) {

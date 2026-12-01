@@ -67,6 +67,7 @@
 #include "dp_board_esp32.h"     /* I2C0 + TCA9554 panel reset (shared with input) */
 #include "hal/hal_display.h"
 #include "hal/hal_gram.h"
+#include "model/dp_mem_budget.h" /* internal-SRAM accounting for s_dma_bounce (audit B1) */
 
 static const char *TAG = "dp-display";
 
@@ -263,12 +264,13 @@ int hal_display_init(void)
     }
     memset(shadow, 0, shadow_len);
 
-    s_dma_bounce = heap_caps_malloc(DMA_BOUNCE_BUF_BYTES,
-                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
     if (!s_dma_bounce) {
-        ESP_LOGE(TAG, "no internal DMA RAM for the bounce buffer (%zu bytes)",
-                 (size_t)DMA_BOUNCE_BUF_BYTES);
-        return -1;
+        s_dma_bounce = (uint8_t *)dp_sram_alloc(DP_MEM_SUBSYS_UI, DMA_BOUNCE_BUF_BYTES);
+        if (!s_dma_bounce) {
+            ESP_LOGE(TAG, "no internal DMA RAM for the bounce buffer (%zu bytes)",
+                     (size_t)DMA_BOUNCE_BUF_BYTES);
+            return -1;
+        }
     }
 
     tx_done = xSemaphoreCreateBinary();

@@ -71,8 +71,10 @@ int ui_port_init(void)
     /* Full-frame RGB565 draw buffer (2 bytes/px). Heap: the panel size is a
      * runtime value (ui_geometry.c, spec §15), so it cannot be a static array.
      * Allocated once here; no allocation in the hot path. The device target
-     * uses a partial buffer in PSRAM instead — that is a per-target choice,
-     * and it lives on this side of the seam. */
+     * (hal/esp32s3/ui_port_esp32.c) uses a 48-line partial buffer in internal
+     * DMA SRAM via dp_sram_alloc(); the host keeps a full-frame buffer so LVGL
+     * renders each invalidation in a single band (avoiding 48-line band-split
+     * rounding against the committed golden frames). */
     draw_buf = malloc((size_t)panel_w * panel_h * 2);
     if (!draw_buf) {
         printf("ui_port: draw buffer allocation failed\n");

@@ -30,7 +30,6 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
-#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 
@@ -38,6 +37,7 @@
 
 #include "hal/esp32s3/hal_fonts.h"
 #include "hal/hal_display.h"
+#include "model/dp_mem_budget.h"
 #include "ui/ui_port.h"
 
 static const char *TAG = "dp-port";
@@ -79,7 +79,7 @@ int ui_port_init(void)
     size_t line_count = 48;
     size_t bytes = (size_t)panel_w * line_count * 2;   /* RGB565, 2 bytes/px */
 
-    draw_buf = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    draw_buf = (uint8_t *)dp_sram_alloc(DP_MEM_SUBSYS_UI, bytes);
     if (!draw_buf) {
         ESP_LOGE(TAG, "draw buffer: %zu bytes in internal DMA SRAM failed", bytes);
         return -1;

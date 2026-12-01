@@ -101,13 +101,17 @@ static void *region_alloc(size_t total, dp_mem_region_t region)
 {
 #if defined(ESP_PLATFORM)
     if (region == DP_MEM_REGION_INTERNAL_SRAM) {
-        return heap_caps_malloc(total, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        /* Include MALLOC_CAP_DMA so explicit internal-SRAM buffers (SPI2 DMA
+         * bounce, 48-line partial LVGL draw buffer) keep their DMA-capable
+         * DIRAM/DRAM placement and alignment on ESP32-S3 without ever falling
+         * into non-DMA RTCRAM. */
+        return heap_caps_malloc(total, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT | MALLOC_CAP_DMA);
     }
-    void *raw = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (raw) return raw;
-    /* PSRAM exhausted: stay honest rather than abort the caller; the live
-     * counters still record the region the allocation was booked to. */
-    return heap_caps_malloc(total, MALLOC_CAP_8BIT);
+    /* PSRAM exhausted: fail cleanly rather than spill into MALLOC_CAP_8BIT
+     * internal SRAM. Falling back to internal memory both mislabels the live
+     * region counters (audit B1 residual) and raids the >= 64 KB internal DMA
+     * reserve that SPI2/Wi-Fi/I2S depend on; every PSRAM caller handles NULL. */
+    return heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
     (void)region;
     return malloc(total);
@@ -117,6 +121,9 @@ static void *region_alloc(size_t total, dp_mem_region_t region)
 static void *tracked_malloc(size_t size, dp_mem_region_t region, dp_mem_subsys_t subsys)
 {
     if (size == 0) size = 1;
+    if (getenv("DP_MEM_DEBUG")) {
+        fprintf(stderr, "[alloc] subsys=%d size=%zu\n", (int)subsys, size);
+    }
     size_t total = sizeof(rec_hdr_t) + size;
     void *raw = region_alloc(total, region);
     if (!raw) return NULL;

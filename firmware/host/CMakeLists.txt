@@ -93,6 +93,8 @@ target_compile_definitions(dp_port PRIVATE
 # no test file hardcodes a number from that file. Re-configure after editing
 # constraints.json (the header lives in the build dir, not the source tree).
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set_property(DIRECTORY APPEND PROPERTY
+    CMAKE_CONFIGURE_DEPENDS "${FW_DIR}/../docs/constraints.json")
 set(DP_CONSTRAINTS_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
 file(MAKE_DIRECTORY "${DP_CONSTRAINTS_GEN_DIR}")
 execute_process(
