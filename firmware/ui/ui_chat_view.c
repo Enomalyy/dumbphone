@@ -49,19 +49,32 @@ static lv_obj_t *g_hdr_line;  /* 1 px divider under the header  */
 static lv_obj_t *g_scroll;    /* scroll container (native target) */
 static lv_obj_t *g_flow;      /* bubble column; height = total   */
 
-/* One object set per message slot, plus one divider slot per boundary and
- * the honest empty state. NULL when the open chat has fewer messages. */
-static lv_obj_t *g_bubble[UI_MSG_MAX_PER_CHAT];
-static lv_obj_t *g_body[UI_MSG_MAX_PER_CHAT];
-static lv_obj_t *g_from[UI_MSG_MAX_PER_CHAT];
-static lv_obj_t *g_time[UI_MSG_MAX_PER_CHAT];
-static lv_obj_t *g_divider[UI_MSG_MAX_PER_CHAT];
-/* Delivery marks, outgoing bubbles only (two slots per message). */
-static lv_obj_t *g_tick[UI_MSG_MAX_PER_CHAT][2];
-/* Pending bar: one rotating-bar glyph on an outgoing PENDING bubble. */
-static lv_obj_t *g_pend[UI_MSG_MAX_PER_CHAT];
-/* A failed send's attention mark (#25), in the same slot as the ticks. */
-static lv_obj_t *g_fail[UI_MSG_MAX_PER_CHAT];
+/* One pre-built pool slot per message (UI_CHATVIEW_POOL_SLOTS): every widget
+ * a bubble can carry is created once in ui_chatview_build() and rebound in
+ * build_chain() via lv_label_set_text_static() into the slot's own buffers —
+ * no lv_obj_create()/lv_obj_delete() churn per refresh, so dp_mem_frame_allocs()
+ * stays 0 on every steady-state frame. Slots beyond g_count stay HIDDEN. */
+#define UI_CHATVIEW_POOL_SLOTS 24
+_Static_assert(UI_CHATVIEW_POOL_SLOTS == UI_MSG_MAX_PER_CHAT,
+               "bubble pool must cover the per-chat cap");
+
+typedef struct {
+    lv_obj_t *bubble;
+    lv_obj_t *from;     /* sender line, incoming-group side only */
+    lv_obj_t *body;
+    lv_obj_t *time;     /* group timestamp, last bubble of the group */
+    lv_obj_t *divider;  /* boundary chip, i > 0 only */
+    lv_obj_t *tick[2];  /* delivery marks, outgoing WA chats only */
+    lv_obj_t *pend;     /* rotating bar on an outgoing PENDING bubble */
+    lv_obj_t *fail;     /* attention mark on a failed send (#25) */
+    char from_buf[UI_MSG_FROM_LEN + 1];
+    char body_buf[UI_MSG_BODY_LEN + 1];
+    char time_buf[24];
+    char div_buf[48];
+} ui_bubble_slot_t;
+
+static ui_bubble_slot_t g_slots[UI_CHATVIEW_POOL_SLOTS];
+
 static lv_timer_t *g_pend_timer;
 static int g_pend_frame = 0;
 static lv_obj_t *g_empty;
@@ -124,39 +137,30 @@ const keymap_t *ui_chatview_keymap(void)
     return &km_conv;
 }
 
-static void del_and_null(lv_obj_t **slot)
-{
-    if (*slot) {
-        lv_obj_delete(*slot);
-        *slot = NULL;
-    }
-}
-
-/* Tear down the previous conversation's objects (opening a new chat).
- * Only g_flow's DIRECT children are deleted: lv_obj_delete() frees every
- * descendant recursively, so deleting a bubble has already freed its body,
- * sender line, ticks, pending bar and fail mark — handing those pointers to
- * lv_obj_delete() a second time is a use-after-free (#41 B2). The child
- * slots are just cleared. */
+/* Hide every pooled slot and the empty state (opening a new chat / a
+ * refresh). The widgets themselves are never destroyed: they are created
+ * once in ui_chatview_build() and rebound in build_chain(). */
 static void clear_chain(void)
 {
-    for (int i = 0; i < UI_MSG_MAX_PER_CHAT; i++) {
-        del_and_null(&g_bubble[i]);   /* frees its children with it */
-        g_body[i] = NULL;
-        g_from[i] = NULL;
-        g_tick[i][0] = NULL;
-        g_tick[i][1] = NULL;
-        g_pend[i] = NULL;
-        g_fail[i] = NULL;
-        del_and_null(&g_time[i]);
-        del_and_null(&g_divider[i]);
+    for (int i = 0; i < UI_CHATVIEW_POOL_SLOTS; i++) {
+        ui_bubble_slot_t *s = &g_slots[i];
+        lv_obj_add_flag(s->bubble, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s->divider, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s->time, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s->from, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s->body, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s->pend, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s->fail, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s->tick[0], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s->tick[1], LV_OBJ_FLAG_HIDDEN);
     }
     if (g_pend_timer) {
-        lv_timer_delete(g_pend_timer);
-        g_pend_timer = NULL;
+        lv_timer_pause(g_pend_timer);
     }
     g_pend_frame = 0;
-    del_and_null(&g_empty);
+    if (g_empty) {
+        lv_obj_add_flag(g_empty, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 static void scroll_to_bottom(void)
@@ -221,14 +225,17 @@ static void pend_tick(lv_timer_t *t)
 {
     (void)t;
     g_pend_frame = (g_pend_frame + 1) % 4;
-    for (int i = 0; i < UI_MSG_MAX_PER_CHAT; i++) {
-        if (g_pend[i]) {
-            ui_text_set(g_pend[i], g_pend_frames[g_pend_frame]);
+    const char *frame = g_pend_frames[g_pend_frame];
+    for (int i = 0; i < UI_CHATVIEW_POOL_SLOTS; i++) {
+        if (!lv_obj_has_flag(g_slots[i].pend, LV_OBJ_FLAG_HIDDEN)) {
+            lv_label_set_text_static(g_slots[i].pend, frame);
         }
     }
 }
 
-/* Lay the open chat's messages out as a bubble chain inside g_flow. */
+/* Lay the open chat's messages out as a bubble chain inside g_flow.
+ * Every message binds to one of the pre-built pool slots — no widget is
+ * created or destroyed here. */
 static void build_chain(void)
 {
     lv_font_t *body_f = ui_font_body_m();
@@ -238,6 +245,7 @@ static void build_chain(void)
     int y = UI_BUBBLE_PAD;
     for (int i = 0; i < g_count; i++) {
         const ui_message_t *m = &g_cur.msgs[i];
+        ui_bubble_slot_t *s = &g_slots[i];
 
         /* Group boundary: consecutive messages from the SAME side sit tight
          * (GAP_SAME); a change of side opens a new group (GAP_GROUP). A
@@ -250,17 +258,19 @@ static void build_chain(void)
             if (ui_msg_needs_divider(&g_cur.msgs[i - 1], m)) {
                 char tbuf[24];
                 ui_msg_time_fmt(m->ts, tbuf, sizeof tbuf);
-                char full[32];
-                snprintf(full, sizeof full, "[%s]", tbuf);
-                g_divider[i] = lv_label_create(g_flow);
-                ui_text_set(g_divider[i], full);
-                lv_obj_set_style_text_font(g_divider[i], body_f, 0);
-                lv_obj_set_style_text_color(g_divider[i], C_TEXT_DIM, 0);
-                lv_obj_set_width(g_divider[i], UI_PANEL_W);
-                lv_obj_align(g_divider[i], LV_ALIGN_TOP_MID, 0, y);
+                snprintf(s->div_buf, sizeof s->div_buf, "[%s]", tbuf);
+                lv_label_set_text_static(s->divider, s->div_buf);
+                lv_obj_set_style_base_dir(s->divider, ui_text_base_dir(s->div_buf), 0);
+                lv_obj_set_style_text_font(s->divider, body_f, 0);
+                lv_obj_set_style_text_color(s->divider, C_TEXT_DIM, 0);
+                lv_obj_set_width(s->divider, UI_PANEL_W);
+                lv_obj_align(s->divider, LV_ALIGN_TOP_MID, 0, y);
+                lv_obj_clear_flag(s->divider, LV_OBJ_FLAG_HIDDEN);
                 y += line_h;
             }
         }
+
+
 
         /* Group senders ride above the body, incoming side only. */
         bool has_from = (m->from[0] != '\0') && !m->mine;
@@ -279,38 +289,46 @@ static void build_chain(void)
         int bh = sz.y + from_h + 2 * UI_BUBBLE_PAD;
         int x = m->mine ? UI_PANEL_W - UI_BUBBLE_INSET_X - bw : UI_BUBBLE_INSET_X;
 
-        g_bubble[i] = lv_obj_create(g_flow);
-        lv_obj_set_size(g_bubble[i], bw, bh);
-        lv_obj_set_pos(g_bubble[i], x, y);
-        lv_obj_clear_flag(g_bubble[i], LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_radius(g_bubble[i], UI_BUBBLE_RADIUS, 0);
-        lv_obj_set_style_bg_color(g_bubble[i],
+        lv_obj_set_size(s->bubble, bw, bh);
+        lv_obj_set_pos(s->bubble, x, y);
+        lv_obj_clear_flag(s->bubble, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_style_radius(s->bubble, UI_BUBBLE_RADIUS, 0);
+        lv_obj_set_style_bg_color(s->bubble,
                                   m->mine ? C_HIGHLIGHT : C_SURFACE, 0);
-        lv_obj_set_style_bg_opa(g_bubble[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(s->bubble, LV_OPA_COVER, 0);
+        lv_obj_clear_flag(s->bubble, LV_OBJ_FLAG_HIDDEN);
 
         if (has_from) {
-            g_from[i] = lv_label_create(g_bubble[i]);
-            ui_text_set(g_from[i], m->from);
-            lv_obj_set_style_text_font(g_from[i], body_f, 0);
-            lv_obj_set_style_text_color(g_from[i], C_TEXT_DIM, 0);
-            lv_obj_set_size(g_from[i], bw - 2 * UI_BUBBLE_PAD, line_h);
-            lv_obj_align(g_from[i], LV_ALIGN_TOP_LEFT,
+            snprintf(s->from_buf, sizeof s->from_buf, "%s", m->from);
+            lv_label_set_text_static(s->from, s->from_buf);
+            lv_obj_set_style_base_dir(s->from, ui_text_base_dir(s->from_buf), 0);
+            lv_obj_set_style_text_font(s->from, body_f, 0);
+            lv_obj_set_style_text_color(s->from, C_TEXT_DIM, 0);
+            lv_obj_set_size(s->from, bw - 2 * UI_BUBBLE_PAD, line_h);
+            lv_obj_align(s->from, LV_ALIGN_TOP_LEFT,
                          UI_BUBBLE_PAD, UI_BUBBLE_PAD);
+            lv_obj_clear_flag(s->from, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(s->from, LV_OBJ_FLAG_HIDDEN);
         }
 
-        g_body[i] = lv_label_create(g_bubble[i]);
-        ui_text_set(g_body[i], m->body);
-        lv_obj_set_style_text_font(g_body[i], body_f, 0);
-        lv_obj_set_style_text_color(g_body[i],
+        snprintf(s->body_buf, sizeof s->body_buf, "%s", m->body);
+        lv_label_set_text_static(s->body, s->body_buf);
+        lv_obj_set_style_base_dir(s->body, ui_text_base_dir(s->body_buf), 0);
+        lv_obj_set_style_text_font(s->body, body_f, 0);
+        lv_obj_set_style_text_color(s->body,
                                     m->mine ? C_ON_HL : C_TEXT, 0);
-        lv_obj_set_size(g_body[i], bw - 2 * UI_BUBBLE_PAD, sz.y);
-        lv_label_set_long_mode(g_body[i], LV_LABEL_LONG_WRAP);
+        lv_obj_set_size(s->body, bw - 2 * UI_BUBBLE_PAD, sz.y);
+        lv_label_set_long_mode(s->body, LV_LABEL_LONG_WRAP);
         /* TOP_RIGHT takes a NEGATIVE x offset to pull the right edge in by
          * the pad (positive would push it past the bubble). */
-        lv_obj_align(g_body[i],
+        lv_obj_align(s->body,
                      m->mine ? LV_ALIGN_TOP_RIGHT : LV_ALIGN_TOP_LEFT,
                      m->mine ? -UI_BUBBLE_PAD : UI_BUBBLE_PAD,
                      UI_BUBBLE_PAD + from_h);
+        lv_obj_clear_flag(s->body, LV_OBJ_FLAG_HIDDEN);
+
+
 
         /* Delivery marks (outgoing WA chats only): two UI_TICK_W x
          * UI_TICK_H marks on the bottom edge, touching it, right-aligned
@@ -326,86 +344,123 @@ static void build_chain(void)
                 lv_point_t fsz;
                 lv_text_get_size(&fsz, "!", body_f, 0, 0,
                                  LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-                g_fail[i] = lv_label_create(g_bubble[i]);
-                ui_text_set(g_fail[i], "!");
-                lv_obj_set_style_text_font(g_fail[i], body_f, 0);
-                lv_obj_set_style_text_color(g_fail[i], C_ACCENT, 0);
-                lv_obj_set_size(g_fail[i], fsz.x, line_h);
-                lv_obj_set_pos(g_fail[i], bw - UI_BUBBLE_PAD - fsz.x,
+                lv_label_set_text_static(s->fail, "!");
+                lv_obj_set_style_base_dir(s->fail, LV_BASE_DIR_LTR, 0);
+                lv_obj_set_style_text_font(s->fail, body_f, 0);
+                lv_obj_set_style_text_color(s->fail, C_ACCENT, 0);
+                lv_obj_set_size(s->fail, fsz.x, line_h);
+                lv_obj_set_pos(s->fail, bw - UI_BUBBLE_PAD - fsz.x,
                                bh - line_h);
+                lv_obj_clear_flag(s->fail, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(s->pend, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(s->tick[0], LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(s->tick[1], LV_OBJ_FLAG_HIDDEN);
             } else if (m->ack != UI_MSG_ACK_LOCAL) {
-            int n_marks = (m->ack >= UI_MSG_ACK_SERVER) ? 1 : 0;
-            if (m->ack >= UI_MSG_ACK_DEVICE) {
-                n_marks = 2;
-            }
-            /* Delivery marks (spec §14.9): sent/delivered = TEXT_DIM,
-             * read/played = ON_HIGHLIGHT — the role designed for text on a
-             * C_HL bubble. ACCENT is the same orange as the light C_HL
-             * bubble: on it, the marks were invisible (1.00:1). */
-            lv_color_t tick_c =
-                (m->ack >= UI_MSG_ACK_READ) ? C_ON_HL : C_TEXT_DIM;
-            for (int t = 0; t < 2; t++) {
-                g_tick[i][t] = lv_obj_create(g_bubble[i]);
-                lv_obj_remove_style_all(g_tick[i][t]);
-                lv_obj_set_size(g_tick[i][t], UI_TICK_W, UI_TICK_H);
-                int tx = bw - UI_BUBBLE_PAD - (t + 1) * UI_TICK_W -
-                         t * UI_TICK_GAP;
-                /* Touch the bubble's bottom edge. */
-                lv_obj_set_pos(g_tick[i][t], tx, bh - UI_TICK_H);
-                lv_obj_set_style_bg_color(g_tick[i][t], tick_c, 0);
-                lv_obj_set_style_bg_opa(g_tick[i][t], LV_OPA_COVER, 0);
-                if (t >= n_marks) {
-                    lv_obj_add_flag(g_tick[i][t], LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(s->fail, LV_OBJ_FLAG_HIDDEN);
+                int n_marks = (m->ack >= UI_MSG_ACK_SERVER) ? 1 : 0;
+                if (m->ack >= UI_MSG_ACK_DEVICE) {
+                    n_marks = 2;
                 }
-            }
+                /* Delivery marks (spec §14.9): sent/delivered = TEXT_DIM,
+                 * read/played = ON_HIGHLIGHT — the role designed for text on a
+                 * C_HL bubble. ACCENT is the same orange as the light C_HL
+                 * bubble: on it, the marks were invisible (1.00:1). */
+                lv_color_t tick_c =
+                    (m->ack >= UI_MSG_ACK_READ) ? C_ON_HL : C_TEXT_DIM;
+                for (int t = 0; t < 2; t++) {
+                    int tx = bw - UI_BUBBLE_PAD - (t + 1) * UI_TICK_W -
+                             t * UI_TICK_GAP;
+                    lv_obj_set_size(s->tick[t], UI_TICK_W, UI_TICK_H);
+                    /* Touch the bubble's bottom edge. */
+                    lv_obj_set_pos(s->tick[t], tx, bh - UI_TICK_H);
+                    lv_obj_set_style_bg_color(s->tick[t], tick_c, 0);
+                    lv_obj_set_style_bg_opa(s->tick[t], LV_OPA_COVER, 0);
+                    if (t >= n_marks) {
+                        lv_obj_add_flag(s->tick[t], LV_OBJ_FLAG_HIDDEN);
+                    } else {
+                        lv_obj_clear_flag(s->tick[t], LV_OBJ_FLAG_HIDDEN);
+                    }
+                }
 
-            /* An unsent (PENDING) message shows a single rotating bar in
-             * the mark slot: "|" "/" "_" "\"" cycling, one turn per
-             * second. Harness runs pin it to the first frame so golden
-             * frames are reproducible. */
-            if (m->ack == UI_MSG_ACK_PENDING) {
-                lv_point_t psz;
-                lv_text_get_size(&psz, g_pend_frames[0], body_f, 0, 0,
-                                 LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-                g_pend[i] = lv_label_create(g_bubble[i]);
-                ui_text_set(g_pend[i], g_pend_frames[0]);
-                lv_obj_set_style_text_font(g_pend[i], body_f, 0);
-                lv_obj_set_style_text_color(g_pend[i], C_TEXT_DIM, 0);
-                lv_obj_set_size(g_pend[i], psz.x, line_h);
-                lv_obj_set_pos(g_pend[i], bw - UI_BUBBLE_PAD - psz.x,
-                               bh - line_h);
+                /* An unsent (PENDING) message shows a single rotating bar in
+                 * the mark slot: "|" "/" "_" "\" cycling, one turn per
+                 * second. Harness runs pin it to the first frame so golden
+                 * frames are reproducible. */
+                if (m->ack == UI_MSG_ACK_PENDING) {
+                    lv_point_t psz;
+                    lv_text_get_size(&psz, g_pend_frames[0], body_f, 0, 0,
+                                     LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                    lv_label_set_text_static(s->pend, g_pend_frames[0]);
+                    lv_obj_set_style_base_dir(s->pend, LV_BASE_DIR_LTR, 0);
+                    lv_obj_set_style_text_font(s->pend, body_f, 0);
+                    lv_obj_set_style_text_color(s->pend, C_TEXT_DIM, 0);
+                    lv_obj_set_size(s->pend, psz.x, line_h);
+                    lv_obj_set_pos(s->pend, bw - UI_BUBBLE_PAD - psz.x,
+                                   bh - line_h);
+                    lv_obj_clear_flag(s->pend, LV_OBJ_FLAG_HIDDEN);
+                } else {
+                    lv_obj_add_flag(s->pend, LV_OBJ_FLAG_HIDDEN);
+                }
+            } else {
+                lv_obj_add_flag(s->fail, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(s->pend, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(s->tick[0], LV_OBJ_FLAG_HIDDEN);
+                lv_obj_add_flag(s->tick[1], LV_OBJ_FLAG_HIDDEN);
             }
-            }
+        } else {
+            lv_obj_add_flag(s->fail, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s->pend, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s->tick[0], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s->tick[1], LV_OBJ_FLAG_HIDDEN);
         }
 
         y += bh;
+
 
         /* The group's timestamp under its last bubble. */
         bool last_of_group = (i == g_count - 1) ||
                              (g_cur.msgs[i + 1].mine != m->mine);
         if (last_of_group) {
-            char tbuf[24];
-            ui_msg_time_fmt(m->ts, tbuf, sizeof tbuf);
+            ui_msg_time_fmt(m->ts, s->time_buf, sizeof s->time_buf);
             lv_point_t tsz;
             /* max_width must be COORD_MAX, not 0: a zero width makes
              * lv_text_get_next_line() return only the FIRST letter. */
-            lv_text_get_size(&tsz, tbuf, body_f, 0, 0,
+            lv_text_get_size(&tsz, s->time_buf, body_f, 0, 0,
                              LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-            g_time[i] = lv_label_create(g_flow);
-            ui_text_set(g_time[i], tbuf);
-            lv_obj_set_style_text_font(g_time[i], body_f, 0);
-            lv_obj_set_style_text_color(g_time[i], C_TEXT_DIM, 0);
-            lv_obj_set_pos(g_time[i],
+            lv_label_set_text_static(s->time, s->time_buf);
+            lv_obj_set_style_base_dir(s->time, ui_text_base_dir(s->time_buf), 0);
+            lv_obj_set_style_text_font(s->time, body_f, 0);
+            lv_obj_set_style_text_color(s->time, C_TEXT_DIM, 0);
+            /* Match the original freshly-created label's AUTO width
+             * without relying on the pre-built 48 px default at that
+             * build, which truncates long timestamps. */
+            lv_obj_set_size(s->time, tsz.x, line_h);
+            lv_obj_set_pos(s->time,
                            m->mine ? x + bw - tsz.x - 2 : UI_BUBBLE_INSET_X, y);
+            lv_obj_clear_flag(s->time, LV_OBJ_FLAG_HIDDEN);
             y += line_h;
+        } else {
+            lv_obj_add_flag(s->time, LV_OBJ_FLAG_HIDDEN);
         }
     }
 
-    /* Drive the pending bars: one shared timer, 250 ms per frame. */
-    for (int i = 0; i < g_count; i++) {
-        if (g_pend[i] && !ui_shell_clock_frozen()) {
-            g_pend_timer = lv_timer_create(pend_tick, 250, NULL);
-            break;
+    /* Drive the pending bars: one persistent shared timer, 250 ms per
+     * frame — created once at build, paused whenever nothing is pending,
+     * so a steady-state refresh performs zero allocations. */
+    bool any_pend = false;
+    if (!ui_shell_clock_frozen()) {
+        for (int i = 0; i < g_count; i++) {
+            if (!lv_obj_has_flag(g_slots[i].pend, LV_OBJ_FLAG_HIDDEN)) {
+                any_pend = true;
+                break;
+            }
+        }
+    }
+    if (g_pend_timer) {
+        if (any_pend) {
+            lv_timer_resume(g_pend_timer);
+        } else {
+            lv_timer_pause(g_pend_timer);
         }
     }
 
@@ -416,14 +471,13 @@ static void build_chain(void)
 /* A chat with no messages: an honest centred line, not a fake thread. */
 static void build_empty(void)
 {
-    g_empty = lv_label_create(g_flow);
-    ui_text_set(g_empty, "No messages");
-    lv_obj_set_style_text_font(g_empty, ui_font_body_m(), 0);
-    lv_obj_set_style_text_color(g_empty, C_TEXT_DIM, 0);
-    lv_obj_set_width(g_empty, UI_PANEL_W);
-    lv_obj_align(g_empty, LV_ALIGN_TOP_MID, 0, 2 * UI_BUBBLE_PAD);
-    lv_obj_set_height(g_flow,
-                      2 * UI_BUBBLE_PAD + lv_font_get_line_height(ui_font_body_m()));
+    if (g_empty) {
+        lv_obj_clear_flag(g_empty, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_font(g_empty, ui_font_body_m(), 0);
+        lv_obj_set_style_text_color(g_empty, C_TEXT_DIM, 0);
+        lv_obj_set_height(g_flow,
+                          2 * UI_BUBBLE_PAD + lv_font_get_line_height(ui_font_body_m()));
+    }
 }
 
 void ui_chatview_open(int chat_idx, const char *name)
@@ -441,7 +495,8 @@ void ui_chatview_open(int chat_idx, const char *name)
     snprintf(keep, sizeof keep, "%s", name ? name : "");
     snprintf(g_chat_name, sizeof g_chat_name, "%s", keep);
 
-    ui_text_set(g_name, g_chat_name);
+    lv_label_set_text_static(g_name, g_chat_name);
+    lv_obj_set_style_base_dir(g_name, ui_text_base_dir(g_chat_name), 0);
 
     if (ui_chat_messages_load(chat_idx, &g_cur) == 0) {
         g_open = true;
@@ -496,49 +551,37 @@ void ui_chatview_restyle(void)
     lv_obj_set_style_text_font(g_name, ui_font_title(), 0);
     lv_obj_set_style_text_color(g_name, C_TEXT, 0);
     lv_obj_set_style_bg_color(g_hdr_line, C_BORDER, 0);
-    for (int i = 0; i < UI_MSG_MAX_PER_CHAT; i++) {
-        const ui_message_t *m = (g_open && i < g_count) ? &g_cur.msgs[i] : NULL;
-        if (g_bubble[i] && m) {
-            lv_obj_set_style_bg_color(g_bubble[i],
-                                      m->mine ? C_HIGHLIGHT : C_SURFACE, 0);
+    for (int i = 0; i < UI_CHATVIEW_POOL_SLOTS; i++) {
+        ui_bubble_slot_t *s = &g_slots[i];
+        if (lv_obj_has_flag(s->bubble, LV_OBJ_FLAG_HIDDEN)) {
+            continue;
         }
-        if (g_body[i] && m) {
-            lv_obj_set_style_text_font(g_body[i], body_f, 0);
-            lv_obj_set_style_text_color(g_body[i],
-                                        m->mine ? C_ON_HL : C_TEXT, 0);
-        }
-        if (m && m->mine) {
+        const ui_message_t *m = &g_cur.msgs[i];
+        lv_obj_set_style_bg_color(s->bubble,
+                                  m->mine ? C_HIGHLIGHT : C_SURFACE, 0);
+        lv_obj_set_style_text_font(s->body, body_f, 0);
+        lv_obj_set_style_text_color(s->body,
+                                    m->mine ? C_ON_HL : C_TEXT, 0);
+        if (m->mine) {
             /* sent/delivered = TEXT_DIM, read/played = ON_HIGHLIGHT — the
              * role designed for text on a C_HL bubble (spec §14.9). */
             lv_color_t tick_c =
                 (m->ack >= UI_MSG_ACK_READ) ? C_ON_HL : C_TEXT_DIM;
             for (int t = 0; t < 2; t++) {
-                if (g_tick[i][t]) {
-                    lv_obj_set_style_bg_color(g_tick[i][t], tick_c, 0);
-                    lv_obj_set_style_bg_opa(g_tick[i][t], LV_OPA_COVER, 0);
-                }
+                lv_obj_set_style_bg_color(s->tick[t], tick_c, 0);
+                lv_obj_set_style_bg_opa(s->tick[t], LV_OPA_COVER, 0);
             }
         }
-        if (g_pend[i]) {
-            lv_obj_set_style_text_font(g_pend[i], body_f, 0);
-            lv_obj_set_style_text_color(g_pend[i], C_TEXT_DIM, 0);
-        }
-        if (g_fail[i]) {
-            lv_obj_set_style_text_font(g_fail[i], body_f, 0);
-            lv_obj_set_style_text_color(g_fail[i], C_ACCENT, 0);
-        }
-        if (g_from[i]) {
-            lv_obj_set_style_text_font(g_from[i], body_f, 0);
-            lv_obj_set_style_text_color(g_from[i], C_TEXT_DIM, 0);
-        }
-        if (g_time[i]) {
-            lv_obj_set_style_text_font(g_time[i], body_f, 0);
-            lv_obj_set_style_text_color(g_time[i], C_TEXT_DIM, 0);
-        }
-        if (g_divider[i]) {
-            lv_obj_set_style_text_font(g_divider[i], body_f, 0);
-            lv_obj_set_style_text_color(g_divider[i], C_TEXT_DIM, 0);
-        }
+        lv_obj_set_style_text_font(s->pend, body_f, 0);
+        lv_obj_set_style_text_color(s->pend, C_TEXT_DIM, 0);
+        lv_obj_set_style_text_font(s->fail, body_f, 0);
+        lv_obj_set_style_text_color(s->fail, C_ACCENT, 0);
+        lv_obj_set_style_text_font(s->from, body_f, 0);
+        lv_obj_set_style_text_color(s->from, C_TEXT_DIM, 0);
+        lv_obj_set_style_text_font(s->time, body_f, 0);
+        lv_obj_set_style_text_color(s->time, C_TEXT_DIM, 0);
+        lv_obj_set_style_text_font(s->divider, body_f, 0);
+        lv_obj_set_style_text_color(s->divider, C_TEXT_DIM, 0);
     }
     if (g_empty) {
         lv_obj_set_style_text_font(g_empty, body_f, 0);
@@ -604,7 +647,7 @@ lv_obj_t *ui_chatview_build(lv_obj_t *parent)
     lv_obj_set_style_text_color(g_name, C_TEXT, 0);
     lv_obj_set_style_text_font(g_name, ui_font_title(), 0);
     lv_label_set_long_mode(g_name, LV_LABEL_LONG_DOT);
-    ui_text_set(g_name, "");
+    lv_label_set_text_static(g_name, "");
 
     g_hdr_line = lv_obj_create(g_root);
     lv_obj_remove_style_all(g_hdr_line);
@@ -625,6 +668,119 @@ lv_obj_t *ui_chatview_build(lv_obj_t *parent)
     lv_obj_set_width(g_flow, UI_PANEL_W);
     lv_obj_set_height(g_flow, 10);
     lv_obj_clear_flag(g_flow, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Pre-build the whole bubble pool: one container per message slot plus
+     * every child a bubble can carry, all hidden, created once here. Every
+     * local style property the refresh path can touch is pre-populated at
+     * build time (width/height/x/y/fonts/colors/align/base_dir): LVGL
+     * reallocs a label's property array when a new prop is first set, so a
+     * slot that later gains a style property inside a steady-state frame
+     * would allocate. With all props present from the start, in-place
+     * updates only assign values and never realloc. */
+    lv_font_t *body_f = ui_font_body_m();
+    int line_h = lv_font_get_line_height(body_f);
+    for (int i = 0; i < UI_CHATVIEW_POOL_SLOTS; i++) {
+        ui_bubble_slot_t *s = &g_slots[i];
+
+        /* bubble container */
+        s->bubble = lv_obj_create(g_flow);
+        lv_obj_remove_style_all(s->bubble);
+        lv_obj_set_pos(s->bubble, 0, 0);
+        lv_obj_set_size(s->bubble, 48, line_h);
+        lv_obj_set_style_radius(s->bubble, UI_BUBBLE_RADIUS, 0);
+        lv_obj_set_style_bg_opa(s->bubble, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(s->bubble, C_SURFACE, 0);
+        lv_obj_clear_flag(s->bubble, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(s->bubble, LV_OBJ_FLAG_HIDDEN);
+
+        /* sender (optional, incoming only) */
+        s->from = lv_label_create(s->bubble);
+        lv_label_set_long_mode(s->from, LV_LABEL_LONG_DOT);
+        lv_obj_set_pos(s->from, 0, 0);
+        lv_obj_set_size(s->from, 48, line_h);
+        lv_obj_set_style_text_font(s->from, body_f, 0);
+        lv_obj_set_style_text_color(s->from, C_TEXT_DIM, 0);
+        lv_obj_set_style_text_align(s->from, LV_TEXT_ALIGN_AUTO, 0);
+        lv_obj_set_style_base_dir(s->from, LV_BASE_DIR_LTR, 0);
+        lv_obj_set_style_align(s->from, LV_ALIGN_TOP_LEFT, 0);
+        lv_obj_add_flag(s->from, LV_OBJ_FLAG_HIDDEN);
+
+        /* body */
+        s->body = lv_label_create(s->bubble);
+        lv_label_set_long_mode(s->body, LV_LABEL_LONG_WRAP);
+        lv_obj_set_pos(s->body, 0, 0);
+        lv_obj_set_size(s->body, 48, line_h);
+        lv_obj_set_style_text_font(s->body, body_f, 0);
+        lv_obj_set_style_text_color(s->body, C_TEXT, 0);
+        lv_obj_set_style_text_align(s->body, LV_TEXT_ALIGN_AUTO, 0);
+        lv_obj_set_style_base_dir(s->body, LV_BASE_DIR_LTR, 0);
+        lv_obj_set_style_align(s->body, LV_ALIGN_TOP_LEFT, 0);
+        lv_obj_add_flag(s->body, LV_OBJ_FLAG_HIDDEN);
+
+        /* time label (bottom of group) */
+        s->time = lv_label_create(g_flow);
+        lv_obj_set_pos(s->time, 0, 0);
+        lv_obj_set_size(s->time, 48, line_h);
+        lv_obj_set_style_text_font(s->time, body_f, 0);
+        lv_obj_set_style_text_color(s->time, C_TEXT_DIM, 0);
+        lv_obj_set_style_text_align(s->time, LV_TEXT_ALIGN_AUTO, 0);
+        lv_obj_set_style_base_dir(s->time, LV_BASE_DIR_LTR, 0);
+        lv_obj_add_flag(s->time, LV_OBJ_FLAG_HIDDEN);
+
+        /* divider chip */
+        s->divider = lv_label_create(g_flow);
+        lv_obj_set_pos(s->divider, 0, 0);
+        lv_obj_set_size(s->divider, UI_PANEL_W, line_h);
+        lv_obj_set_style_text_font(s->divider, body_f, 0);
+        lv_obj_set_style_text_color(s->divider, C_TEXT_DIM, 0);
+        lv_obj_set_style_base_dir(s->divider, LV_BASE_DIR_LTR, 0);
+        lv_obj_set_style_align(s->divider, LV_ALIGN_TOP_MID, 0);
+        lv_obj_add_flag(s->divider, LV_OBJ_FLAG_HIDDEN);
+
+        /* delivery ticks */
+        for (int t = 0; t < 2; t++) {
+            s->tick[t] = lv_obj_create(s->bubble);
+            lv_obj_remove_style_all(s->tick[t]);
+            lv_obj_set_pos(s->tick[t], 0, 0);
+            lv_obj_set_size(s->tick[t], UI_TICK_W, UI_TICK_H);
+            lv_obj_set_style_radius(s->tick[t], 0, 0);
+            lv_obj_set_style_bg_color(s->tick[t], C_TEXT_DIM, 0);
+            lv_obj_set_style_bg_opa(s->tick[t], LV_OPA_COVER, 0);
+            lv_obj_add_flag(s->tick[t], LV_OBJ_FLAG_HIDDEN);
+        }
+
+        /* pending bar + failed mark */
+        s->pend = lv_label_create(s->bubble);
+        lv_obj_set_pos(s->pend, 0, 0);
+        lv_obj_set_size(s->pend, 48, line_h);
+        lv_obj_set_style_text_font(s->pend, body_f, 0);
+        lv_obj_set_style_text_color(s->pend, C_TEXT_DIM, 0);
+        lv_obj_set_style_text_align(s->pend, LV_TEXT_ALIGN_AUTO, 0);
+        lv_obj_set_style_base_dir(s->pend, LV_BASE_DIR_LTR, 0);
+        lv_obj_add_flag(s->pend, LV_OBJ_FLAG_HIDDEN);
+
+        s->fail = lv_label_create(s->bubble);
+        lv_obj_set_pos(s->fail, 0, 0);
+        lv_obj_set_size(s->fail, 48, line_h);
+        lv_obj_set_style_text_font(s->fail, body_f, 0);
+        lv_obj_set_style_text_color(s->fail, C_ACCENT, 0);
+        lv_obj_set_style_text_align(s->fail, LV_TEXT_ALIGN_AUTO, 0);
+        lv_obj_set_style_base_dir(s->fail, LV_BASE_DIR_LTR, 0);
+        lv_obj_add_flag(s->fail, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    g_empty = lv_label_create(g_flow);
+    lv_label_set_text(g_empty, "No messages");
+    lv_obj_set_style_text_font(g_empty, ui_font_body_m(), 0);
+    lv_obj_set_style_text_color(g_empty, C_TEXT_DIM, 0);
+    lv_obj_set_width(g_empty, UI_PANEL_W);
+    lv_obj_align(g_empty, LV_ALIGN_TOP_MID, 0, 2 * UI_BUBBLE_PAD);
+    lv_obj_add_flag(g_empty, LV_OBJ_FLAG_HIDDEN);
+
+    /* The pending-bar timer is created once and paused until an outgoing
+     * PENDING bubble is shown (see build_chain). */
+    g_pend_timer = lv_timer_create(pend_tick, 250, NULL);
+    lv_timer_pause(g_pend_timer);
 
     /* The compose row (#25): field + STT + send, and the mic row under it. */
     ui_compose_build(g_root, UI_PANEL_W);

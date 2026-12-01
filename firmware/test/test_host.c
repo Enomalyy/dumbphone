@@ -39,6 +39,7 @@
 #include "model/t9.h"
 #include "model/t9_dict.h"
 #include "ui/ui_capture.h"
+#include "ui/ui_chat_view.h"
 #include "ui/ui_compose.h"
 #include "ui/ui_shell.h"
 #include "ui/ui_home.h"
@@ -4186,8 +4187,8 @@ static void test_shell_ensure_init(void)
  * on first ui_shell_show_screen() and caches its root. Once a list page's row
  * slots are populated, a second rebuild_rows() (via ui_list_refresh) and
  * repeated category/selection/refresh passes that do not grow the item count
- * perform zero allocations (dp_mem_frame_allocs() unchanged). Bubble pooling
- * in ui_chat_view.c is the next slice. */
+ * perform zero allocations (dp_mem_frame_allocs() unchanged); the pooled
+ * bubbles of ui_chat_view.c get the same assertion. */
 static void test_restructure_zero_frame_allocs(void)
 {
     test_shell_ensure_init();
@@ -4242,12 +4243,64 @@ static void test_restructure_zero_frame_allocs(void)
     CHECK(loop_allocs == 0,
           "restructure: 0 allocations across 50 pooled list rebuild/cycle passes");
 
-    /* Return to catch-all category and HOME for subsequent tests. */
+    /* Bubble pooling: open a conversation, then 50 rounds of transport
+     * events (TR_EV_MESSAGE a fresh message each pass, TR_EV_ACK an
+     * advance on the previous one) followed by ui_chatview_refresh() — the
+     * exact re-read path the shell takes on sync events. Every round must
+     * perform zero allocations: the 24 pre-built bubble slots are rebound
+     * in place. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    tr_event_t ce = ev_chat("c1", "Sam");
+    snprintf(ce.last, sizeof ce.last, "hi");
+    snprintf(ce.time, sizeof ce.time, "20:00");
+    sync_apply(&ce);
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_chatview_open(0, "Sam");
+    dp_mem_reset_frame_allocs();
+    int msg_n = 0;
+    for (int i = 0; i < 50; i++) {
+        if (i % 2 == 0) {
+            char id[16], body[40];
+            snprintf(id, sizeof id, "m%d", msg_n);
+            snprintf(body, sizeof body, "ping %d", i);
+            tr_event_t e = ev_msg(id, "c1", body,
+                                 ui_msg_ts_from_local(0, 20, 30),
+                                 (i % 4 == 0), true);
+            sync_apply(&e);
+            msg_n++;
+        } else {
+            char id[16];
+            snprintf(id, sizeof id, "m%d", msg_n - 1);
+            tr_event_t a;
+            memset(&a, 0, sizeof a);
+            a.kind = TR_EV_ACK;
+            snprintf(a.chat_id, sizeof a.chat_id, "c1");
+            snprintf(a.msg_id, sizeof a.msg_id, "%s", id);
+            a.ack = UI_MSG_ACK_READ;
+            sync_apply(&a);
+        }
+        ui_chatview_refresh();
+    }
+    uint32_t bubble_allocs = dp_mem_frame_allocs();
+    printf("test_restructure_zero_frame_allocs: bubble_refresh_allocs=%u\n",
+           (unsigned)bubble_allocs);
+    CHECK(bubble_allocs == 0,
+          "restructure: 0 allocations across 50 pooled chatview refreshes");
+
+    /* Restore the clean world for subsequent tests (the list test above
+     * ran on its own chain). */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
     while (ui_list_cat(p) != 0) {
         ui_messaging_cycle_cat(1);
     }
-    ui_shell_request_screen(UI_SCREEN_HOME);
-    ui_shell_run_iteration();
 }
 
 static void test_compose_picker_ok(void)
