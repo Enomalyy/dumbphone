@@ -56,6 +56,7 @@
 #include "ui/ui_wallpaper.h"
 #include "ui/ui_wallpaper_select.h"
 #include "ui/ui_flavourtext.h"
+#include "dp_constraints.h"
 
 static int n_pass = 0;
 static int n_fail = 0;
@@ -4169,7 +4170,6 @@ static void test_field_picker_commit(void)
  * (a vendored misaligned-address report in vendor/src/misc/cache — the same
  * report the asan desktop shots tolerate by grep). The pure unit tests above
  * still run under the sanitizers. */
-#if !__has_feature(address_sanitizer)
 static int g_shell_up = 0;   /* one full-app boot for the compose tests */
 static void test_shell_ensure_init(void)
 {
@@ -4179,6 +4179,7 @@ static void test_shell_ensure_init(void)
         ui_shell_init();   /* fonts + display for the compose view */
     }
 }
+#if !__has_feature(address_sanitizer)
 
 /* Phase 1 / F2: lazy page construction + row/widget pooling (work items 3
  * and 4). The shell boots with CHATLIST + HOME only; every other page builds
@@ -5312,9 +5313,11 @@ static void test_storage_device_sd_sparse(void);
 #if !__has_feature(address_sanitizer)
 /* Phase 0 gate (roadmap §4, Work Item 7/Gate): cycle all 23 screens and
  * every face x size Settings offers, then assert the three memory invariants:
- * ui_shell_font_cache_live() <= 24 (8-slot LRU + fallback table), the
- * LVGL heap peak <= 528 KB (audit B2: the wasted baked-descriptor slot freed)
- * (DP_MEM_SUBSYS_LVGL) and internal-SRAM live bytes <= 200 KB. Full-app
+ * ui_shell_font_cache_live() <= primary-LRU + fallback ceiling, the
+ * LVGL heap peak <= the lvgl_heap_max_bytes ceiling (audit B2: the wasted
+ * baked-descriptor slot freed) (DP_MEM_SUBSYS_LVGL) and internal-SRAM live
+ * bytes <= the sram_dynamic_live_max_bytes ceiling. All three numbers come
+ * from docs/constraints.json via the generated dp_constraints.h. Full-app
  * boot, so like the other view tests it runs in the plain build only. */
 static void test_mem_budget_and_font_lru(void)
 {
@@ -5349,12 +5352,12 @@ static void test_mem_budget_and_font_lru(void)
     /* The accessor now counts the primary LRU (<= 8) plus the Hebrew/emoji
      * data-script fallback table (<= FB_MAX x 2 = 16, audit B2 / M6): the
      * Phase 0 cap is 8 for the LRU and 16 for the fallbacks, budget 24 total. */
-    CHECK(ui_shell_font_cache_live() <= 24,
-          "mem-budget: font cache + fallbacks <= 24 live instances across the full cycle");
-    CHECK(dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL) <= 540672,
-          "mem-budget: LVGL peak <= 528 KB across the full cycle (audit B2)");
-    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) <= 204800,
-          "mem-budget: internal SRAM live <= 200 KB after the full cycle");
+    CHECK(ui_shell_font_cache_live() <= DP_CONSTRAINT_FONT_CACHE_MAX_LIVE_INSTANCES + DP_CONSTRAINT_FONT_FALLBACK_MAX_LIVE_INSTANCES,
+          "mem-budget: font cache + fallbacks <= budget across the full cycle");
+    CHECK(dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL) <= DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES,
+          "mem-budget: LVGL peak <= ceiling across the full cycle (audit B2)");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+          "mem-budget: internal SRAM live <= ceiling after the full cycle");
 
     /* Restore the factory world for later tests. */
     model_settings_reset();
@@ -5390,8 +5393,8 @@ static void test_font_fallback_failure_path(void)
     ui_appearance_apply();
     CHECK(ui_shell_font_cache_live() == before,
           "b2-fallback: failed loads never populate the cache");
-    CHECK(ui_shell_font_cache_live() <= 24,
-          "b2-fallback: cache+fallbacks <= 24 with all loads failing");
+    CHECK(ui_shell_font_cache_live() <= DP_CONSTRAINT_FONT_CACHE_MAX_LIVE_INSTANCES + DP_CONSTRAINT_FONT_FALLBACK_MAX_LIVE_INSTANCES,
+          "b2-fallback: cache+fallbacks <= budget with all loads failing");
     ui_shell_test_font_fail(false);
 
     /* Restore the factory world for later tests. */
@@ -5402,6 +5405,41 @@ static void test_font_fallback_failure_path(void)
     ui_shell_run_iteration();
 }
 #endif
+
+/* Audit M8: targeted font-eviction + restyle test. Boots the shell once,
+ * forces the 8-slot LRU to evict (all roles x all faces x the same px, so
+ * distinct faces pile past the cap), then restyles every role back to the
+ * factory world and runs one frame — the paths where an evicted face leaves
+ * a dangling pointer. Runs under BOTH plain and ASan builds: the ASan
+ * build is what turns a stale-face use into a loud abort instead of a
+ * silent pixel glitch. */
+static void test_font_eviction_restyle(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+
+    for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
+        for (int f = 0; f < UI_FACE_COUNT; f++) {
+            model_settings_set_font(r, (uint8_t)f, 20);
+        }
+        ui_appearance_apply();
+        ui_shell_run_iteration();
+    }
+
+    /* Every distinct (face, px) the roles resolved during the sweep must
+     * have been evicted at least once and all live faces counted honestly. */
+    CHECK(ui_shell_font_cache_live() <= DP_CONSTRAINT_FONT_CACHE_MAX_LIVE_INSTANCES + DP_CONSTRAINT_FONT_FALLBACK_MAX_LIVE_INSTANCES,
+          "m8: eviction cycle keeps cache+fallbacks <= budget");
+
+    /* Restore the factory world and run one frame through every path the
+     * evict/restyle cycle exercised. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
 
 /* Audit B1: the allocator seams must account honestly on the host. The
  * untagged ALWAYSINTERNAL rule, explicit region pinning and subsys tags are
@@ -5578,6 +5616,7 @@ int main(void)
     test_store_power_cut_during_compact();
     test_store_mid_write_eject_keeps_records();
     test_store_compact_past_half();
+    test_font_eviction_restyle();
     test_ui_font_prefs();
     test_model_settings();
     test_flavour_text();

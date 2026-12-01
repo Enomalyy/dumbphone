@@ -88,6 +88,22 @@ target_link_libraries(dp_port PUBLIC lvgl dp_hal pthread)
 target_compile_definitions(dp_port PRIVATE
     FONT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/fonts")
 
+# ---- single source of truth for hard ceilings (audit M8) -----------------
+# Generate a tiny C header from docs/constraints.json at configure time, so
+# no test file hardcodes a number from that file. Re-configure after editing
+# constraints.json (the header lives in the build dir, not the source tree).
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(DP_CONSTRAINTS_GEN_DIR "${CMAKE_BINARY_DIR}/generated")
+file(MAKE_DIRECTORY "${DP_CONSTRAINTS_GEN_DIR}")
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} ${FW_DIR}/tools/gen_dp_constraints.py
+            ${FW_DIR}/../docs/constraints.json
+            ${DP_CONSTRAINTS_GEN_DIR}/dp_constraints.h
+    RESULT_VARIABLE _dp_constraints_rc)
+if(NOT _dp_constraints_rc EQUAL 0)
+    message(FATAL_ERROR "gen_dp_constraints.py failed (rc=${_dp_constraints_rc})")
+endif()
+
 # ---- the simulator --------------------------------------------------------
 add_executable(dumbphone-desktop
     src/main.c
@@ -145,6 +161,8 @@ add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c src/storage_
 # which the desktop binary gets from its own list above.
 target_link_libraries(test-host PRIVATE
     -Wl,--start-group lvgl dp_ui dp_model dp_hal dp_port -Wl,--end-group m)
+
+target_include_directories(test-host PRIVATE ${DP_CONSTRAINTS_GEN_DIR})
 
 # The T9 tests read the sample dictionary the `t9-sample` recipe builds from
 # fixtures/t9_sample_words.txt (a build artefact, like the real blob).
