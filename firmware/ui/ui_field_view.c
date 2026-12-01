@@ -496,7 +496,11 @@ static void on_line_tap(lv_event_t *e)
     if (len == 0) {
         ui_field_set_caret(f, 0);
     } else {
-        /* codepoint -> byte (never split a UTF-8 sequence) */
+        /* codepoint -> byte (never split a UTF-8 sequence). The byte is
+         * into the display line — the committed text with the pending word
+         * spliced at its anchor — which is exactly the content after the
+         * pending word is committed, so it is also the byte the caret
+         * should land on. */
         uint32_t seen = 0;
         int byte = 0;
         while (seen < char_id && byte < (int)len) {
@@ -510,16 +514,10 @@ static void on_line_tap(lv_event_t *e)
         if (byte > (int)len) {
             byte = (int)len;
         }
-        int wlen = (int)strlen(f->word);
-        if (wlen > 0) {
-            int c = f->caret_idx < 0 ? 0 : (f->caret_idx > f->len ? f->len : f->caret_idx);
-            if (byte > c + wlen) {
-                byte -= wlen;
-            } else if (byte > c) {
-                byte = c;
-            }
-        }
-        ui_field_set_caret(f, byte);
+        /* Touching the line ends the composition: the pending word is
+         * committed at its anchor, and the caret lands where the finger
+         * asked — never mid-text at a stale caret. */
+        ui_field_place_caret(f, byte);
     }
     field_sync(f);
     if (f->tap_cb) {

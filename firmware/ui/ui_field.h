@@ -274,6 +274,12 @@ void ui_field_update_rows(ui_field_t *f);
 /* #48: the caret (a byte index into committed text) and its clamp. */
 int  ui_field_caret(const ui_field_t *f);
 void ui_field_set_caret(ui_field_t *f, int caret);
+/* Touch-driven caret placement ("touching elsewhere ends the composition"):
+ * a pending word is committed at its anchor (the current caret) and
+ * `byte` (a byte index into the same content — committed text with the
+ * pending word spliced at its anchor) becomes the caret. Returns the
+ * caret actually set. */
+int  ui_field_place_caret(ui_field_t *f, int byte);
 /* #53: the blink phase (true = caret drawn) and its reset. */
 bool ui_field_caret_on(const ui_field_t *f);
 void ui_field_set_caret_on(ui_field_t *f, bool on);

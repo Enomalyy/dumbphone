@@ -5202,6 +5202,64 @@ static void test_field_midtext_commit(void)
           "field-midtext: caret sits after the newly committed word and space");
 }
 
+/* Caret-tap reorder fix: a touch on the line commits the pending word at
+ * its anchor (the caret the word composed at) and places the caret at the
+ * byte the finger asked. Three taps over three words; the text must hold
+ * the words in order and the caret must match the tap. */
+static void test_field_tap_commits_word(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "field-tap: sample dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* Word 1: fresh field, compose, tap at byte 3 (inside the word). */
+    field_type(&f, "4663", 1000);
+    CHECK(ui_field_word(&f)[0] != '\0', "field-tap: word 1 composing");
+    CHECK(ui_field_place_caret(&f, 3) == 3,
+          "field-tap: first tap returns the caret it placed");
+    CHECK(strcmp(ui_field_text(&f), "good") == 0,
+          "field-tap: word 1 committed at its anchor (no space, no reorder)");
+    CHECK(ui_field_word(&f)[0] == '\0',
+          "field-tap: no word left composing after a tap");
+    CHECK(ui_field_caret(&f) == 3, "field-tap: caret matches the first tap");
+
+    /* Word 2: park the caret at the end, compose, tap at byte 8 (end). */
+    ui_field_set_caret(&f, 4);
+    field_type(&f, "4663", 1500);
+    CHECK(ui_field_word(&f)[0] != '\0', "field-tap: word 2 composing");
+    CHECK(ui_field_place_caret(&f, 8) == 8,
+          "field-tap: second tap returns the caret it placed");
+    CHECK(strcmp(ui_field_text(&f), "goodgood") == 0,
+          "field-tap: word 2 committed at its anchor, in order");
+    CHECK(ui_field_caret(&f) == 8, "field-tap: caret matches the second tap");
+
+    /* Word 3: park the caret at the end, compose, tap at byte 12 (end). */
+    ui_field_set_caret(&f, 8);
+    field_type(&f, "4663", 2000);
+    CHECK(ui_field_word(&f)[0] != '\0', "field-tap: word 3 composing");
+    CHECK(ui_field_place_caret(&f, 12) == 12,
+          "field-tap: third tap returns the caret it placed");
+    CHECK(strcmp(ui_field_text(&f), "goodgoodgood") == 0,
+          "field-tap: word 3 committed at its anchor, text unchanged by caret moves");
+    CHECK(ui_field_caret(&f) == 12, "field-tap: caret matches the third tap");
+
+    /* Plain move with no pending word: text is untouched. */
+    CHECK(ui_field_place_caret(&f, 4) == 4,
+          "field-tap: a caret-only move returns the caret it placed");
+    CHECK(strcmp(ui_field_text(&f), "goodgoodgood") == 0,
+          "field-tap: text survives a caret move");
+    CHECK(ui_field_caret(&f) == 4, "field-tap: caret matches the plain move");
+}
+
 /* Audit 2026-11-30 #19: punct_insert() updates ui_field_caret() and rows;
  * BACK with the picker open dismisses only the picker without deleting text
  * or exiting an empty field; caret_line() counts UTF-8 codepoints. */
@@ -5876,6 +5934,7 @@ int main(void)
     test_field_caret_insert();
     test_field_caret_utf8();
     test_field_midtext_commit();
+    test_field_tap_commits_word();
     test_field_back_consumed();
     test_field_picker_cycle();
     test_field_picker_commit();

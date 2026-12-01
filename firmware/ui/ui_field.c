@@ -895,6 +895,25 @@ void ui_field_set_caret(ui_field_t *f, int caret)
     caret_clamp(f);
 }
 
+/* Touch-driven caret placement. The view maps the finger onto the display
+ * line (committed text with the pending word spliced at its anchor) and
+ * hands us the byte; the word is settled at its anchor FIRST so the commit
+ * cannot land mid-text instead of where the word was composed. The raw
+ * byte lands inside the same content after the commit, so the caret is
+ * placed exactly where the finger asked. */
+int ui_field_place_caret(ui_field_t *f, int byte)
+{
+    if (!f) {
+        return 0;
+    }
+    if (f->word[0] != '\0') {
+        commit_word(f, false);   /* anchor: the caret the word composed at */
+    }
+    f->caret_idx = byte;
+    caret_clamp(f);
+    return f->caret_idx;
+}
+
 /* ------------------------------------------------------------------ */
 /* Public API                                                          */
 /* ------------------------------------------------------------------ */
