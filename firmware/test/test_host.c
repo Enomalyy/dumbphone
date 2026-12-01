@@ -5437,13 +5437,16 @@ static void test_font_fallback_failure_path(void)
     /* Every primary load fails: the roles fall back to the Montserrat
      * builtins. Inserting a builtin into g_font_cache would either grow
      * the count or trip the evict-time abort — both would fail here. */
+    /* One px per role: the cache is keyed by (face, px), not by role — a
+     * fixed px would let only the first role's loads miss, and the other
+     * roles would never exercise the failing-load path. */
     ui_shell_test_font_fail(true);
     for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
         for (int f = 0; f < UI_FACE_COUNT; f++) {
-            model_settings_set_font(r, (uint8_t)f, 20);
+            model_settings_set_font(r, (uint8_t)f, (uint8_t)(20 + r));
+            ui_appearance_apply();
         }
     }
-    ui_appearance_apply();
     CHECK(ui_shell_font_cache_live() == before,
           "b2-fallback: failed loads never populate the cache");
     CHECK(ui_shell_font_cache_live() <= DP_CONSTRAINT_FONT_CACHE_MAX_LIVE_INSTANCES + DP_CONSTRAINT_FONT_FALLBACK_MAX_LIVE_INSTANCES,
@@ -5472,12 +5475,15 @@ static void test_font_eviction_restyle(void)
     model_settings_reset();
     hal_storage_remove(HAL_STORAGE_USER, "settings");
 
+    /* One px per role: distinct (face, px) pairs pile past the 8-slot LRU,
+     * so font_cache_evict() genuinely runs under ASan (the cache is keyed
+     * by face+px, not by role). */
     for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
         for (int f = 0; f < UI_FACE_COUNT; f++) {
-            model_settings_set_font(r, (uint8_t)f, 20);
+            model_settings_set_font(r, (uint8_t)f, (uint8_t)(20 + r));
+            ui_appearance_apply();
+            ui_shell_run_iteration();
         }
-        ui_appearance_apply();
-        ui_shell_run_iteration();
     }
 
     /* Every distinct (face, px) the roles resolved during the sweep must

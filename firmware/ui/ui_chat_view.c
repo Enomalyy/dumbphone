@@ -73,7 +73,7 @@ typedef struct {
     char div_buf[48];
 } ui_bubble_slot_t;
 
-static ui_bubble_slot_t g_slots[UI_CHATVIEW_POOL_SLOTS];
+static DP_BIG_BSS ui_bubble_slot_t g_slots[UI_CHATVIEW_POOL_SLOTS];
 
 static lv_timer_t *g_pend_timer;
 static int g_pend_frame = 0;
