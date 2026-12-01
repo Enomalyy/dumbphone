@@ -703,3 +703,87 @@ item 7, which is why the internal-SRAM assertion reads 0 on the host model.
 Measured: `just check` green — test-host 1465 passed (1343 in the ASan build, where this full-app test is
 excluded like the other view tests), test-waha 23, `budget_check` PASS (SRAM +20,173 B, PSRAM +2,386,912 B),
 151 goldens OK, qemu boot `internal_sram_free >= 65536`, S3 + web builds clean.
+
+---
+
+## 30. Phase 1: `g_list_pool[3]`, `g_modal_stack[4]`, and generic LIST `.menu()` dispatch are deliberately DEFERRED
+(1/12, leg 27 of the roadmap relay — Phase 1 audit major M2)
+
+Leg 7 (`288d282c`) implemented the Phase 1 registry (per-page exported `const ui_page_t`, `ui_pages[]` indexed by
+`ui_screen_id_t`, kind dispatch for PREVIEW/EDITOR/APP_VIEW, lazy page construction, row pooling, bubble pooling)
+but deferred three of the roadmap's F2 work-item-2 items:
+
+1. **Shared 3-slot `list_page_t` pool (`g_list_pool[3]`)** — `firmware/ui/ui_menu.c:80,130` still defines
+   `#define LIST_POOL UI_PAGE_COUNT` (23) with a static `g_pool[23]` of 4.24 KB each
+   (`286,948 B` in `.ext_ram.bss`, the second-largest symbol in the image). List pages are still built and cached
+   per page, not through a shared pool.
+2. **`g_modal_stack[4]`** — no modal stack exists (`grep -rn g_modal_stack firmware/` is empty). LOCK / QUICK_SHEET /
+   SIDEBAR and future modal pickers are not backed by an input stack, so background keys can leak through a modal.
+3. **Generic `UI_PAGE_KIND_LIST` `.menu()` dispatch** — `firmware/ui/ui_shell.c:977` only self-checks that LIST pages
+   expose `.menu()`/`.list`; the shell never auto-binds a `pg->menu()` to a pool slot. List-page key routing,
+   activation, and category-strip cycling stay per-page (wrapped through the page's `activate`/`cycle` callbacks),
+   which is what the 151-scene golden gate verifies today.
+
+**Trigger:** `docs/audits/phase1-audit-2026-12-01-carbon.md` M2 ("Deferred Phase 1 items ... remain claimed as
+delivered in `docs/roadmap-v1.md` (incl. D-04 & Phases 5/7) with no Phase 1 `decisions.md` entry", confirmed at
+`58262e06`; zero `g_modal_stack` or `g_list_pool` symbols).
+
+**Why (honest cost/benefit, not "later"):** the code is the reality — the registry, lazy build, row/bubble pooling,
+and editor BACK dispatch are all shipped and green. Shrinking the pool to 3 slots saves ~227 KB of static `.ext_ram.bss`
+(23 slots → 3) and is real work: with per-page `build` callbacks kept, ~120 KB of the Phase 1 win is already banked
+at boot (`lvgl_boot_kb = 142`, 2 boot pages, both asserted). The deferral is deliberate because (a) Phase 5's
+`UI_SCREEN_FORWARD_PICK` (`kind = UI_PAGE_KIND_MODAL`, reusing `g_list_pool[2]` over `chats.idx`) is the only
+planned consumer of the 3-slot pool, so the 3-slot boundary has never been exercised by a failing test — the
+honest cost of deferring it is one extra static pool of 20 unused slots (`~227 KB`), not correctness; and (b) a
+modal input stack is genuinely new input-routing code that can only be validated against a real modal page — there
+is none yet, and Phase 5 is the right place to build it rather than speculating against a pool nothing uses.
+
+**What must be re-checked before Phase 5 and Phase 7 depend on it:**
+
+- Phase 5's Forward picker (`ui_forward_pick.c`) needs the `UI_PAGE_KIND_MODAL` dispatch and a real modal stack —
+  build both there (do not reuse the 3-slot pool claim). Phase 5's `chats.idx` lookup should route through the
+  LIST dispatch or an explicitly pooled slot; the `g_list_pool[2]` reference in the roadmap is stale until the
+  modal work lands.
+- Phase 7's Transit arrivals rendering relies on `g_list_pool[0]` — same stale reference; Phase 7 must implement
+  the 3-slot pool (or a pool slot assignment) before claiming it.
+- Phase 5's preconditions must add `UI_PAGE_KIND_MODAL` as an explicit dependency (it currently lists it as
+  "landed"); update the precondition line when the deferral is closed.
+- Until then, Spare-Lane Stage 5 (Connectivity submenus) must be re-scoped: the "0 LVGL widgets at boot, 0 wrapper
+  functions" claim only holds via the shared 3-slot pool, which does not exist yet. Stage 5's honest cost is one
+  per-page `list_page_t` static buffer per new page (~4.24 KB each) plus a wrapper.
+
+**Status of the roadmap's three claims:** recorded here as deferred/deliberate; `docs/roadmap-v1.md` is amended to
+match (Phase 1 work items 2–3, the Gate, D-04, Spare-Lane Stage 5, Phase 5 preconditions, Phase 7 item 1).
+
+---
+
+## 31. Phase 1 audit major M4: LVGL heap ceiling is `614,400 B` payload, and the `rec_hdr_t` overhead is a named, bounded cost
+(1/12, leg 27 of the roadmap relay)
+
+**Trigger:** `docs/audits/phase1-audit-2026-12-01-carbon.md` M4 — `bf3b2ec4` raised `constraints.json:lvgl_heap_max_bytes`
+to `614,400 B` (measured peak `590,648 B`; `test_host.c` enforces through generated `dp_constraints.h`) without
+amending `docs/roadmap-v1.md` (still `540,672 B` in lines ~101 and ~125), and `dp_mem_budget.c` counts only the
+**requested payload** size (`live_bytes[region] += size` in `track_alloc()`, `dp_mem_budget.c:64-78`), omitting the
+32-B `rec_hdr_t` (`sizeof(rec_hdr_t) == 32`, `dp_mem_budget.c:31`) that is allocated alongside every block
+(`total = sizeof(rec_hdr_t) + size`, `dp_mem_budget.c:93`). Real LVGL SPIRAM liveness therefore exceeds
+`lvgl_heap_max_bytes` by `32 B × live block count`.
+
+**Decision — the ceiling measures payload, and the header cost is named and bounded, not silently absorbed:**
+
+- `docs/constraints.json` is the single authority (roadmap Rule 3); `lvgl_heap_max_bytes = 614,400 B` (600 KB) is
+  the enforced ceiling, set at `58262e06` from a measured peak of `590,648 B` — leave the number, do **not**
+  raise it in this leg.
+- The ceiling does NOT include `rec_hdr_t` headers. Headers are bounded by design: `32 B` × live blocks. At the
+  measured gate peak (~1,900 live LVGL blocks per audit M4) that is **~60 KB**; the live block count is the exact
+  instrument (`lv_mem_monitor_core()` in `dp_mem_budget.c` reports it via `mon_p->used_cnt`), so a future leg can
+  reconcile the excess by measuring it directly. The audit's own numbers: `590,648 B` payload + ~60 KB headers
+  ≈ ~650 KB real LVGL liveness at gate peak — the ceiling deliberately leaves ~23 KB of payload headroom
+  (614,400 - 590,648) and does NOT absorb headers.
+- **Do not** count headers into `live_bytes`/`peak_bytes` in this leg: that would silently change every ceiling
+  and every test reading `dp_mem_peak_bytes()`, and it would make the Phase 0 "measured peak" numbers in
+  `docs/constraints.json` unfalsifiable against their own history. If a future leg wants headers counted, it must
+  name the measured block count and re-prove every ceiling in the same commit (roadmap Rule 3).
+- Roadmap's Phase 0 gate line, D-04 row, and the Phase 2/3 exit-evidence lines are amended to point at
+  `docs/constraints.json` (Rule 3), not to a hardcoded number.
+
+**Cost of reversal:** low — re-checking depends on one measured value and one documentation edit.
