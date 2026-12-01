@@ -95,18 +95,22 @@ def main():
 
     expected = [
         "dumbphone boot (esp32s3 image)",
+        # Phase 0: logged from ui_task(), after ui_shell_init() — steady state.
         "internal_sram_free >= 65536",
+        "psram_free >= 3270000",
     ]
     missing = [line for line in expected if line not in output]
     if missing:
         print("qemu_boot: FAIL - missing expected boot line(s): %s" % ", ".join(repr(m) for m in missing))
-        tail = output.splitlines()[-40:] if output else []
-        print("\n".join(tail))
+        if proc.stderr:
+            print("\nstderr:", proc.stderr.strip()[-2000:])
+        tail = (output or "").splitlines()[-40:] if output else []
+        print("\n".join(tail) if tail else "(no UART output)")
         return 1
 
     print("qemu_boot: PASS")
     for line in output.splitlines():
-        if "internal_sram" in line or "dumbphone boot" in line:
+        if "internal_sram" in line or "psram_free" in line or "dumbphone boot" in line:
             print("  " + line.strip())
     return 0
 

@@ -37,6 +37,26 @@ static void ui_task(void *arg)
         vTaskDelete(NULL);
     }
 
+    /* Phase 0 headroom lines (audit M1/M5): measured AFTER the full UI
+     * stack comes up — draw buffer, LVGL, font cache — so the numbers are
+     * the resident steady state, not the cold-boot free heap. The
+     * test-qemu-boot gate greps for these two in the UART log. The
+     * internals threshold is the roadmap gate's 64 KB reserve; the PSRAM
+     * threshold is psram_total_used_max_bytes (5,085,593) off an 8 MB part,
+     * i.e. >= 3,270,000 B free. */
+    const size_t internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (internal_free >= 65536) {
+        ESP_LOGI(TAG, "internal_sram_free >= 65536 (%u)", (unsigned)internal_free);
+    } else {
+        ESP_LOGE(TAG, "internal_sram_free < 65536 (%u)", (unsigned)internal_free);
+    }
+    const size_t psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    if (psram_free >= 3270000) {
+        ESP_LOGI(TAG, "psram_free >= 3270000 (%u)", (unsigned)psram_free);
+    } else {
+        ESP_LOGE(TAG, "psram_free < 3270000 (%u)", (unsigned)psram_free);
+    }
+
     /* The UI task is the only thing that touches LVGL. A source that runs
      * off-thread hands work to ui_post_work(); it does not touch the tree. */
     while (!ui_shell_quit_requested()) {
@@ -51,15 +71,8 @@ static void ui_task(void *arg)
 void app_main(void)
 {
     ESP_LOGI(TAG, "dumbphone boot (esp32s3 image)");
-
-    /* Phase 0 boot-time headroom line: the test-qemu-boot gate greps for
-     * "internal_sram_free >= 65536" in the UART log. */
-    const size_t internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    if (internal_free >= 65536) {
-        ESP_LOGI(TAG, "internal_sram_free >= 65536 (%u)", (unsigned)internal_free);
-    } else {
-        ESP_LOGE(TAG, "internal_sram_free < 65536 (%u)", (unsigned)internal_free);
-    }
+    /* Headroom checks live in ui_task(), after ui_shell_init() — a boot-time
+     * measurement would count headroom that the UI stack immediately consumes. */
 
     if (hal_storage_init() != 0) ESP_LOGW(TAG, "storage backend failed");
     model_settings_load();

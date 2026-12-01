@@ -280,11 +280,15 @@ int hal_display_init(void)
 
     /* Backlight to 0 duty, then release the panel from reset through the
      * expander: LCD_RST is TCA9554 P1, not a GPIO, and it also resets the
-     * FT6336. No expander (QEMU, unpopulated board) must not stop the boot —
-     * the SPI path below still runs and the failure is logged. */
+     * FT6336. No expander (QEMU, unpopulated board) means no panel is
+     * connected at all — the SPI path below would block forever in the
+     * vendor stream with no device to answer, so it is skipped entirely.
+     * The image still boots headless: ready stays false and the blits no-op. */
     if (backlight_init() != 0) ESP_LOGW(TAG, "backlight pwm failed");
     if (dp_board_expander_reset_panel() != 0) {
-        ESP_LOGW(TAG, "panel reset not pulsed (no TCA9554) — continuing");
+        ESP_LOGW(TAG, "panel reset not pulsed (no TCA9554) — no panel connected, "
+                    "skipping the SPI path; booting headless");
+        return 0;
     }
 
     /* #41 B5: an omitted designated initializer is ZERO, and IDF treats a
