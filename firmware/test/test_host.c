@@ -5402,6 +5402,79 @@ static void test_font_fallback_failure_path(void)
 }
 #endif
 
+/* Audit B1: the allocator seams must account honestly on the host. The
+ * untagged ALWAYSINTERNAL rule, explicit region pinning and subsys tags are
+ * what make the `SRAM live <= 204800` gate non-vacuous — exercise them
+ * directly. Deltas are relative to live counters captured before the checks,
+ * so the shell being up (LVGL + font cache) cannot hide a regression. */
+static void test_dp_mem_budget_seams(void)
+{
+    uint32_t sram0 = dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM);
+    uint32_t psram0 = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
+    uint32_t other0 = dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_OTHER);
+
+    /* Untagged <= 256 B: internal SRAM, subsys OTHER. */
+    uint8_t *p256 = (uint8_t *)dp_mem_alloc(256);
+    CHECK(p256 != NULL, "b1: 256-B untagged alloc succeeds");
+    memset(p256, 0xAB, 256);
+    CHECK(p256[0] == 0xAB && p256[255] == 0xAB, "b1: payload is writable");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0 + 256,
+          "b1: 256-B untagged alloc lands in internal SRAM");
+    CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_OTHER) == other0 + 256,
+          "b1: untagged alloc is tagged OTHER");
+
+    /* Untagged > 256 B: PSRAM. */
+    uint8_t *p257 = (uint8_t *)dp_mem_alloc(257);
+    CHECK(p257 != NULL, "b1: 257-B untagged alloc succeeds");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == psram0 + 257,
+          "b1: 257-B untagged alloc lands in PSRAM");
+
+    /* Explicit region pinning beats the size rule. */
+    uint8_t *big_sram = (uint8_t *)dp_sram_alloc(DP_MEM_SUBSYS_MODEL, 4096);
+    CHECK(big_sram != NULL, "b1: 4-KB explicit SRAM alloc succeeds");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0 + 256 + 4096,
+          "b1: 4-KB explicit SRAM alloc lands in internal SRAM");
+    CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_MODEL) >= 4096,
+          "b1: explicit SRAM alloc is tagged MODEL");
+
+    uint8_t *small_psram = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_STORAGE, 16);
+    CHECK(small_psram != NULL, "b1: 16-B explicit PSRAM alloc succeeds");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == psram0 + 257 + 16,
+          "b1: 16-B explicit PSRAM alloc lands in PSRAM");
+
+    /* dp_lv_*: always PSRAM, always subsys LVGL. */
+    uint32_t lv_live_before = dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_LVGL);
+    char *lv = (char *)dp_lv_malloc(128);
+    CHECK(lv != NULL, "b1: dp_lv_malloc succeeds");
+    uint32_t live_after128 = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
+    memset(lv, 0x5A, 128);
+    char *lv_grown = (char *)dp_lv_realloc(lv, 4096);
+    CHECK(lv_grown != NULL, "b1: dp_lv_realloc succeeds");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == live_after128 - 128 + 4096,
+          "b1: realloc grows the same region");
+    CHECK(lv_grown[0] == 0x5A, "b1: realloc preserves the payload");
+    CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_LVGL) >= lv_live_before + 4096,
+          "b1: realloc is tagged LVGL");
+    dp_lv_free(lv_grown);
+
+    /* Frame accounting moved at least once per call (not zero). */
+    /* (not asserted — reset state varies by test order; the accounting in
+     * the counters above is the check that matters) */
+
+    dp_mem_free(p256);
+    dp_mem_free(p257);
+    dp_mem_free(big_sram);
+    dp_mem_free(small_psram);
+
+    /* Baselines restored: no leak, no accounting drift. */
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0,
+          "b1: internal SRAM live returns to baseline");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == psram0,
+          "b1: PSRAM live returns to baseline");
+    CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_OTHER) == other0,
+          "b1: OTHER subsys live returns to baseline");
+}
+
 int main(void)
 {
     test_wallpaper_aurora_parity();
@@ -5502,6 +5575,7 @@ int main(void)
     test_storage_device_sd();
     test_storage_device_full();
     test_storage_device_sd_sparse();
+    test_dp_mem_budget_seams();
 
     printf("test-host: %d passed, %d failed\n", n_pass, n_fail);
     if (n_fail > 0) {

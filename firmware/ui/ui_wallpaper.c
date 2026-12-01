@@ -21,6 +21,7 @@
 #include <math.h>
 
 #include "hal/hal_mem.h"      /* DP_BIG_BSS (PSRAM on S3) */
+#include "model/dp_mem_budget.h"   /* region-tagged canvas allocation (audit B1) */
 #include "model/settings.h"   /* the one home for user-configurable state */
 #include "ui/ui_geometry.h"   /* ui_geom_w/h (runtime panel size) */
 #include "ui/ui_theme.h"      /* ui_color(UI_ROLE_*) */
@@ -328,14 +329,18 @@ static void ensure_canvas(lv_obj_t *home_root)
         return;
     }
     if (g_canvas) { lv_obj_del(g_canvas); g_canvas = NULL; }
-    if (g_buf) { free(g_buf); g_buf = NULL; }
+    if (g_buf) {
+        dp_mem_free(g_buf);
+        g_buf = NULL;
+    }
     uint32_t stride = lv_draw_buf_width_to_stride((uint32_t)w, LV_COLOR_FORMAT_RGB565);
     if (stride < (uint32_t)w * 2u) stride = (uint32_t)w * 2u;
-    g_buf = (uint8_t *)calloc((size_t)h, (size_t)stride);
+    g_buf = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_UI, (size_t)h * (size_t)stride);
     if (!g_buf) return;
+    memset(g_buf, 0, (size_t)h * (size_t)stride);
     g_buf_w = w; g_buf_h = h;
     g_canvas = lv_canvas_create(home_root);
-    if (!g_canvas) { free(g_buf); g_buf = NULL; g_buf_w = 0; g_buf_h = 0; return; }
+    if (!g_canvas) { dp_mem_free(g_buf); g_buf = NULL; g_buf_w = 0; g_buf_h = 0; return; }
     lv_canvas_set_buffer(g_canvas, g_buf, w, h, LV_COLOR_FORMAT_RGB565);
     lv_obj_set_pos(g_canvas, 0, 0);
     lv_obj_move_to_index(g_canvas, 0);   /* behind the widgets */
@@ -359,7 +364,7 @@ void ui_wallpaper_detach(void)
         g_canvas = NULL;
     }
     if (g_buf) {
-        free(g_buf);
+        dp_mem_free(g_buf);
         g_buf = NULL;
     }
     g_buf_w = 0;

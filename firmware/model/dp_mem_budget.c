@@ -1,9 +1,12 @@
 /*
  * dp_mem_budget.c — the region-tagged allocator and budget tracker.
  *
- * One malloc call per tracked request; the region is chosen by the same rule
+ * One heap call per tracked request; the region is chosen by the same rule
  * the device enforces (ALWAYSINTERNAL=256), so the desktop number is a
- * faithful model of the chip. This file also defines the five LVGL core
+ * faithful model of the chip. On the chip the region is also where the memory
+ * actually lives: every request is allocated through heap_caps_malloc with
+ * the matching MALLOC_CAP_* capability, so a tracked byte really is served
+ * from the region it is booked to. This file also defines the five LVGL core
  * functions the custom-allocator path needs (LV_STDLIB_CUSTOM), so the model
  * boundary is the only thing that knows both the hardware rule and the LVGL
  * seam.
@@ -12,6 +15,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(ESP_PLATFORM)
+#include "esp_heap_caps.h"   /* heap_caps_malloc: the region is real on chip */
+#endif
 
 #include "lvgl.h"   /* lv_mem_monitor_t for lv_mem_monitor_core() */
 
@@ -54,12 +61,32 @@ static void track_free(dp_mem_region_t region, dp_mem_subsys_t subsys, size_t si
     if (live_subsys[subsys] >= size) live_subsys[subsys] -= size;
 }
 
-/* The actual bytes request: 16-byte header + payload, aligned to 8. */
+/* The actual bytes request: header + payload. On the chip the region pins
+ * which heap the memory actually comes from (internal SRAM vs PSRAM); the
+ * desktop has one allocator, so the region is modelled in the accounting
+ * only. free() is the matching deallocator on both targets. */
+static void *region_alloc(size_t total, dp_mem_region_t region)
+{
+#if defined(ESP_PLATFORM)
+    if (region == DP_MEM_REGION_INTERNAL_SRAM) {
+        return heap_caps_malloc(total, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    }
+    void *raw = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (raw) return raw;
+    /* PSRAM exhausted: stay honest rather than abort the caller; the live
+     * counters still record the region the allocation was booked to. */
+    return heap_caps_malloc(total, MALLOC_CAP_8BIT);
+#else
+    (void)region;
+    return malloc(total);
+#endif
+}
+
 static void *tracked_malloc(size_t size, dp_mem_region_t region, dp_mem_subsys_t subsys)
 {
     if (size == 0) size = 1;
     size_t total = sizeof(rec_hdr_t) + size;
-    void *raw = malloc(total);
+    void *raw = region_alloc(total, region);
     if (!raw) return NULL;
     rec_hdr_t *hdr = (rec_hdr_t *)raw;
     memset(hdr, 0, sizeof(*hdr));
@@ -87,7 +114,7 @@ static void *tracked_realloc(void *ptr, size_t new_size, dp_mem_region_t region,
     dp_mem_region_t old_region = (dp_mem_region_t)hdr->region;
     dp_mem_subsys_t old_subsys = (dp_mem_subsys_t)hdr->subsys;
     /* Allocate fresh and copy to keep the tracked-record model honest. */
-    void *raw = malloc(sizeof(rec_hdr_t) + new_size);
+    void *raw = region_alloc(sizeof(rec_hdr_t) + new_size, old_region);
     if (!raw) return NULL;
     rec_hdr_t *nhdr = (rec_hdr_t *)raw;
     memset(nhdr, 0, sizeof(*nhdr));

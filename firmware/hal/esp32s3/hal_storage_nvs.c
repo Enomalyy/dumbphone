@@ -38,7 +38,6 @@
  * in model/ knows which one it is talking to.
  */
 
-#include <stdlib.h>
 #include <string.h>
 
 #include "esp_err.h"
@@ -48,6 +47,7 @@
 #include "nvs_flash.h"
 
 #include "hal/hal_storage.h"
+#include "model/dp_mem_budget.h"   /* region-tagged storage blobs (audit B1) */
 
 static const char *TAG = "dp-storage";
 
@@ -135,13 +135,13 @@ int hal_storage_read_head(hal_storage_part_t part, const char *path,
         return 0;
     }
 
-    uint8_t *whole = malloc(size);
+    uint8_t *whole = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_STORAGE, size);
     if (!whole) { nvs_close(h); return -1; }
     err = nvs_get_blob(h, key, whole, &size);
     nvs_close(h);
-    if (err != ESP_OK) { free(whole); return -1; }
+    if (err != ESP_OK) { dp_mem_free(whole); return -1; }
     memcpy(buf, whole, buf_len);
-    free(whole);
+    dp_mem_free(whole);
     if (out_len) *out_len = buf_len;
     return 0;
 }
@@ -202,19 +202,19 @@ int hal_storage_append(hal_storage_part_t part, const char *path,
     else if (err != ESP_OK) { nvs_close(h); return -1; }
 
     size_t total = old + len;
-    uint8_t *grown = malloc(total);
+    uint8_t *grown = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_STORAGE, total);
     if (!grown) { nvs_close(h); return -1; }
     if (old) {
         size_t got = old;
         if (nvs_get_blob(h, key, grown, &got) != ESP_OK || got != old) {
-            free(grown);
+            dp_mem_free(grown);
             nvs_close(h);
             return -1;
         }
     }
     memcpy(grown + old, buf, len);
     err = nvs_set_blob(h, key, grown, total);
-    free(grown);
+    dp_mem_free(grown);
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
     return err == ESP_OK ? 0 : -1;
@@ -228,14 +228,14 @@ int hal_storage_rename(hal_storage_part_t part, const char *from,
 {
     size_t size = 0;
     if (hal_storage_size(part, from, &size) != 0 || size == 0) return -1;
-    uint8_t *tmp = malloc(size);
+    uint8_t *tmp = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_STORAGE, size);
     if (!tmp) return -1;
     if (hal_storage_read_file(part, from, tmp, size, &size) != 0) {
-        free(tmp);
+        dp_mem_free(tmp);
         return -1;
     }
     int rc = hal_storage_write_file(part, to, tmp, size);
-    free(tmp);
+    dp_mem_free(tmp);
     if (rc != 0) return -1;
     return hal_storage_remove(part, from);
 }
