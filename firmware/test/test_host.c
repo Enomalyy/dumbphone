@@ -13,6 +13,7 @@
  */
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -5475,6 +5476,47 @@ static void test_dp_mem_budget_seams(void)
           "b1: OTHER subsys live returns to baseline");
 }
 
+
+/* M3: tracked_realloc must honour new_size==0 (C/LVGL semantics) and count the
+ * transient overlap (old + new) in the peak. M2: 64-bit-aligned payload. */
+static void test_dp_mem_realloc_semantics(void)
+{
+    uint32_t sram0 = dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM);
+    uint32_t psram0 = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
+
+    /* Payload alignment: dp_lv_malloc returns a 16-byte-aligned pointer. */
+    uint8_t *p = (uint8_t *)dp_lv_malloc(8);
+    CHECK(p != NULL, "m3: dp_lv_malloc succeeds");
+    CHECK(((uintptr_t)p % 16) == 0, "m3: payload is 16-byte aligned");
+
+    /* Grow: the transient overlap (old + new) must land in the peak.
+     * Use a fresh subsys so no earlier test pollutes the peak. */
+    uint32_t net_peak_before = dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_NET);
+    uint8_t *n = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_NET, 8);
+    CHECK(n != NULL, "m3: fresh setup alloc");
+    uint8_t *nbig = (uint8_t *)dp_lv_realloc(n, 4096);
+    CHECK(nbig != NULL, "m3: realloc grows");
+    CHECK(dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_NET) >= net_peak_before + 8 + 4096,
+          "m3: peak counts the old+new overlap");
+    memset(nbig, 0x11, 4096);
+    dp_mem_free(nbig);
+    dp_lv_free(p);
+
+    /* new_size == 0 releases the block: returns NULL, live drops by the payload. */
+    uint8_t *q = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_STORAGE, 1000);
+    CHECK(q != NULL, "m3: setup alloc");
+    uint32_t live_before_zero = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
+    CHECK(dp_lv_realloc(q, 0) == NULL, "m3: realloc to 0 returns NULL");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == live_before_zero - 1000,
+          "m3: realloc to 0 releases the block");
+
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == psram0,
+          "m3: PSRAM live returns to baseline");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0,
+          "m3: SRAM live returns to baseline");
+    (void)0;
+}
+
 int main(void)
 {
     test_wallpaper_aurora_parity();
@@ -5576,6 +5618,7 @@ int main(void)
     test_storage_device_full();
     test_storage_device_sd_sparse();
     test_dp_mem_budget_seams();
+    test_dp_mem_realloc_semantics();
 
     printf("test-host: %d passed, %d failed\n", n_pass, n_fail);
     if (n_fail > 0) {

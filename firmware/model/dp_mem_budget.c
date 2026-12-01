@@ -18,26 +18,51 @@
 
 #if defined(ESP_PLATFORM)
 #include "esp_heap_caps.h"   /* heap_caps_malloc: the region is real on chip */
+#include "freertos/portmacro.h"
+#else
+#include <pthread.h>
 #endif
 
 #include "lvgl.h"   /* lv_mem_monitor_t for lv_mem_monitor_core() */
 
 #include "model/dp_mem_budget.h"
 
+/* 32-byte header on every target: 4 x uint32_t + size_t + padding. A 32-B
+ * header keeps the payload at offset 32 (a multiple of 16) on every arch,
+ * so payloads are 16-byte aligned in practice (host malloc) instead of the
+ * 4-byte alignment the 20-B S3 header / 24-B host header used to hand out. */
 typedef struct {
     uint32_t magic;
     uint32_t region;
     uint32_t subsys;
     uint32_t pad;
     size_t size;
+    uint8_t payload_pad[32 - (4 * sizeof(uint32_t) + sizeof(size_t))];
 } rec_hdr_t;
+_Static_assert(sizeof(rec_hdr_t) == 32, "rec_hdr_t must be 32 bytes");
 
 #define REC_MAGIC 0xD904BEEFUL
+
+/* Counters are protected by a critical section / mutex so dual-core FreeRTOS
+ * and the multi-threaded host cannot race the accounting. The allocator runs
+ * OUTSIDE the lock: locking across heap_caps_malloc nests the spinlock on the
+ * chip, which portENTER_CRITICAL does not sanction. */
+#if defined(ESP_PLATFORM)
+static portMUX_TYPE g_lock = portMUX_INITIALIZER_UNLOCKED;
+#define COUNTERS_LOCK()   portENTER_CRITICAL(&g_lock)
+#define COUNTERS_UNLOCK() portEXIT_CRITICAL(&g_lock)
+#else
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+#define COUNTERS_LOCK()   pthread_mutex_lock(&g_lock)
+#define COUNTERS_UNLOCK() pthread_mutex_unlock(&g_lock)
+#endif
 
 static uint32_t live_bytes[DP_MEM_REGION_COUNT];
 static uint32_t peak_bytes[DP_MEM_REGION_COUNT];
 static uint32_t live_subsys[DP_MEM_SUBSYS_COUNT];
 static uint32_t peak_subsys[DP_MEM_SUBSYS_COUNT];
+static uint32_t total_live;      /* bytes, both regions, headers excluded */
+static uint32_t total_peak;      /* true simultaneous peak, not sum of peaks */
 static uint32_t frame_allocs;
 static uint32_t total_frame_allocs;
 static uint32_t blocks_live;
@@ -47,18 +72,25 @@ static uint32_t blocks_live;
 
 static void track_alloc(dp_mem_region_t region, dp_mem_subsys_t subsys, size_t size)
 {
+    COUNTERS_LOCK();
     live_bytes[region] += size;
     live_subsys[subsys] += size;
+    total_live += size;
     if (live_bytes[region] > peak_bytes[region]) peak_bytes[region] = live_bytes[region];
     if (live_subsys[subsys] > peak_subsys[subsys]) peak_subsys[subsys] = live_subsys[subsys];
+    if (total_live > total_peak) total_peak = total_live;
     frame_allocs++;
     total_frame_allocs++;
+    COUNTERS_UNLOCK();
 }
 
 static void track_free(dp_mem_region_t region, dp_mem_subsys_t subsys, size_t size)
 {
+    COUNTERS_LOCK();
     if (live_bytes[region] >= size) live_bytes[region] -= size;
     if (live_subsys[subsys] >= size) live_subsys[subsys] -= size;
+    if (total_live >= size) total_live -= size;
+    COUNTERS_UNLOCK();
 }
 
 /* The actual bytes request: header + payload. On the chip the region pins
@@ -95,9 +127,13 @@ static void *tracked_malloc(size_t size, dp_mem_region_t region, dp_mem_subsys_t
     hdr->subsys = (uint32_t)subsys;
     hdr->size = size;
     track_alloc(region, subsys, size);
+    COUNTERS_LOCK();
     blocks_live++;
+    COUNTERS_UNLOCK();
     return (void *)((uint8_t *)raw + sizeof(rec_hdr_t));
 }
+
+static void tracked_free(void *ptr);
 
 static void *tracked_realloc(void *ptr, size_t new_size, dp_mem_region_t region, dp_mem_subsys_t subsys)
 {
@@ -107,6 +143,11 @@ static void *tracked_realloc(void *ptr, size_t new_size, dp_mem_region_t region,
     if (hdr->magic != REC_MAGIC) {
         /* Corruption: fail loudly rather than free the wrong thing. */
         fprintf(stderr, "dp_mem_budget: realloc on a corrupt pointer\n");
+        return NULL;
+    }
+    /* C/LVGL semantics: new_size == 0 means the block is released. */
+    if (new_size == 0) {
+        tracked_free(ptr);
         return NULL;
     }
     size_t old_size = hdr->size;
@@ -123,9 +164,11 @@ static void *tracked_realloc(void *ptr, size_t new_size, dp_mem_region_t region,
     nhdr->subsys = (uint32_t)old_subsys;
     nhdr->size = new_size;
     memcpy((uint8_t *)raw + sizeof(rec_hdr_t), ptr, old_size < new_size ? old_size : new_size);
+    /* Account the new block BEFORE releasing the old one: the overlap is
+     * the real transient peak and must show up in peak/total_peak. */
+    track_alloc(old_region, old_subsys, new_size);
     free((uint8_t *)hdr);
     track_free(old_region, old_subsys, old_size);
-    track_alloc(old_region, old_subsys, new_size);
     return (void *)((uint8_t *)raw + sizeof(rec_hdr_t));
 }
 
@@ -142,7 +185,9 @@ static void tracked_free(void *ptr)
     dp_mem_subsys_t subsys = (dp_mem_subsys_t)hdr->subsys;
     free(hdr);
     track_free(region, subsys, size);
+    COUNTERS_LOCK();
     if (blocks_live > 0) blocks_live--;
+    COUNTERS_UNLOCK();
 }
 
 /* ---- public API -------------------------------------------------------- */
@@ -195,50 +240,76 @@ void dp_lv_free(void *ptr)
 uint32_t dp_mem_live_bytes(dp_mem_region_t region)
 {
     if (region < 0 || region >= DP_MEM_REGION_COUNT) return 0;
-    return live_bytes[region];
+    COUNTERS_LOCK();
+    uint32_t v = live_bytes[region];
+    COUNTERS_UNLOCK();
+    return v;
 }
 
 uint32_t dp_mem_peak_bytes(dp_mem_region_t region)
 {
     if (region < 0 || region >= DP_MEM_REGION_COUNT) return 0;
-    return peak_bytes[region];
+    COUNTERS_LOCK();
+    uint32_t v = peak_bytes[region];
+    COUNTERS_UNLOCK();
+    return v;
 }
 
 uint32_t dp_mem_live_bytes_subsys(dp_mem_subsys_t subsys)
 {
     if (subsys < 0 || subsys >= DP_MEM_SUBSYS_COUNT) return 0;
-    return live_subsys[subsys];
+    COUNTERS_LOCK();
+    uint32_t v = live_subsys[subsys];
+    COUNTERS_UNLOCK();
+    return v;
 }
 
 uint32_t dp_mem_peak_bytes_subsys(dp_mem_subsys_t subsys)
 {
     if (subsys < 0 || subsys >= DP_MEM_SUBSYS_COUNT) return 0;
-    return peak_subsys[subsys];
+    COUNTERS_LOCK();
+    uint32_t v = peak_subsys[subsys];
+    COUNTERS_UNLOCK();
+    return v;
 }
 
 uint32_t dp_mem_total_live_bytes(void)
 {
-    return live_bytes[DP_MEM_REGION_INTERNAL_SRAM] + live_bytes[DP_MEM_REGION_PSRAM];
+    COUNTERS_LOCK();
+    uint32_t v = total_live;
+    COUNTERS_UNLOCK();
+    return v;
 }
 
 uint32_t dp_mem_total_peak_bytes(void)
 {
-    return peak_bytes[DP_MEM_REGION_INTERNAL_SRAM] + peak_bytes[DP_MEM_REGION_PSRAM];
+    COUNTERS_LOCK();
+    uint32_t v = total_peak;
+    COUNTERS_UNLOCK();
+    return v;
 }
 
 void dp_mem_reset_frame_allocs(void)
 {
+    COUNTERS_LOCK();
     frame_allocs = 0;
+    COUNTERS_UNLOCK();
 }
 
 uint32_t dp_mem_frame_allocs(void)
 {
-    return frame_allocs;
+    COUNTERS_LOCK();
+    uint32_t v = frame_allocs;
+    COUNTERS_UNLOCK();
+    return v;
 }
 
 uint32_t dp_mem_total_frame_allocs(void)
 {
-    return total_frame_allocs;
+    COUNTERS_LOCK();
+    uint32_t v = total_frame_allocs;
+    COUNTERS_UNLOCK();
+    return v;
 }
 
 /* ---- LVGL custom allocator shim (LV_STDLIB_CUSTOM) -------------------------- */
@@ -282,7 +353,9 @@ void lv_mem_monitor_core(lv_mem_monitor_t *mon_p)
     mon_p->total_size = dp_mem_total_peak_bytes();
     mon_p->max_used = dp_mem_total_peak_bytes();
     mon_p->free_size = 0;     /* not a real pool: report live, not free */
+    COUNTERS_LOCK();
     mon_p->used_cnt = blocks_live;
+    COUNTERS_UNLOCK();
     mon_p->free_cnt = 0;
     mon_p->used_pct = 0;
     mon_p->frag_pct = 0;
