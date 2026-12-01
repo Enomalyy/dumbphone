@@ -25,7 +25,6 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <strings.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -341,6 +340,10 @@ static void flush_releases(void)
     }
     pthread_mutex_unlock(&s_pending_lock);
 }
+
+/* Legacy-fallback JSON scans (defined below handle_message). */
+static bool json_int(const char *s, const char *key, int *out);
+static bool json_str(const char *s, const char *key, char *out, size_t out_len);
 
 /* The JSON dispatch lives in frame_route.c (shared with test-host); only
  * the bezel/tap-specific paths — the legacy tap and the legacy bezel-cap

@@ -12,7 +12,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <strings.h>
 #include <string.h>
 
 #include "ui/ui_geometry.h"
@@ -99,7 +98,7 @@ static bool hal_key_from_name(const char *name, hal_key_t *out)
         {"DIGIT_8", HAL_KEY_DIGIT_8}, {"DIGIT_9", HAL_KEY_DIGIT_9},
     };
     for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) {
-        if (strcasecmp(name, map[i].name) == 0) {
+        if (strcmp(name, map[i].name) == 0) {
             *out = map[i].key;
             return true;
         }

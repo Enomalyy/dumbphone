@@ -113,6 +113,7 @@ add_executable(dumbphone-desktop
     src/hal_sdl_input.c
     src/bezel.c
     src/frame_server.c
+    src/frame_route.c
     src/chat_source_json.c
     src/transport_fixture.c
     src/transport_waha.c
@@ -160,13 +161,13 @@ target_link_libraries(dumbphone-desktop PRIVATE
 # `just check` includes it in the local gate. Same boundaries, no file list of
 # its own: the linker pulls only the objects the tests reference.
 add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c src/storage_device.c src/dp_sim_clock.c src/hal_input_stub.c
-    src/hal_display_stub.c src/chat_source_json.c)
+    src/hal_display_stub.c src/chat_source_json.c src/frame_route.c)
 # ui_field.c pulls the LVGL widget code the tests drive; tiny_ttf needs libm,
 # which the desktop binary gets from its own list above.
 target_link_libraries(test-host PRIVATE
     -Wl,--start-group lvgl dp_ui dp_model dp_hal dp_port -Wl,--end-group m)
 
-target_include_directories(test-host PRIVATE ${DP_CONSTRAINTS_GEN_DIR})
+target_include_directories(test-host PRIVATE ${DP_CONSTRAINTS_GEN_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 # The T9 tests read the sample dictionary the `t9-sample` recipe builds from
 # fixtures/t9_sample_words.txt (a build artefact, like the real blob).

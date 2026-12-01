@@ -41,7 +41,6 @@
 #include "model/sync.h"
 #include "model/t9.h"
 #include "model/t9_dict.h"
-#include "lvgl.h"
 #include "ui/ui_capture.h"
 #include "ui/ui_chat_view.h"
 #include "ui/ui_compose.h"
@@ -63,6 +62,18 @@
 #include "ui/ui_wallpaper_select.h"
 #include "ui/ui_flavourtext.h"
 #include "dp_constraints.h"
+
+#include "frame_route.h"   /* the desktop frame server's JSON dispatch */
+
+/* In-process HAL input backend (host/src/hal_input_stub.c): the injection
+ * seam frame_route_message() calls, plus a log of what it injected. */
+void hal_stub_reset(void);
+int  hal_stub_touch_count(void);
+bool hal_stub_touch_at(int i, uint16_t *x, uint16_t *y, bool *down);
+int  hal_stub_key_count(void);
+bool hal_stub_key_at(int i, hal_key_t *key, bool *down);
+int  hal_stub_overflow_count(void);
+
 
 static int n_pass = 0;
 static int n_fail = 0;
@@ -4901,12 +4912,6 @@ static void test_home_hint_role_and_zorder(void)
     CHECK(ui_wallpaper_get() == UI_WP_NONE, "home-hint: NONE restored");
     CHECK(lv_color_eq(lv_obj_get_style_text_color(hint, 0), ui_color(UI_ROLE_ACCENT)),
           "home-hint: NONE keeps ACCENT");
-
-    /* The root this test built by hand is an orphan: the shell tracks only the
-     * boot-time page roots, so the hide/show loop never touches it. Leave the
-     * screen exactly as the boot path would have left it — the orphan must not
-     * sit visible and intercept input in the tests that follow. */
-    lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* Stage 3 — the wallpaper selector, driven the way the panel drives it: the
@@ -6297,28 +6302,6 @@ static void test_storage_device_sd_sparse(void)
 /* Phase 2 gate item 1: the virtual I/O latency clock. A 4 KB UI-thread flash
  * read must assert frame_ui_stall_us >= 260 and survive the 1000 µs budget;
  * the accumulator resets per frame; an over-budget frame trips the gate. */
-/* The press/move/release phase machine for the drag test (file scope so the
- * indev callback sees it). */
-/* The production arc: an initial release, then press / move / release. */
-static void drag_read_cb(lv_indev_t *indev, lv_indev_data_t *d)
-{
-    static const struct { bool pressed; int y; } arc[6] = {
-        { false, 160 },
-        { true, 160 },
-        { true, 120 },
-        { true, 60 },
-        { false, 60 },
-    };
-    static int phase = 0;
-    (void)indev;
-    if (phase >= (int)(sizeof(arc) / sizeof(arc[0]))) phase = 0;
-    d->point.x = 160;
-    d->point.y = arc[phase].y;
-    d->state = arc[phase].pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-    printf("DBG  cb phase%d state%d (y=%d)\n", phase, (int)d->state, d->point.y);
-    phase = (phase + 1) % (int)(sizeof(arc) / sizeof(arc[0]));
-}
-
 static void test_sim_hal_contracts(void)
 {
     storage_device_set_config(0, 0, 1, 0, "data-sim-clock-test");
@@ -6403,78 +6386,192 @@ static void test_sim_hal_contracts(void)
               "a third distinct partition is refused (absent blobs)");
     }
 
-    /* Phase 2 gate item 4: a touch drag scrolls the row area without
-     * activating a row. The drag is driven through LVGL's own indev machinery
-     * — the same press->move->release arc the frame server / SDL path feeds
-     * (ui_input.c). An earlier test rebuilt ui_home's module root by hand
-     * (not the shell-managed page root), so it is hidden here — the same
-     * state a device shows with no stray root. */
+    /* ---- Phase 2 gate item 4, half A: JSON -> HAL routing -----------
+     * The browser's pointer/key messages arrive as JSON on the frame
+     * server's WebSocket. frame_route_message() is the display-free half of
+     * that server (shared object with dumbphone-desktop), so the exact
+     * coordinates it derives are asserted here: window pixels in, panel
+     * pixels at the injection seam out. A panel at (0,0) with scale 1.0 is
+     * the window == panel case; the mapping is exercised again with a
+     * scale/offset below. */
+    {
+        hal_stub_reset();
+        frame_route_set_window(320, 480);
+        frame_route_set_panel(0, 0, 1.0f);
+
+        uint16_t tx, ty;
+        bool tdown;
+        hal_key_t k;
+        bool kdown;
+
+        CHECK(frame_route_message("{\"down\":true,\"x\":160,\"y\":300}",
+                                  strlen("{\"down\":true,\"x\":160,\"y\":300}")),
+              "route: pointerdown is consumed");
+        CHECK(hal_stub_touch_count() == 1, "route: pointerdown injects one touch");
+        CHECK(hal_stub_touch_at(0, &tx, &ty, &tdown) && tx == 160 && ty == 300 && tdown,
+              "route: pointerdown lands at exactly (160,300) as a press");
+
+        CHECK(frame_route_message("{\"move\":true,\"x\":160,\"y\":180}",
+                                  strlen("{\"move\":true,\"x\":160,\"y\":180}")),
+              "route: pointermove is consumed");
+        CHECK(hal_stub_touch_count() == 2, "route: pointermove injects one touch");
+        CHECK(hal_stub_touch_at(1, &tx, &ty, &tdown) && tx == 160 && ty == 180 && tdown,
+              "route: pointermove lands at exactly (160,180) as a press");
+
+        CHECK(frame_route_message("{\"up\":true,\"x\":160,\"y\":180}",
+                                  strlen("{\"up\":true,\"x\":160,\"y\":180}")),
+              "route: pointerup is consumed");
+        CHECK(hal_stub_touch_count() == 3, "route: pointerup injects one touch");
+        CHECK(hal_stub_touch_at(2, &tx, &ty, &tdown) && tx == 160 && ty == 180 && !tdown,
+              "route: pointerup lands at exactly (160,180) as a release");
+        CHECK(hal_stub_overflow_count() == 0, "route: no event was dropped");
+
+        /* Drain the ring through the real consumer: down -> move -> up. */
+        hal_input_event_t ev;
+        CHECK(hal_input_poll(&ev) && ev.type == HAL_INPUT_TOUCH_DOWN &&
+              ev.u.touch.x == 160 && ev.u.touch.y == 300,
+              "route: the queued first event is TOUCH_DOWN at (160,300)");
+        CHECK(hal_input_poll(&ev) && ev.type == HAL_INPUT_TOUCH_MOVE &&
+              ev.u.touch.x == 160 && ev.u.touch.y == 180,
+              "route: the queued second event is TOUCH_MOVE at (160,180)");
+        CHECK(hal_input_poll(&ev) && ev.type == HAL_INPUT_TOUCH_UP &&
+              ev.u.touch.y == 180,
+              "route: the queued third event is TOUCH_UP");
+
+        /* Keys: the browser sends UPPERCASE names with down true/false. */
+        hal_stub_reset();
+        CHECK(frame_route_message("{\"key\":\"UP\",\"down\":true}",
+                                  strlen("{\"key\":\"UP\",\"down\":true}")),
+              "route: keydown is consumed");
+        CHECK(frame_route_message("{\"key\":\"UP\",\"down\":false}",
+                                  strlen("{\"key\":\"UP\",\"down\":false}")),
+              "route: keyup is consumed");
+        CHECK(hal_stub_key_count() == 2, "route: keydown+keyup inject two keys");
+        CHECK(hal_stub_key_at(0, &k, &kdown) && k == HAL_KEY_UP && kdown,
+              "route: keydown injects HAL_KEY_UP down");
+        CHECK(hal_stub_key_at(1, &k, &kdown) && k == HAL_KEY_UP && !kdown,
+              "route: keyup injects HAL_KEY_UP up");
+
+        /* A digit and a legacy bezel id: the first routes as a key, the
+         * second falls through to the caller's bezel path. */
+        hal_stub_reset();
+        CHECK(frame_route_message("{\"key\":\"DIGIT_5\",\"down\":true}",
+                                  strlen("{\"key\":\"DIGIT_5\",\"down\":true}")) &&
+              hal_stub_key_at(0, &k, &kdown) && k == HAL_KEY_DIGIT_5 && kdown,
+              "route: DIGIT_5 names the keypad key");
+        CHECK(!frame_route_message("{\"key\":\"call\",\"down\":true}",
+                                   strlen("{\"key\":\"call\",\"down\":true}")),
+              "route: a lowercase legacy bezel id falls through to the bezel path");
+        CHECK(!frame_route_message("{\"tap\":true,\"x\":10,\"y\":10}",
+                                   strlen("{\"tap\":true,\"x\":10,\"y\":10}")),
+              "route: the legacy tap is NOT consumed (falls through)");
+
+        /* Window -> panel mapping with a bezel: panel at (40,60), scale 2. */
+        hal_stub_reset();
+        frame_route_set_window(800, 1000);
+        frame_route_set_panel(40, 60, 2.0f);
+        frame_route_message("{\"down\":true,\"x\":360,\"y\":660}",
+                            strlen("{\"down\":true,\"x\":360,\"y\":660}"));
+        CHECK(hal_stub_touch_at(0, &tx, &ty, &tdown) && tx == 160 && ty == 300,
+              "route: (360,660) window with a (40,60)@2x panel is (160,300)");
+        /* Clamped into the panel, never past it (window == panel, no bezel). */
+        hal_stub_reset();
+        frame_route_set_window(320, 480);
+        frame_route_set_panel(0, 0, 1.0f);
+        frame_route_message("{\"down\":true,\"x\":99999,\"y\":99999}",
+                            strlen("{\"down\":true,\"x\":99999,\"y\":99999}"));
+        CHECK(hal_stub_touch_at(0, &tx, &ty, &tdown) &&
+              tx == (uint16_t)(ui_geom_w() - 1) && ty == (uint16_t)(ui_geom_h() - 1),
+              "route: an off-frame point clamps to the panel's last pixel");
+        frame_route_set_window(320, 480);
+        frame_route_set_panel(0, 0, 1.0f);
+        hal_stub_reset();
+        while (hal_input_poll(&ev)) { }
+    }
+
+    /* ---- Phase 2 gate item 4, half B: the drag scrolls, the row does not
+     * activate. Driven through the production input chain: JSON ->
+     * frame_route -> hal_input ring -> ui_input_poll() (the shell's own
+     * drain, which owns the touch state the LVGL indev reads) -> LVGL
+     * pointer indev -> rows_box scroll target -> on_row_tap's press_moved
+     * gate. A list shorter than the box cannot scroll, so the chat list is
+     * populated past a screenful first. */
     {
         test_shell_ensure_init();
+        test_sync_reset();
         lv_obj_add_flag(ui_home_root(), LV_OBJ_FLAG_HIDDEN);
+
+        for (int i = 0; i < 9; i++) {
+            char id[16], name[24], last[32];
+            snprintf(id, sizeof id, "drag%d", i);
+            snprintf(name, sizeof name, "Chat %d", i);
+            snprintf(last, sizeof last, "message %d", i);
+            tr_event_t ce = ev_chat(id, name);
+            snprintf(ce.last, sizeof ce.last, "%s", last);
+            snprintf(ce.time, sizeof ce.time, "20:0%d", i);
+            sync_apply(&ce);
+        }
         ui_shell_request_screen(UI_SCREEN_CHATLIST);
         ui_shell_run_iteration();
+
         list_page_t *p = ui_messaging_page();
         lv_obj_t *rows = p ? ui_list_rows_box(p) : NULL;
         CHECK(rows != NULL, "drag-scroll: chatlist page has rows");
         CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST,
               "drag-scroll: CHATLIST is the active screen");
+        int overflow_before = (int)lv_obj_get_scroll_bottom(rows);
+        CHECK(overflow_before > 0,
+              "drag-scroll: the row area overflows its box (content scrolls)");
 
         int sel_before = (int)ui_list_sel(p);
         int sy_before = (int)lv_obj_get_scroll_y(rows);
 
-        /* One indev, four reads. The press lands on the first row (the
-         * rows carry PRESS_LOCK), so the same row is held for the whole drag.
-         * The drag is a real 100 px upward move across two press frames. */
-        lv_indev_t *indev = lv_indev_create();
-        lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
-        lv_indev_set_scroll_limit(indev, UI_SCROLL_DEADZONE_PX);
-        lv_indev_set_read_cb(indev, drag_read_cb);
-        for (int i = 0; i < 5; i++) {
-            lv_indev_read(indev);
-            printf("DBG  after read%d: sy=%d active_obj=%p press_moved=%d scroll_obj=%p\n",
-                   i + 1, (int)lv_obj_get_scroll_y(rows),
-                   (void*)lv_indev_get_active_obj(),
-                   lv_indev_get_press_moved(indev),
-                   (void*)lv_indev_get_scroll_obj(indev));
+        /* The arc a finger makes on a list: press on a row, drag up past the
+         * dead zone across two frames, release. Fed through the real JSON
+         * router so the coordinates are the browser's, not the test's. */
+        hal_stub_reset();
+        frame_route_set_window(320, 480);
+        frame_route_set_panel(0, 0, 1.0f);
+        static const char *const drag_msgs[] = {
+            "{\"down\":true,\"x\":160,\"y\":300}",
+            "{\"move\":true,\"x\":160,\"y\":240}",
+            "{\"move\":true,\"x\":160,\"y\":180}",
+            "{\"up\":true,\"x\":160,\"y\":180}",
+        };
+        lv_indev_t *indev = lv_indev_get_next(NULL);
+        CHECK(indev != NULL, "drag-scroll: the shell's pointer indev exists");
+        int sy_mid = sy_before;
+        for (size_t i = 0; i < sizeof drag_msgs / sizeof drag_msgs[0]; i++) {
+            CHECK(frame_route_message(drag_msgs[i], strlen(drag_msgs[i])),
+                  "drag-scroll: every drag message is routed");
+            ui_input_poll();      /* HAL ring -> the touch state the indev reads */
+            lv_indev_read(indev); /* the same read the indev's timer performs   */
+            if (i + 1 == 3) {
+                sy_mid = (int)lv_obj_get_scroll_y(rows);   /* before the release */
+            }
         }
-        lv_indev_delete(indev);
 
-        uint32_t rc = lv_obj_get_child_count(rows);
-        printf("DBG  row count=%u\n", (unsigned)rc);
-        int max_vis_y2 = 0;
-        for (uint32_t i = 0; i < rc; i++) {
-            lv_obj_t *r = lv_obj_get_child(rows, (int)i);
-            lv_area_t ra;
-            lv_obj_get_coords(r, &ra);
-            int hidden = lv_obj_has_flag(r, LV_OBJ_FLAG_HIDDEN);
-            printf("DBG    row[%u] y2=%ld hidden=%d\n", (unsigned)i, (long)ra.y2, hidden);
-            if (!hidden && ra.y2 > max_vis_y2) max_vis_y2 = (int)ra.y2;
-        }
-        printf("DBG  max visible row y2=%d\n", max_vis_y2);
-        printf("DBG  box ht=%ld content st=%d sb=%d rect=(%ld,%ld)-(%ld,%ld)\n",
-               (long)(lv_obj_get_height(rows)),
-               (int)lv_obj_get_scroll_top(rows),
-               (int)lv_obj_get_scroll_bottom(rows),
-               (long)({lv_area_t a; lv_obj_get_coords(rows, &a); a.x1;}),
-               (long)({lv_area_t a; lv_obj_get_coords(rows, &a); a.y1;}),
-               (long)({lv_area_t a; lv_obj_get_coords(rows, &a); a.x2;}),
-               (long)({lv_area_t a; lv_obj_get_coords(rows, &a); a.y2;}));
         int sel_after = (int)ui_list_sel(p);
         int sy_after = (int)lv_obj_get_scroll_y(rows);
-        printf("DBG  sel=%d->%d sy=%d->%d press_moved_release=%d\n", sel_before, sel_after, sy_before, sy_after, 0);
-        CHECK(sel_after == sel_before,
-              "drag-scroll: the row selection did not change");
-        CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST,
-              "drag-scroll: the screen is unchanged");
-        CHECK(sy_after != sy_before,
-              "drag-scroll: the row area scrolled vertically");
+        printf("drag-scroll: rows box %ld px, content overflow %d px, "
+               "scroll_y %d -> %d -> %d, selection %d -> %d\n",
+               (long)lv_obj_get_height(rows), overflow_before,
+               sy_before, sy_mid, sy_after, sel_before, sel_after);
 
-        /* restore the shell to the state it started in */
+        CHECK(sy_mid != sy_before,
+              "drag-scroll: the row area scrolled while the finger was down");
+        CHECK(sel_after == sel_before,
+              "drag-scroll: the touched row was not activated by the drag");
+        CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST,
+              "drag-scroll: the drag did not navigate");
+
+        /* The throw animation outlives the test's indev work; stop it so no
+         * later read runs against a deleted target. */
+        lv_anim_delete_all();
+        test_sync_reset();
         ui_shell_request_screen(UI_SCREEN_HOME);
         ui_shell_run_iteration();
     }
-
 
     /* Leave the test's global state as we found it. */
     dp_sim_clock_set_ui_thread(false);
