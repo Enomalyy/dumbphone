@@ -228,6 +228,7 @@ static void pend_tick(lv_timer_t *t)
     const char *frame = g_pend_frames[g_pend_frame];
     for (int i = 0; i < UI_CHATVIEW_POOL_SLOTS; i++) {
         if (!lv_obj_has_flag(g_slots[i].pend, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_set_style_text_font(g_slots[i].pend, ui_font_body_m(), 0);
             lv_label_set_text_static(g_slots[i].pend, frame);
         }
     }
@@ -259,9 +260,9 @@ static void build_chain(void)
                 char tbuf[24];
                 ui_msg_time_fmt(m->ts, tbuf, sizeof tbuf);
                 snprintf(s->div_buf, sizeof s->div_buf, "[%s]", tbuf);
+                lv_obj_set_style_text_font(s->divider, body_f, 0);
                 lv_label_set_text_static(s->divider, s->div_buf);
                 lv_obj_set_style_base_dir(s->divider, ui_text_base_dir(s->div_buf), 0);
-                lv_obj_set_style_text_font(s->divider, body_f, 0);
                 lv_obj_set_style_text_color(s->divider, C_TEXT_DIM, 0);
                 lv_obj_set_width(s->divider, UI_PANEL_W);
                 lv_obj_align(s->divider, LV_ALIGN_TOP_MID, 0, y);
@@ -300,9 +301,9 @@ static void build_chain(void)
 
         if (has_from) {
             snprintf(s->from_buf, sizeof s->from_buf, "%s", m->from);
+            lv_obj_set_style_text_font(s->from, body_f, 0);
             lv_label_set_text_static(s->from, s->from_buf);
             lv_obj_set_style_base_dir(s->from, ui_text_base_dir(s->from_buf), 0);
-            lv_obj_set_style_text_font(s->from, body_f, 0);
             lv_obj_set_style_text_color(s->from, C_TEXT_DIM, 0);
             lv_obj_set_size(s->from, bw - 2 * UI_BUBBLE_PAD, line_h);
             lv_obj_align(s->from, LV_ALIGN_TOP_LEFT,
@@ -313,9 +314,9 @@ static void build_chain(void)
         }
 
         snprintf(s->body_buf, sizeof s->body_buf, "%s", m->body);
+        lv_obj_set_style_text_font(s->body, body_f, 0);
         lv_label_set_text_static(s->body, s->body_buf);
         lv_obj_set_style_base_dir(s->body, ui_text_base_dir(s->body_buf), 0);
-        lv_obj_set_style_text_font(s->body, body_f, 0);
         lv_obj_set_style_text_color(s->body,
                                     m->mine ? C_ON_HL : C_TEXT, 0);
         lv_obj_set_size(s->body, bw - 2 * UI_BUBBLE_PAD, sz.y);
@@ -344,9 +345,9 @@ static void build_chain(void)
                 lv_point_t fsz;
                 lv_text_get_size(&fsz, "!", body_f, 0, 0,
                                  LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                lv_obj_set_style_text_font(s->fail, body_f, 0);
                 lv_label_set_text_static(s->fail, "!");
                 lv_obj_set_style_base_dir(s->fail, LV_BASE_DIR_LTR, 0);
-                lv_obj_set_style_text_font(s->fail, body_f, 0);
                 lv_obj_set_style_text_color(s->fail, C_ACCENT, 0);
                 lv_obj_set_size(s->fail, fsz.x, line_h);
                 lv_obj_set_pos(s->fail, bw - UI_BUBBLE_PAD - fsz.x,
@@ -390,9 +391,9 @@ static void build_chain(void)
                     lv_point_t psz;
                     lv_text_get_size(&psz, g_pend_frames[0], body_f, 0, 0,
                                      LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+                    lv_obj_set_style_text_font(s->pend, body_f, 0);
                     lv_label_set_text_static(s->pend, g_pend_frames[0]);
                     lv_obj_set_style_base_dir(s->pend, LV_BASE_DIR_LTR, 0);
-                    lv_obj_set_style_text_font(s->pend, body_f, 0);
                     lv_obj_set_style_text_color(s->pend, C_TEXT_DIM, 0);
                     lv_obj_set_size(s->pend, psz.x, line_h);
                     lv_obj_set_pos(s->pend, bw - UI_BUBBLE_PAD - psz.x,
@@ -427,9 +428,9 @@ static void build_chain(void)
              * lv_text_get_next_line() return only the FIRST letter. */
             lv_text_get_size(&tsz, s->time_buf, body_f, 0, 0,
                              LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            lv_obj_set_style_text_font(s->time, body_f, 0);
             lv_label_set_text_static(s->time, s->time_buf);
             lv_obj_set_style_base_dir(s->time, ui_text_base_dir(s->time_buf), 0);
-            lv_obj_set_style_text_font(s->time, body_f, 0);
             lv_obj_set_style_text_color(s->time, C_TEXT_DIM, 0);
             /* Match the original freshly-created label's AUTO width
              * without relying on the pre-built 48 px default at that
@@ -495,6 +496,7 @@ void ui_chatview_open(int chat_idx, const char *name)
     snprintf(keep, sizeof keep, "%s", name ? name : "");
     snprintf(g_chat_name, sizeof g_chat_name, "%s", keep);
 
+    lv_obj_set_style_text_font(g_name, ui_font_title(), 0);
     lv_label_set_text_static(g_name, g_chat_name);
     lv_obj_set_style_base_dir(g_name, ui_text_base_dir(g_chat_name), 0);
 
@@ -553,13 +555,22 @@ void ui_chatview_restyle(void)
     lv_obj_set_style_bg_color(g_hdr_line, C_BORDER, 0);
     for (int i = 0; i < UI_CHATVIEW_POOL_SLOTS; i++) {
         ui_bubble_slot_t *s = &g_slots[i];
-        if (lv_obj_has_flag(s->bubble, LV_OBJ_FLAG_HIDDEN)) {
+        /* Every slot, hidden or not: a hidden widget still holds a font
+           pointer, and the slot will be un-hidden by a later open. Re-bind
+           the face unconditionally — the m-dependent colours follow only
+           for live slots, whose message is still current. */
+        lv_obj_set_style_text_font(s->body, body_f, 0);
+        lv_obj_set_style_text_font(s->from, body_f, 0);
+        lv_obj_set_style_text_font(s->time, body_f, 0);
+        lv_obj_set_style_text_font(s->divider, body_f, 0);
+        lv_obj_set_style_text_font(s->pend, body_f, 0);
+        lv_obj_set_style_text_font(s->fail, body_f, 0);
+        if (lv_obj_has_flag(s->bubble, LV_OBJ_FLAG_HIDDEN) || i >= g_count) {
             continue;
         }
         const ui_message_t *m = &g_cur.msgs[i];
         lv_obj_set_style_bg_color(s->bubble,
                                   m->mine ? C_HIGHLIGHT : C_SURFACE, 0);
-        lv_obj_set_style_text_font(s->body, body_f, 0);
         lv_obj_set_style_text_color(s->body,
                                     m->mine ? C_ON_HL : C_TEXT, 0);
         if (m->mine) {
@@ -572,15 +583,10 @@ void ui_chatview_restyle(void)
                 lv_obj_set_style_bg_opa(s->tick[t], LV_OPA_COVER, 0);
             }
         }
-        lv_obj_set_style_text_font(s->pend, body_f, 0);
         lv_obj_set_style_text_color(s->pend, C_TEXT_DIM, 0);
-        lv_obj_set_style_text_font(s->fail, body_f, 0);
         lv_obj_set_style_text_color(s->fail, C_ACCENT, 0);
-        lv_obj_set_style_text_font(s->from, body_f, 0);
         lv_obj_set_style_text_color(s->from, C_TEXT_DIM, 0);
-        lv_obj_set_style_text_font(s->time, body_f, 0);
         lv_obj_set_style_text_color(s->time, C_TEXT_DIM, 0);
-        lv_obj_set_style_text_font(s->divider, body_f, 0);
         lv_obj_set_style_text_color(s->divider, C_TEXT_DIM, 0);
     }
     if (g_empty) {

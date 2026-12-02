@@ -5992,6 +5992,132 @@ static void test_font_eviction_restyle(void)
     ui_shell_run_iteration();
 }
 
+/* Audit round 3 B1-R3 (CONV hidden-slot UAF): build the conversation page
+ * against a heap subtext face (VT323 18 — the audit's face), open a 4-message
+ * chat so slots 4..23 stay HIDDEN, drive >=9 distinct (face, px) steps so the
+ * 8-slot LRU genuinely evicts the factory heap faces, then open a chat with
+ * MORE messages than the first (6). build_chain() must never leave a label
+ * bound to a freed face: restyle re-binds every slot (hidden included) and
+ * build_chain sets the font BEFORE the text. Under ASan this aborts at
+ * lv_label_set_text_static() inside build_chain(); the plain build is the
+ * same path with the same silent glitch. */
+static void test_chatview_hidden_slot_font_eviction(void)
+{
+    test_shell_ensure_init();
+
+    /* The lazy pages must build against a heap subtext face — the shipped
+       factory subtext face is the baked Pixelify 16 descriptor (static
+       memory, never evicted), so the eviction would never fire and the
+       test would be vacuous. Same face the audit used. */
+    model_settings_set_font(UI_FONT_SUBTEXT, UI_FACE_VT323, 18);
+    ui_appearance_apply();
+    ui_shell_run_iteration();
+
+    /* Two chats: Family (4 messages) and Sam (6 messages — MORE than the
+       first, so slots 4..5 become visible after the sweep). */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+
+    tr_event_t ce = ev_chat("c-ev4", "Family");
+    sync_apply(&ce);
+
+    struct { bool mine; uint8_t ack; const char *from; const char *body; int day, hh, mm; } c4[4] = {
+        { false, UI_MSG_ACK_PENDING, "Imma", "We're having dinner at 7", 0, 18, 30 },
+        { true,  UI_MSG_ACK_READ,    NULL,  "Can't make it — project due tomorrow", 0, 19, 12 },
+        { false, UI_MSG_ACK_PENDING, "Abba", "Bring the bread then", 0, 19, 45 },
+        { false, UI_MSG_ACK_PENDING, "Imma", "Dinner at 7, bring bread", 0, 20, 31 },
+    };
+    for (int i = 0; i < 4; i++) {
+        tr_event_t e;
+        memset(&e, 0, sizeof e);
+        e.kind = TR_EV_MESSAGE;
+        snprintf(e.chat_id, sizeof e.chat_id, "c-ev4");
+        snprintf(e.msg_id, sizeof e.msg_id, "c-ev4-m%d", i);
+        snprintf(e.body, sizeof e.body, "%s", c4[i].body);
+        if (c4[i].from) { snprintf(e.from, sizeof e.from, "%s", c4[i].from); }
+        e.ts = ui_msg_ts_from_local(c4[i].day, c4[i].hh, c4[i].mm);
+        e.mine = c4[i].mine;
+        e.ack = c4[i].ack;
+        e.fresh = true;
+        sync_apply(&e);
+    }
+
+    ce = ev_chat("c-ev6", "Sam");
+    sync_apply(&ce);
+
+    struct { bool mine; uint8_t ack; const char *from; const char *body; int day, hh, mm; } c6[6] = {
+        { false, UI_MSG_ACK_PENDING, "Dad", "Guess what coming home", 0, 14, 2 },
+        { true,  UI_MSG_ACK_SERVER,  NULL,  "No way",               0, 14, 5 },
+        { true,  UI_MSG_ACK_DEVICE,  NULL,  "Is that the new place?", 0, 14, 6 },
+        { true,  UI_MSG_ACK_FAILED,  NULL,  "The cat from the park?!", 0, 14, 7 },
+        { false, UI_MSG_ACK_PENDING, NULL,  "He followed me all the way home", 0, 14, 9 },
+        { true,  UI_MSG_ACK_PENDING, NULL,  "[voice note]",         0, 14, 12 },
+    };
+    for (int i = 0; i < 6; i++) {
+        tr_event_t e;
+        memset(&e, 0, sizeof e);
+        e.kind = TR_EV_MESSAGE;
+        snprintf(e.chat_id, sizeof e.chat_id, "c-ev6");
+        snprintf(e.msg_id, sizeof e.msg_id, "c-ev6-m%d", i);
+        snprintf(e.body, sizeof e.body, "%s", c6[i].body);
+        if (c6[i].from) { snprintf(e.from, sizeof e.from, "%s", c6[i].from); }
+        e.ts = ui_msg_ts_from_local(c6[i].day, c6[i].hh, c6[i].mm);
+        e.mine = c6[i].mine;
+        e.ack = c6[i].ack;
+        e.fresh = true;
+        sync_apply(&e);
+    }
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_request_screen(UI_SCREEN_CONV);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "B1-R3: the conversation page builds lazily");
+    ui_chatview_open(0, "Family");
+    ui_shell_run_iteration();
+
+    /* >=9 font-cache steps: every role x every face at a distinct size.
+       This is what evicts the heap faces the page built on. */
+    uint32_t evict0 = ui_shell_font_evict_count();
+    int step = 0;
+    for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
+        for (int f = 0; f < UI_FACE_COUNT; f++) {
+            model_settings_set_font(r, (uint8_t)f, (uint8_t)(18 + step % 5));
+            ui_appearance_apply();
+            ui_shell_run_iteration();
+            step++;
+        }
+    }
+    uint32_t evicted = ui_shell_font_evict_count() - evict0;
+    printf("B1-R3: font evictions during the sweep = %u (%d steps)\n",
+           (unsigned)evicted, step);
+    CHECK(step >= 9, "B1-R3: >=9 font-cache steps driven");
+    CHECK(evicted > 0,
+          "B1-R3: eviction genuinely ran across the sweep");
+
+    /* The bug path: open a chat with MORE messages than the one we opened.
+       Slots 0..3 restyle to the sweep's face; slots 4..5 still held the
+       build-time heap face and must be re-bound (or set before the text). */
+    ui_chatview_open(1, "Sam");
+    ui_shell_run_iteration();
+
+    ui_chat_msgs_t m_loaded;
+    CHECK(ui_chat_messages_load(1, &m_loaded) == 0 && m_loaded.count == 6,
+          "B1-R3: the 6-message chat loaded after the sweep");
+
+    /* Leave the shell clean for the tests that follow. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ui_chatview_refresh();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
+
 /* Audit B1: the allocator seams must account honestly on the host. The
  * untagged ALWAYSINTERNAL rule, explicit region pinning and subsys tags are
  * what make the `SRAM live <= 204800` gate non-vacuous — exercise them
@@ -6200,6 +6326,7 @@ int main(void)
     test_store_mid_write_eject_keeps_records();
     test_store_compact_past_half();
     test_font_eviction_restyle();
+    test_chatview_hidden_slot_font_eviction();
     test_ui_font_prefs();
     test_model_settings();
     test_flavour_text();
