@@ -120,6 +120,10 @@ int web_frame_pump(void)
 EMSCRIPTEN_KEEPALIVE
 int web_diag_text(char *buf, int cap)
 {
+    /* The browser panel's one-per-second read: dp_diag_take() closes the
+     * window that just elapsed, publishes it, and starts a new one — so
+     * an idle second reports 0, not the last burst. */
+    dp_diag_take();
     dp_diag_format(buf, (size_t)(cap > 0 ? cap : 0));
     return 0;
 }

@@ -1078,6 +1078,7 @@ int main(int argc, char **argv)
          * the run (shot mode has no window to show it). */
         {
             char hud_line[256];
+            dp_diag_take();            /* one-shot read: close the window */
             dp_diag_format(hud_line, sizeof hud_line);
             printf("[main] hud: %s\n", hud_line);
         }

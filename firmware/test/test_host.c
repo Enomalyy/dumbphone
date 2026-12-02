@@ -6794,20 +6794,103 @@ static void test_diag_snapshot(void)
     CHECK(s->pages_built >= 1, "diag: at least one page is built");
     CHECK(s->font_live >= 0, "diag: font cache count is populated");
 
+    /* --- The two-page cost, measured on HOME vs STORAGE ---
+     * The complaint this snapshot exists for: "what did opening this page cost?"
+     * Pages are lazily built once per boot and only torn down by a power
+     * cycle, and the suite has already built every screen before this test
+     * runs — so the two snapshots here are honest about the in-suite
+     * invariant: a navigation to a second page cannot DEMOTE anything.
+     * lvgl_live and pages_built are monotonic non-decreasing across
+     * navigation, and sram_live (DMA buffers only) never moves. A reset
+     * build-from-scratch is the only place lvgl_live/pages_built actually
+     * rise; that is documented in the leg's commit body, not faked here. */
+    printf("diag: HOME snapshot — pages=%d lvgl_live=%uB lvgl_peak=%uB sram=%uB\n",
+            s->pages_built, (unsigned)s->lvgl_live_bytes,
+            (unsigned)s->lvgl_peak_bytes, (unsigned)s->sram_live_bytes);
+    dp_diag_reset_delta();
+    ui_shell_request_screen(UI_SCREEN_STORAGE);
+    ui_shell_run_iteration();
+    ui_shell_run_iteration();
+    dp_diag_sample();
+    const dp_diag_snapshot_t *s2 = dp_diag_last();
+    printf("diag: STORAGE snapshot — pages=%d lvgl_live=%uB lvgl_peak=%uB sram=%uB\n",
+            s2->pages_built, (unsigned)s2->lvgl_live_bytes,
+            (unsigned)s2->lvgl_peak_bytes, (unsigned)s2->sram_live_bytes);
+
+    CHECK(s2->screen != NULL && strcmp(s2->screen, "storage") == 0,
+          "diag: navigation lands on the storage page");
+    CHECK(s2->pages_built >= s->pages_built,
+          "diag: pages_built never decreases across navigation");
+    CHECK(s2->lvgl_live_bytes >= s->lvgl_live_bytes,
+          "diag: lvgl_live never decreases across navigation");
+    CHECK(s2->sram_live_bytes == s->sram_live_bytes,
+          "diag: sram_live stays put across navigation (DMA buffers only)");
+
+    /* Restore the shell to HOME for the tests that follow. */
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+
+    /* --- The since-last-read window (the 1 Hz read) ---
+     * Driven with a known number of allocations over three samples: the
+     * published window must be the SUM of all three, not one frame's worth.
+     * dp_diag_take() is the 1 Hz consumer's read; it closes the window,
+     * publishes it and starts a fresh one. */
+    dp_diag_take();   /* settle: close any inherited window */
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 25; j++) {
+            void *ptr = dp_mem_alloc(32);
+            dp_mem_free(ptr);
+        }
+        dp_diag_sample();
+    }
+    /* Take returns a pointer to the one published view, so copy the
+     * window values before the second take overwrites them. */
+    const dp_diag_snapshot_t *sw = dp_diag_take();
+    uint32_t sw_frames = sw->frames_agg, sw_agg = sw->allocs_app_agg;
+    uint32_t sw_max = sw->allocs_app_max_frame, sw_take_seq = sw->take_seq;
+    uint32_t sw_sample_seq = sw->sample_seq;
+    CHECK(sw_frames == 3, "diag: the published window holds all three samples");
+    CHECK(sw_agg == 75,
+          "diag: the window is the sum (3 frames x 25), not one frame's worth");
+    CHECK(sw_max == 25, "diag: worst frame is the per-frame max");
+    CHECK(sw_agg != sw->allocs_app_tick || sw_max == 0,
+          "diag: the published window and the last tick are different views");
+    CHECK(sw_take_seq > 0, "diag: take_seq advances on every read");
+    CHECK(sw_sample_seq > 0, "diag: sample_seq advances on every sample");
+
+    /* Sample-on-read: an idle second reports 0, not the previous burst. */
+    const dp_diag_snapshot_t *idle = dp_diag_take();   /* no samples in between */
+    CHECK(idle->frames_agg == 0, "diag: an idle read reports zero frames");
+    CHECK(idle->allocs_app_agg == 0,
+          "diag: an idle read reports 0 allocations, not the previous burst");
+    CHECK(idle->allocs_app_max_frame == 0, "diag: an idle read reports zero worst frame");
+    CHECK(idle->sample_seq == sw_sample_seq,
+          "diag: the sequence is frozen while the UI is idle — staleness is visible");
+    CHECK(idle->take_seq > sw_take_seq, "diag: take_seq advances on every read");
+
     /* The formatters render the required fields. */
-    char buf[512];
+    char buf[1024];
     dp_diag_format(buf, sizeof buf);
     CHECK(strstr(buf, "SRAM") && strstr(buf, "PSRAM") &&
+          strstr(buf, "LVGL") && strstr(buf, "PAGES") &&
           strstr(buf, "ALLOCS") && strstr(buf, "UI-IO") &&
           strstr(buf, "CACHE"),
-          "diag: text formatter renders SRAM/PSRAM/ALLOCS/UI-IO/CACHE");
-    dp_diag_format_bezel(buf, 48, buf + 48, 64);
+          "diag: text formatter renders SRAM/PSRAM/LVGL/PAGES/ALLOCS/UI-IO/CACHE");
+    dp_diag_format_bezel(buf, 96, buf + 96, 96);
     CHECK(strstr(buf, "SRAM") && strstr(buf, "PSRAM") &&
-          strstr(buf + 48, "UI-IO") && strstr(buf + 48, "CACHE"),
-          "diag: bezel formatter renders both lines");
+          strstr(buf, "LVGL") &&
+          strstr(buf + 96, "PAGES") && strstr(buf + 96, "UI-IO") &&
+          strstr(buf + 96, "W-IO"),
+          "diag: bezel formatter renders both lines (memory line + pages/stalls line)");
+    /* Both lines must fit the bezel strip: each line is one centered row of
+     * 6 px/char text; the ~65-char capacity is why the width is measured. */
+    CHECK(strlen(buf) <= 65 && strlen(buf + 96) <= 65,
+          "diag: bezel lines fit the strip without truncation");
     dp_diag_format_json(buf, sizeof buf);
     CHECK(strstr(buf, "\"sram_live\":") &&
           strstr(buf, "\"psram_live\":") &&
+          strstr(buf, "\"lvgl_live\":") &&
+          strstr(buf, "\"lvgl_peak\":") &&
           strstr(buf, "\"allocs_app_tick\":") &&
           strstr(buf, "\"ui_stall_us\":") &&
           strstr(buf, "\"font_live\":") &&

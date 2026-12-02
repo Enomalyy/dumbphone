@@ -738,7 +738,11 @@ static void send_telemetry(void)
     if (!nws) {
         return;
     }
+    /* The 1 Hz emission path: dp_diag_take() closes the window that just
+     * elapsed, publishes it, and starts a new one — so an idle second
+     * reports 0 on the wire, not the last burst. */
     char json[768], frame[1024];
+    dp_diag_take();
     dp_diag_format_json(json, sizeof json);
     int n = snprintf(frame, sizeof frame, "{\"t\":%s}", json);
     if (n < 0 || (size_t)n >= sizeof frame) {
