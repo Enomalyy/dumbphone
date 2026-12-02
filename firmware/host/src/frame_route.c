@@ -19,6 +19,7 @@
 static int   s_win_w = 0, s_win_h = 0;
 static int   s_panel_x = 0, s_panel_y = 0;
 static float s_scale = 1.0f;
+static frame_route_bezel_hit_fn s_bezel_hit = NULL;
 
 void frame_route_set_window(int w, int h)
 {
@@ -31,6 +32,21 @@ void frame_route_set_panel(int px, int py, float scale)
     s_panel_x = px;
     s_panel_y = py;
     s_scale = scale > 0.0f ? scale : 1.0f;
+}
+
+void frame_route_set_bezel_hit(frame_route_bezel_hit_fn fn)
+{
+    s_bezel_hit = fn;
+}
+
+/* A window point inside the panel rect (window coordinates). The panel is
+ * ui_geom_w/h scaled by s_scale, offset by the panel rect. */
+static bool in_panel(int wx, int wy)
+{
+    int pw = (int)((float)ui_geom_w() * s_scale);
+    int ph = (int)((float)ui_geom_h() * s_scale);
+    return wx >= s_panel_x && wx < s_panel_x + pw &&
+           wy >= s_panel_y && wy < s_panel_y + ph;
 }
 
 /* ---- tiny JSON scan (shared logic: frame_server.c used this too) ---- */
@@ -106,6 +122,11 @@ static bool hal_key_from_name(const char *name, hal_key_t *out)
     return false;
 }
 
+bool frame_route_key_from_name(const char *name, hal_key_t *out)
+{
+    return hal_key_from_name(name, out);
+}
+
 /* Convert a window-pixel point (the canvas space) to a panel-logical
  * touch and inject it. Same math the mouse path uses in push_touch(). */
 static void inject_touch_window(int wx, int wy, bool down)
@@ -129,25 +150,51 @@ bool frame_route_message(const char *json, size_t len)
     buf[len] = '\0';
 
     /* Touch events (down/move/up) and the legacy tap, all in canvas
-     * (window) pixels, clamped to the frame, then mapped to panel space. */
+     * (window) pixels, clamped to the frame, then mapped to panel space.
+     * Pointer messages go through the bezel hit test first: a physical
+     * button point injects that button's key and is never clamped onto
+     * the LCD edge, and a point on neither the bezel nor the panel is
+     * consumed and dropped. */
     int x, y;
     if (json_int(buf, "x", &x) && json_int(buf, "y", &y)) {
         if (x < 0) x = 0;
         if (y < 0) y = 0;
         if (s_win_w > 0 && x >= s_win_w) x = s_win_w - 1;
         if (s_win_h > 0 && y >= s_win_h) y = s_win_h - 1;
-        if (strstr(buf, "\"down\":true")) {
-            inject_touch_window(x, y, true);
-            return true;
-        }
-        if (strstr(buf, "\"move\":true")) {
-            /* While a press is active this is a MOVE (inject_touch keeps
-             * the state); the JS never sends a move without a preceding
-             * down, so the no-press case cannot arise here. */
-            inject_touch_window(x, y, true);
-            return true;
-        }
-        if (strstr(buf, "\"up\":true")) {
+        if (strstr(buf, "\"down\":true") ||
+            strstr(buf, "\"move\":true") ||
+            strstr(buf, "\"up\":true")) {
+            /* Bezel first. A MOVE on a bezel key is not a key event (no
+             * drag starts on a key) and is consumed silently. */
+            if (s_bezel_hit) {
+                bool hit = false;
+                hal_key_t k = s_bezel_hit(x, y, &hit);
+                if (hit) {
+                    if (strstr(buf, "\"down\":true")) {
+                        hal_input_inject_key(k, true);
+                    } else if (strstr(buf, "\"up\":true")) {
+                        hal_input_inject_key(k, false);
+                    }
+                    /* move: nothing */
+                    return true;
+                }
+            }
+            if (!in_panel(x, y)) {
+                /* Dead bezel gap: consumed, no event. */
+                return true;
+            }
+            if (strstr(buf, "\"down\":true")) {
+                inject_touch_window(x, y, true);
+                return true;
+            }
+            if (strstr(buf, "\"move\":true")) {
+                /* While a press is active this is a MOVE (inject_touch keeps
+                 * the state); the JS never sends a move without a preceding
+                 * down, so the no-press case cannot arise here. */
+                inject_touch_window(x, y, true);
+                return true;
+            }
+            /* up */
             inject_touch_window(x, y, false);
             return true;
         }

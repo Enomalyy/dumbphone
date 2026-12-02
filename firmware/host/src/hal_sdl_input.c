@@ -14,10 +14,12 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "bezel.h"
 #include "hal/hal_input.h"
 #include "hal_sdl_host.h"
+#include "sdl_key_held.h"
 #include "ui/ui_geometry.h"
 
 #define RING_SIZE 64
@@ -31,6 +33,7 @@ static bool initialized = false;
 /* Interaction state owned by the SDL (main) thread. */
 static int held_key = -1;        /* bezel key index currently held, -1 none */
 static bool touch_active = false;
+static int s_last_touch_x = 0, s_last_touch_y = 0;
 
 int hal_input_init(void)
 {
@@ -87,6 +90,9 @@ static void push_touch(hal_input_type_t type, int wx, int wy)
     int px, py, pw, ph;
     bezel_panel_rect(&px, &py, &pw, &ph);
     float scale = bezel_scale();
+
+    s_last_touch_x = wx;
+    s_last_touch_y = wy;
 
     int x = (int)((float)(wx - px) / scale);
     int y = (int)((float)(wy - py) / scale);
@@ -175,10 +181,60 @@ static void release_bezel_key(void)
 
 /* ---- SDL event translation --------------------------------------- */
 
+/* Resolve a physical key (sym + shift) to the HAL key. Shift+8 -> STAR and
+ * Shift+3 -> HASH on a US layout; the shifted resolution is recorded at
+ * press time so an out-of-order release (Shift up before the number) still
+ * replays the SAME key. All other digits are the plain keypad row. */
+static hal_key_t resolve_key(SDL_Keycode sym, bool shift)
+{
+    if (shift && sym == SDLK_8) return HAL_KEY_STAR;
+    if (shift && sym == SDLK_3) return HAL_KEY_HASH;
+
+    /* Keypad digits: the enum keeps DIGIT_0..DIGIT_9 contiguous. */
+    if (sym >= SDLK_0 && sym <= SDLK_9) {
+        return (hal_key_t)(HAL_KEY_DIGIT_0 + (sym - SDLK_0));
+    }
+
+    switch (sym) {
+    case SDLK_UP:        return HAL_KEY_UP;
+    case SDLK_DOWN:      return HAL_KEY_DOWN;
+    case SDLK_LEFT:      return HAL_KEY_LEFT;
+    case SDLK_RIGHT:     return HAL_KEY_RIGHT;
+    case SDLK_RETURN:
+    case SDLK_KP_ENTER:
+    case SDLK_SPACE:     return HAL_KEY_OK;
+    case SDLK_c:         return HAL_KEY_CALL;
+    case SDLK_e:         return HAL_KEY_END;
+    case SDLK_q:
+    case SDLK_LEFTBRACKET:  return HAL_KEY_SHOULDER_L;
+    case SDLK_w:
+    case SDLK_RIGHTBRACKET: return HAL_KEY_SHOULDER_R;
+    case SDLK_ASTERISK:
+    case SDLK_KP_MULTIPLY:  return HAL_KEY_STAR;
+    case SDLK_HASH:
+    case SDLK_KP_DIVIDE:    return HAL_KEY_HASH;
+    /* legacy desktop shortcuts */
+    case SDLK_p:         return HAL_KEY_POWER;
+    case SDLK_b:
+    case SDLK_BACKSPACE: return HAL_KEY_BACK;
+    case SDLK_h:
+    case SDLK_HOME:      return HAL_KEY_HOME;
+    case SDLK_m:         return HAL_KEY_MENU;
+    case SDLK_PLUS:
+    case SDLK_EQUALS:    return HAL_KEY_VOLUME_UP;
+    case SDLK_MINUS:     return HAL_KEY_VOLUME_DOWN;
+    default: return HAL_KEY__COUNT;
+    }
+}
+
 /* Keyboard mirrors every physical key, so behaviour can be driven either way:
  *   arrows = d-pad, Enter/Space = OK, C = call, E = end,
  *   Q/[ = shoulder-L, W/] = shoulder-R, 0-9 = keypad, Shift+8 = *, Shift+3 = #.
- * Legacy: H home, B/Backspace back, M menu, P/Esc power, +/- volume. */
+ * Legacy: H home, B/Backspace back, M menu, P/Esc power, +/- volume.
+ *
+ * The resolution is recorded at press time in sdl_key_held (a Shift+8 that
+ * releases Shift first must still release STAR, not DIGIT_8). A stray UP
+ * with no matching DOWN is ignored, mirroring the shell's stray-UP guard. */
 static void on_keyboard(const SDL_KeyboardEvent *k)
 {
     if (k->repeat) {
@@ -188,57 +244,56 @@ static void on_keyboard(const SDL_KeyboardEvent *k)
     bool shift = (k->keysym.mod & KMOD_SHIFT) != 0;
     SDL_Keycode sym = k->keysym.sym;
 
-    /* Shifted number row produces the * and # keys on a US layout. */
-    if (shift && sym == SDLK_8) { push_key(down, HAL_KEY_STAR); return; }
-    if (shift && sym == SDLK_3) { push_key(down, HAL_KEY_HASH); return; }
-
-    /* Keypad digits: the enum keeps DIGIT_0..DIGIT_9 contiguous. */
-    if (sym >= SDLK_0 && sym <= SDLK_9) {
-        push_key(down, (hal_key_t)(HAL_KEY_DIGIT_0 + (sym - SDLK_0)));
+    /* Desktop "close the simulator". The POWER key no longer quits (it is
+     * the phone's key, reserved for sleep/power menu), so Esc and the
+     * window's close button are the way out. */
+    if (sym == SDLK_ESCAPE && down) {
+        SDL_Event q;
+        memset(&q, 0, sizeof q);
+        q.type = SDL_QUIT;
+        SDL_PushEvent(&q);
         return;
     }
 
-    switch (sym) {
-    case SDLK_UP:        push_key(down, HAL_KEY_UP);           break;
-    case SDLK_DOWN:      push_key(down, HAL_KEY_DOWN);         break;
-    case SDLK_LEFT:      push_key(down, HAL_KEY_LEFT);         break;
-    case SDLK_RIGHT:     push_key(down, HAL_KEY_RIGHT);        break;
-    case SDLK_RETURN:
-    case SDLK_KP_ENTER:
-    case SDLK_SPACE:     push_key(down, HAL_KEY_OK);           break;
-    case SDLK_c:         push_key(down, HAL_KEY_CALL);         break;
-    case SDLK_e:         push_key(down, HAL_KEY_END);          break;
-    case SDLK_q:
-    case SDLK_LEFTBRACKET:  push_key(down, HAL_KEY_SHOULDER_L); break;
-    case SDLK_w:
-    case SDLK_RIGHTBRACKET: push_key(down, HAL_KEY_SHOULDER_R); break;
-    case SDLK_ASTERISK:
-    case SDLK_KP_MULTIPLY:  push_key(down, HAL_KEY_STAR);      break;
-    case SDLK_HASH:
-    case SDLK_KP_DIVIDE:    push_key(down, HAL_KEY_HASH);      break;
-
-    /* legacy desktop shortcuts */
-    case SDLK_ESCAPE:
-        /* Desktop "close the simulator". The POWER key no longer quits (it is
-         * the phone's key, reserved for sleep/power menu), so Esc and the
-         * window's close button are the way out. */
-        if (down) {
-            SDL_Event q;
-            memset(&q, 0, sizeof q);
-            q.type = SDL_QUIT;
-            SDL_PushEvent(&q);
+    if (down) {
+        hal_key_t resolved = resolve_key(sym, shift);
+        if (resolved == HAL_KEY__COUNT) {
+            return;
         }
-        break;
-    case SDLK_p:         push_key(down, HAL_KEY_POWER);        break;
-    case SDLK_b:
-    case SDLK_BACKSPACE: push_key(down, HAL_KEY_BACK);         break;
-    case SDLK_h:
-    case SDLK_HOME:      push_key(down, HAL_KEY_HOME);         break;
-    case SDLK_m:         push_key(down, HAL_KEY_MENU);         break;
-    case SDLK_PLUS:
-    case SDLK_EQUALS:    push_key(down, HAL_KEY_VOLUME_UP);    break;
-    case SDLK_MINUS:     push_key(down, HAL_KEY_VOLUME_DOWN);  break;
-    default: break;
+        sdl_key_held_press((int)sym, resolved);
+        push_key(true, resolved);
+        return;
+    }
+
+    /* Release: replay the press-time resolution, not a fresh evaluation of
+     * shift (which may already be gone). */
+    hal_key_t recorded;
+    if (sdl_key_held_release((int)sym, &recorded)) {
+        push_key(false, recorded);
+        return;
+    }
+    /* No recorded press: fall back to the raw resolution for stray events. */
+    hal_key_t resolved = resolve_key(sym, shift);
+    if (resolved != HAL_KEY__COUNT) {
+        push_key(false, resolved);
+    }
+}
+
+/* Release everything the main thread is holding: any recorded keyboard
+ * press (replaying the press-time resolution), the held bezel key, and a
+ * live touch. Called on SDL_WINDOWEVENT_FOCUS_LOST so a key cannot stick
+ * when the window loses focus mid-press. */
+static void release_all_held_keys(void)
+{
+    hal_key_t ks[SDL_KEY_HELD_MAX];
+    uint8_t n = sdl_key_held_release_all(ks, SDL_KEY_HELD_MAX);
+    for (uint8_t i = 0; i < n; i++) {
+        push_key(false, ks[i]);
+    }
+    release_bezel_key();
+    if (touch_active) {
+        touch_active = false;
+        push_touch(HAL_INPUT_TOUCH_UP, s_last_touch_x, s_last_touch_y);
     }
 }
 
@@ -299,6 +354,12 @@ void hal_input_sdl_event(const SDL_Event *e)
     case SDL_KEYDOWN:
     case SDL_KEYUP:
         on_keyboard(&e->key);
+        break;
+
+    case SDL_WINDOWEVENT:
+        if (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            release_all_held_keys();
+        }
         break;
 
     default:

@@ -14,6 +14,7 @@
 #include <stdbool.h>
 
 #include "lvgl.h"
+#include "ui_input.h"
 
 #include "ui_icons.h"
 #include "ui_keymap.h"
@@ -95,7 +96,7 @@ static void style_side_row(int idx)
  * not execute it (same rule as the list renderer's rows — see on_row_tap). */
 static void on_side_row_tap(lv_event_t *e)
 {
-    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;   /* it was a drag, not a tap */
     }
     lv_obj_t *t = lv_event_get_target(e);

@@ -189,13 +189,27 @@ static const char PAGE_FMT[] =
 "let x=Math.round((e.clientX-r.left)/r.width*cv.width);"
 "let y=Math.round((e.clientY-r.top)/r.height*cv.height);"
 "return {x:Math.max(0,Math.min(cv.width-1,x)),y:Math.max(0,Math.min(cv.height-1,y))};}"
-"function keyName(e){if(e.key.length===1&&e.key>='0'&&e.key<='9')return 'DIGIT_'+e.key;"
+"function keyName(e){if(e.key.length===1&&e.key>='0'&&e.key<='9'){"
+"if(e.shiftKey&&(e.key==='8'||e.key==='3'))return e.key==='8'?'STAR':'HASH';"
+"return 'DIGIT_'+e.key;}"
 "const m={'ArrowUp':'UP','ArrowDown':'DOWN','ArrowLeft':'LEFT','ArrowRight':'RIGHT',"
 "'Enter':'OK',' ':'OK','Backspace':'BACK','Escape':'BACK','Delete':'BACK',"
-"'Home':'HOME','Menu':'MENU','*':'STAR','#':'HASH'};"
+"'Home':'HOME','Menu':'MENU','*':'STAR','#':'HASH',"
+"'c':'CALL','e':'END','p':'POWER',"
+"'+':'VOLUME_UP','=':'VOLUME_UP','-':'VOLUME_DOWN',"
+"'[':'SHOULDER_L',']':'SHOULDER_R'};"
 "return m[e.key]||null;}"
-"window.addEventListener('keydown',e=>{const k=keyName(e);if(!k||e.repeat)return;e.preventDefault();send({key:k,down:true});});"
-"window.addEventListener('keyup',e=>{const k=keyName(e);if(!k)return;e.preventDefault();send({key:k,down:false});});"
+"const held=new Map();"
+"/* The key is resolved at press and replayed at release, so Shift+8 released"
+" * in either order sends STAR up - a re-evaluation would see shift gone and"
+" * send DIGIT_8 up. */"
+"window.addEventListener('keydown',e=>{const k=keyName(e);if(!k||e.repeat)return;e.preventDefault();"
+"held.set(e.code,k);send({key:k,down:true});});"
+"window.addEventListener('keyup',e=>{const k=held.get(e.code);if(!k)return;held.delete(e.code);e.preventDefault();"
+"send({key:k,down:false});});"
+"/* A window blur means every key that was held must come up, even if the"
+" * keyup event is never delivered. */"
+"window.addEventListener('blur',()=>{held.forEach(k=>send({key:k,down:false}));held.clear();});"
 "cv.addEventListener('pointerdown',e=>{e.preventDefault();const p=pt(e);send({down:true,x:p.x,y:p.y});});"
 "cv.addEventListener('pointermove',e=>{if(!(e.buttons&1))return;const p=pt(e);send({move:true,x:p.x,y:p.y});});"
 "cv.addEventListener('pointerup',e=>{const p=pt(e);send({up:true,x:p.x,y:p.y});});"
@@ -207,12 +221,29 @@ static const char PAGE_FMT[] =
 /* Server state                                                       */
 /* ------------------------------------------------------------------ */
 
+/* Bezel hit test for frame_route_message(): window point -> physical
+ * button key. The browser canvas is the bezel composed over the panel, so
+ * a click on a button must inject the button's key, never a panel touch. */
+static hal_key_t bezel_route_hit(int wx, int wy, bool *hit)
+{
+    float scale = bezel_scale();
+    int idx = bezel_hit((float)wx / scale, (float)wy / scale);
+    if (idx < 0) {
+        *hit = false;
+        return HAL_KEY_HOME;   /* unused when *hit is false */
+    }
+    const bezel_button_t *b = bezel_button((size_t)idx);
+    *hit = b != NULL;
+    return b ? b->key : HAL_KEY_HOME;
+}
+
 typedef struct {
     int      fd;
     bool     ws;      /* upgraded and ready for frames */
     bool     dead;    /* close at the end of this loop pass */
     uint8_t  rx[RX_CAP];
     size_t   rxlen;
+    uint64_t held_mask; /* browser-sent keys currently down (enum bit) */
 } client_t;
 
 typedef struct {
@@ -345,12 +376,30 @@ static void flush_releases(void)
 static bool json_int(const char *s, const char *key, int *out);
 static bool json_str(const char *s, const char *key, char *out, size_t out_len);
 
+/* frame_route.c's name->key resolution, needed here to track which keys a
+ * client holds. */
+bool frame_route_key_from_name(const char *name, hal_key_t *out);
+
 /* The JSON dispatch lives in frame_route.c (shared with test-host); only
  * the bezel/tap-specific paths — the legacy tap and the legacy bezel-cap
  * key — stay here. */
-static void handle_message(const char *json, size_t len)
+static void handle_message(client_t *c, const char *json, size_t len)
 {
     if (frame_route_message(json, len)) {
+        /* Re-scan for the key half of a consumed message: the per-client
+         * held-key mask drives the disconnect release (a key held when the
+         * WebSocket dies must come up). */
+        char key[32];
+        if (json_str(json, "key", key, sizeof key)) {
+            hal_key_t hk;
+            if (frame_route_key_from_name(key, &hk)) {
+                if (strstr(json, "\"down\":false")) {
+                    c->held_mask &= ~(1ull << (unsigned)hk);
+                } else {
+                    c->held_mask |= 1ull << (unsigned)hk;
+                }
+            }
+        }
         return;
     }
     char buf[512];
@@ -481,7 +530,7 @@ static void client_parse(client_t *c)
         msg[plen] = '\0';
 
         if (opcode == 0x1) {
-            handle_message(msg, (size_t)plen);
+            handle_message(c, msg, (size_t)plen);
         } else if (opcode == 0x8) {
             c->dead = true;
         } else if (opcode == 0x9) {
@@ -702,6 +751,7 @@ static void *server_thread(void *arg)
                     s_clients[slot].ws = false;
                     s_clients[slot].dead = false;
                     s_clients[slot].rxlen = 0;
+                    s_clients[slot].held_mask = 0;
                 }
             }
         }
@@ -713,6 +763,15 @@ static void *server_thread(void *arg)
                 handle_client_read(c);
             }
             if (c->dead) {
+                /* Keys the browser had held must come up. A client dying
+                 * mid-press would otherwise leave key_rep repeating
+                 * autonomously (the key never gets a KEY_UP). */
+                for (unsigned k = 0; k < (unsigned)HAL_KEY__COUNT; k++) {
+                    if (c->held_mask & (1ull << k)) {
+                        hal_input_inject_key((hal_key_t)k, false);
+                    }
+                }
+                c->held_mask = 0;
                 close(c->fd);
                 c->fd = -1;
                 c->ws = false;
@@ -755,6 +814,7 @@ int frame_server_start(const char *bind_ip, int port, int fps)
     int panel_x = 0, panel_y = 0, panel_w = 0, panel_h = 0;
     bezel_panel_rect(&panel_x, &panel_y, &panel_w, &panel_h);
     frame_route_set_panel(panel_x, panel_y, bezel_scale());
+    frame_route_set_bezel_hit(bezel_route_hit);
     size_t bytes = (size_t)s_win_w * (size_t)s_win_h * 4;
     s_argb = malloc(bytes);
     s_prev = malloc(bytes);
@@ -820,6 +880,7 @@ int frame_server_start(const char *bind_ip, int port, int fps)
         s_clients[i].ws = false;
         s_clients[i].dead = false;
         s_clients[i].rxlen = 0;
+        s_clients[i].held_mask = 0;
     }
     memset(s_pending, 0, sizeof s_pending);
 

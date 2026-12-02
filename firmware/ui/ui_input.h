@@ -34,6 +34,12 @@ extern "C" {
  * horizontal swipe threshold on purpose. */
 #define UI_SCROLL_DEADZONE_PX 10
 
+/* A release after more than this much ACCUMULATED movement (tracked across
+ * samples, not LVGL's single-frame vector) is not a tap — a row/button must
+ * never activate on it. 10 px matches the scroll dead zone above, so any
+ * drag that scrolls is also not a tap. Stationary press-release activates. */
+#define UI_TAP_MOVE_THRESHOLD_PX 10
+
 /* Key repeat for held-down UP/DOWN (spec §14.8): the first step fires on the
  * key-down itself; repeats then start after a dwell and fire at an interval
  * that halves per repeat down to a floor. Release stops motion instantly.
@@ -99,6 +105,16 @@ void ui_input_set_repeat_cbs(ui_input_can_repeat_cb can_repeat,
 /* True while a press of `key` already fired its step on the down event, so
  * the release handler does not run it twice. */
 bool ui_input_fired_on_down(hal_key_t key);
+
+/* Accumulated finger travel (Manhattan panel px) since the TOUCH_DOWN that
+ * is in progress — across every sample, not LVGL's single-frame vector.
+ * Reset on TOUCH_DOWN and NOT on TOUCH_UP, so the RELEASE event still sees
+ * the whole drag. */
+int ui_input_drag_moved_px(void);
+
+/* True once accumulated travel exceeds UI_TAP_MOVE_THRESHOLD_PX — the tap
+ * gate: a release must not activate on such a drag. */
+bool ui_input_drag_moved(void);
 
 #ifdef __cplusplus
 }

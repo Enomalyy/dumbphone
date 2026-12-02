@@ -31,7 +31,24 @@ void frame_route_set_window(int w, int h);
  * the bezel is up. Defaults: panel at (0,0), scale 1.0 (panel == window). */
 void frame_route_set_panel(int px, int py, float scale);
 
+/* A bezel lookup: given a window point, report whether it lands on a
+ * physical bezel button and, if so, the HAL key it fires. The desktop
+ * server installs this at startup (the real hit test); without it, every
+ * point is treated as panel/touch space. Returning false-positive `hit` is
+ * the only error the route must respect — anything else must be a no-op. */
+typedef hal_key_t (*frame_route_bezel_hit_fn)(int wx, int wy, bool *hit);
+void frame_route_set_bezel_hit(frame_route_bezel_hit_fn fn);
+
+/* Name -> HAL key resolution for browser-sent keys. Exported for the frame
+ * server, which tracks which keys each client holds. */
+bool frame_route_key_from_name(const char *name, hal_key_t *out);
+
 /* Route one JSON input message. Returns true when the message was consumed
  * by the pointer/key path (the caller must not fall through); false when it
- * is a legacy tap/bezel message the caller still owns. */
+ * is a legacy tap/bezel message the caller still owns.
+ *
+ * Pointer messages are routed through the bezel first: a point on a physical
+ * button injects that button's key, a panel point injects a touch, and a
+ * point on neither is consumed and dropped — it is NEVER clamped onto the
+ * LCD edge. */
 bool frame_route_message(const char *json, size_t len);

@@ -28,6 +28,7 @@
 
 #include "hal/hal_mem.h"   /* DP_BIG_BSS: the page pool lives in PSRAM on the chip */
 #include "lvgl.h"
+#include "ui_input.h"
 
 /* Geometry — every value is a design token (ui_theme.h, the ONE place to
  * change any shared measurement). These aliases keep the call sites below
@@ -313,7 +314,7 @@ static void on_cell_tap(lv_event_t *e)
     for (int i = 0; i < p->m->n_cats; i++) {
         if (p->cells[i] == lv_event_get_target(e)) { idx = i; break; }
     }
-    if (idx < 0 || lv_indev_get_press_moved(lv_event_get_indev(e))) return;
+    if (idx < 0 || ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) return;
     if (p->cat_cb) p->cat_cb(p, idx);
 }
 
@@ -604,7 +605,7 @@ static void style_row(list_page_t *p, int idx)
  * touched after it returns. */
 static void on_row_tap(lv_event_t *e)
 {
-    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;   /* it was a drag, not a tap */
     }
     list_page_t *p = lv_event_get_user_data(e);

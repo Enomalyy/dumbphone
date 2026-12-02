@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "lvgl.h"
+#include "ui_input.h"
 
 #include "hal/hal_display.h"
 #include "model/settings.h"
@@ -282,7 +283,7 @@ static void after_sound_change(void)
  * that started here is not a tap). */
 static void on_tile_tap(lv_event_t *e)
 {
-    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;
     }
     lv_obj_t *t = lv_event_get_target(e);

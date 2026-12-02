@@ -542,7 +542,7 @@ static void do_action(action_t a, hal_key_t key)
  * context. Nothing here is decorative. */
 static void on_softkey_tap(lv_event_t *e)
 {
-    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;   /* it was a drag, not a tap (same rule as list rows) */
     }
     on_key((hal_key_t)(intptr_t)lv_event_get_user_data(e));
@@ -617,7 +617,7 @@ static void toggle_keyboard_lang(void)
 
 static void on_typing_mode_tap(lv_event_t *e)
 {
-    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;   /* it was a drag, not a tap */
     }
     if (!g_typing_field) {
@@ -630,7 +630,7 @@ static void on_typing_mode_tap(lv_event_t *e)
 
 static void on_typing_lang_tap(lv_event_t *e)
 {
-    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;
     }
     toggle_keyboard_lang();

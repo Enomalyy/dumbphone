@@ -64,6 +64,7 @@
 #include "dp_constraints.h"
 
 #include "frame_route.h"   /* the desktop frame server's JSON dispatch */
+#include "sdl_key_held.h"  /* the SDL backend's press-time resolution table */
 
 /* In-process HAL input backend (host/src/hal_input_stub.c): the injection
  * seam frame_route_message() calls, plus a log of what it injected. */
@@ -6259,6 +6260,192 @@ static void test_dp_mem_realloc_semantics(void)
     (void)0;
 }
 
+
+/* ---------------------------------------------------------------------- */
+/* leg 36: drag vs tap on accumulated movement (not LVGL's per-frame vector) */
+/* ---------------------------------------------------------------------- */
+static void test_drag_threshold(void)
+{
+    hal_stub_reset();
+
+    /* Stationary press: no movement at all, not a drag. */
+    hal_input_inject_touch(160, 300, true);
+    ui_input_poll();
+    CHECK(ui_input_drag_moved_px() == 0, "drag: stationary press accumulates 0px");
+    hal_input_inject_touch(160, 300, false);
+    ui_input_poll();
+    CHECK(!ui_input_drag_moved(), "drag: stationary release is not a drag");
+
+    /* Slow 10px/move walk: the per-frame vector stays at/below the bar, so
+     * LVGL's press_moved cannot see it — the accumulated tracker must. */
+    hal_stub_reset();
+    hal_input_inject_touch(160, 300, true);
+    ui_input_poll();
+    int y = 300;
+    for (int i = 0; i < 15; i++) {
+        y -= 10;
+        hal_input_inject_touch(160, y, true);
+        ui_input_poll();
+    }
+    CHECK(ui_input_drag_moved_px() == 150,
+          "drag: 15 moves of 10px accumulate to 150px");
+    CHECK(ui_input_drag_moved(),
+          "drag: accumulated travel over the threshold is not a tap");
+    hal_input_inject_touch(160, y, false);
+    ui_input_poll();
+    /* The accumulator survives the UP: the release path reads it. */
+    CHECK(ui_input_drag_moved_px() == 150,
+          "drag: release still sees the accumulated movement");
+    CHECK(ui_input_drag_moved(),
+          "drag: a slow drag release is not a tap");
+
+    /* A fresh press resets the accumulator. */
+    hal_stub_reset();
+    hal_input_inject_touch(160, 300, true);
+    ui_input_poll();
+    CHECK(ui_input_drag_moved_px() == 0,
+          "drag: a fresh press resets accumulation");
+    hal_input_inject_touch(160, 300, false);
+    ui_input_poll();
+}
+
+/* ---------------------------------------------------------------------- */
+/* leg 36: Shift+digit release ordering via the press-time resolution table */
+/* ---------------------------------------------------------------------- */
+static void test_sdl_key_held(void)
+{
+    /* The production press records the resolution made at press time.
+     * Shift+8 with shift held resolves to STAR whatever happens next. */
+    sdl_key_held_reset();
+    sdl_key_held_press(8, HAL_KEY_STAR);   /* sym 8, resolved STAR */
+
+    /* Shift's own sym (7) was never recorded (resolve_key(shift) is a no-op). */
+    hal_key_t out;
+    CHECK(!sdl_key_held_release(7, &out),
+          "held-keys: shift-first release has no press recorded for it");
+
+    /* The 8 then releases replaying STAR from press time — never DIGIT_8. */
+    CHECK(sdl_key_held_release(8, &out) && out == HAL_KEY_STAR,
+          "held-keys: Shift+8 released after Shift came up replays STAR");
+    CHECK(!sdl_key_held_release(8, &out),
+          "held-keys: a released key does not release twice");
+
+    /* release_all drains the table and replays everything recorded. */
+    sdl_key_held_reset();
+    sdl_key_held_press(8, HAL_KEY_STAR);
+    sdl_key_held_press(9, HAL_KEY_HASH);
+    hal_key_t ks[4];
+    uint8_t n = sdl_key_held_release_all(ks, 4);
+    CHECK(n == 2 && ks[0] == HAL_KEY_STAR && ks[1] == HAL_KEY_HASH,
+          "held-keys: release_all replays every recorded press, in order");
+    CHECK(sdl_key_held_release_all(ks, 4) == 0,
+          "held-keys: an empty table releases nothing");
+
+    /* Re-press re-records: latest resolution wins. */
+    sdl_key_held_reset();
+    sdl_key_held_press(8, HAL_KEY_DIGIT_8);
+    sdl_key_held_press(8, HAL_KEY_STAR);
+    CHECK(sdl_key_held_release(8, &out) && out == HAL_KEY_STAR,
+          "held-keys: re-press re-records the latest resolution");
+
+    /* A release with no press is a stray: false, the caller falls back. */
+    CHECK(!sdl_key_held_release(99, &out),
+          "held-keys: a release with no matching press returns false");
+}
+
+/* ---------------------------------------------------------------------- */
+/* leg 36: stray KEY_UP is ignored by the shell input path                 */
+/* ---------------------------------------------------------------------- */
+static int g_release_cb_calls;
+static void release_cb_on_key(hal_key_t key, uint32_t held_ms)
+{
+    (void)key; (void)held_ms;
+    g_release_cb_calls++;
+}
+
+static void test_stray_key_release(void)
+{
+    g_release_cb_calls = 0;
+    ui_input_set_cbs(release_cb_on_key, NULL);
+    hal_stub_reset();
+
+    hal_input_inject_key(HAL_KEY_BACK, false);   /* the stray release */
+    ui_input_poll();
+    CHECK(g_release_cb_calls == 0,
+          "stray key release: no release dispatched without a press");
+
+    hal_input_inject_key(HAL_KEY_BACK, true);
+    ui_input_poll();
+    hal_input_inject_key(HAL_KEY_BACK, false);
+    ui_input_poll();
+    CHECK(g_release_cb_calls == 1,
+          "stray key release: a real press+release dispatches once");
+    ui_input_set_cbs(NULL, NULL);
+}
+
+/* ---------------------------------------------------------------------- */
+/* leg 36: frame routing — bezel keys vs LCD touch (never a clamped tap)  */
+/* ---------------------------------------------------------------------- */
+static hal_key_t g_fake_bezel_button(int wx, int wy, bool *hit)
+{
+    if (wx >= 0 && wx < 50 && wy >= 0 && wy < 50) {
+        *hit = true;
+        return HAL_KEY_STAR;   /* the fake button */
+    }
+    *hit = false;
+    return HAL_KEY_HOME;
+}
+
+static void test_frame_route_bezel(void)
+{
+    hal_stub_reset();
+    frame_route_set_window(400, 600);
+    frame_route_set_panel(50, 50, 1.0f);
+    frame_route_set_bezel_hit(g_fake_bezel_button);
+
+    uint16_t tx, ty;
+    bool tdown;
+    hal_key_t k;
+    bool kdown;
+
+    /* Bezel point: key down, never a touch, never consumed as a tap. */
+    CHECK(frame_route_message("{\"down\":true,\"x\":10,\"y\":10}",
+                              strlen("{\"down\":true,\"x\":10,\"y\":10}")),
+          "bezel: a bezel down is consumed");
+    CHECK(hal_stub_touch_count() == 0, "bezel: no touch injected");
+    CHECK(hal_stub_key_count() == 1 &&
+          hal_stub_key_at(0, &k, &kdown) && k == HAL_KEY_STAR && kdown,
+          "bezel: the bezel button's key is injected, pressed");
+
+    CHECK(frame_route_message("{\"up\":true,\"x\":10,\"y\":10}",
+                              strlen("{\"up\":true,\"x\":10,\"y\":10}")),
+          "bezel: a bezel up is consumed");
+    CHECK(hal_stub_key_count() == 2 &&
+          hal_stub_key_at(1, &k, &kdown) && k == HAL_KEY_STAR && !kdown,
+          "bezel: the bezel button's key is released");
+
+    /* Dead gap (neither bezel nor panel): consumed, no event at all. */
+    CHECK(frame_route_message("{\"down\":true,\"x\":380,\"y\":10}",
+                              strlen("{\"down\":true,\"x\":380,\"y\":10}")),
+          "bezel: a dead-gap point is consumed");
+    CHECK(hal_stub_touch_count() == 0 && hal_stub_key_count() == 2,
+          "bezel: a dead-gap point injects nothing");
+
+    /* Panel point: touch at the panel-space coordinate, no key. */
+    hal_stub_reset();
+    CHECK(frame_route_message("{\"down\":true,\"x\":210,\"y\":230}",
+                              strlen("{\"down\":true,\"x\":210,\"y\":230}")),
+          "bezel: a panel point is consumed");
+    CHECK(hal_stub_key_count() == 0, "bezel: a panel point injects no key");
+    CHECK(hal_stub_touch_count() == 1 &&
+          hal_stub_touch_at(0, &tx, &ty, &tdown) && tx == 160 && ty == 180 && tdown,
+          "bezel: a panel point injects a touch at the panel-space (160,180)");
+
+    frame_route_set_bezel_hit(NULL);
+    frame_route_set_window(320, 480);
+    frame_route_set_panel(0, 0, 1.0f);
+}
+
 int main(void)
 {
     /* M5: a clean checkout has no data/user/ — create the store up front so
@@ -6373,6 +6560,11 @@ int main(void)
     test_sim_hal_contracts();
     test_dp_mem_budget_seams();
     test_dp_mem_realloc_semantics();
+
+    test_drag_threshold();
+    test_sdl_key_held();
+    test_stray_key_release();
+    test_frame_route_bezel();
 
     printf("test-host: %d passed, %d failed\n", n_pass, n_fail);
     if (n_fail > 0) {

@@ -31,6 +31,7 @@
 #include <stdint.h>
 
 #include "lvgl.h"
+#include "ui_input.h"
 
 #include "model/settings.h"   /* model_settings()->wallpaper (read only here) */
 
@@ -111,7 +112,7 @@ static lv_obj_t *arrow_chip(lv_obj_t *parent, bool is_right)
 /* A tap on either chip cycles one design — the touch half of the affordance. */
 static void arrow_tap_cb(lv_event_t *e)
 {
-    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;   /* a drag, not a tap (the same rule as every row) */
     }
     ui_wallpaper_select_cycle((int)(intptr_t)lv_event_get_user_data(e));

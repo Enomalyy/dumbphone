@@ -435,7 +435,7 @@ static void on_stt_released(lv_event_t *e)
 
 static void on_send_tap(lv_event_t *e)
 {
-    if (lv_indev_get_press_moved(lv_event_get_indev(e))) {
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;   /* a drag across the tile is not a tap */
     }
     ui_compose_send(lv_tick_get());

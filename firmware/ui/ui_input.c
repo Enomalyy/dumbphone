@@ -35,6 +35,13 @@ static struct {
     bool   fired;    /* this drag already fired the swipe  */
 } swipe_state = { false, 0, 0, false };
 
+/* Accumulated finger travel during the current touch, in Manhattan panel px
+ * (sum of per-move |dx|+|dy|), NOT LVGL's single-frame vector — a slow drag
+ * stays below the press_moved bar while clearly scrolling. Reset on
+ * TOUCH_DOWN and never on TOUCH_UP, so the RELEASE path still sees it. */
+static int drag_accum_px = 0;
+static int drag_last_x = 0, drag_last_y = 0;
+
 static uint32_t key_down_ms[HAL_KEY__COUNT];
 static bool     key_is_down[HAL_KEY__COUNT];
 
@@ -113,11 +120,20 @@ void ui_input_poll(void)
             swipe_state.x0 = ev.u.touch.x;
             swipe_state.y0 = ev.u.touch.y;
             swipe_state.fired = false;
+            drag_accum_px = 0;
+            drag_last_x = ev.u.touch.x;
+            drag_last_y = ev.u.touch.y;
             break;
 
         case HAL_INPUT_TOUCH_MOVE:
             touch_state.x = ev.u.touch.x;
             touch_state.y = ev.u.touch.y;
+            if (swipe_state.active) {
+                drag_accum_px += abs(ev.u.touch.x - drag_last_x) +
+                                 abs(ev.u.touch.y - drag_last_y);
+                drag_last_x = ev.u.touch.x;
+                drag_last_y = ev.u.touch.y;
+            }
             if (swipe_state.active && !swipe_state.fired) {
                 int dx = ev.u.touch.x - swipe_state.x0;
                 int dy = ev.u.touch.y - swipe_state.y0;
@@ -178,9 +194,10 @@ void ui_input_poll(void)
              * this very function via lv_tick_set_cb), so press durations are
              * measured on the UI's own clock. */
             hal_key_t k = ev.u.key;
-            uint32_t dur = key_is_down[k]
-                               ? lv_tick_get() - key_down_ms[k]
-                               : 0;   /* stray UP without a DOWN */
+            if (!key_is_down[k]) {
+                break;   /* stray UP without a DOWN: ignore, never dispatch */
+            }
+            uint32_t dur = lv_tick_get() - key_down_ms[k];
             key_is_down[k] = false;
             /* §14.8: release stops the repeat motion instantly. */
             key_rep[k].active = false;
@@ -232,4 +249,14 @@ void ui_input_set_repeat_cbs(ui_input_can_repeat_cb can_repeat_cb,
 bool ui_input_fired_on_down(hal_key_t key)
 {
     return (unsigned)key < (unsigned)HAL_KEY__COUNT && fired_on_down[key];
+}
+
+int ui_input_drag_moved_px(void)
+{
+    return drag_accum_px;
+}
+
+bool ui_input_drag_moved(void)
+{
+    return drag_accum_px > UI_TAP_MOVE_THRESHOLD_PX;
 }
