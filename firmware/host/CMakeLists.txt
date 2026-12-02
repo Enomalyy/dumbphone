@@ -119,6 +119,7 @@ add_executable(dumbphone-desktop
     src/transport_fixture.c
     src/transport_waha.c
     src/transport_relay_web.c
+    src/hal_ws_posix.c
     src/hal_stubs.c
     src/storage_device.c
     src/dp_sim_clock.c
@@ -163,7 +164,8 @@ target_link_libraries(dumbphone-desktop PRIVATE
 # `just check` includes it in the local gate. Same boundaries, no file list of
 # its own: the linker pulls only the objects the tests reference.
 add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c src/storage_device.c src/dp_sim_clock.c src/hal_input_stub.c
-    src/hal_display_stub.c src/chat_source_json.c src/frame_route.c src/sdl_key_held.c src/dp_diag.c)
+    src/hal_display_stub.c src/chat_source_json.c src/frame_route.c src/sdl_key_held.c src/dp_diag.c
+    src/hal_ws_posix.c)
 # ui_field.c pulls the LVGL widget code the tests drive; tiny_ttf needs libm,
 # which the desktop binary gets from its own list above.
 target_link_libraries(test-host PRIVATE

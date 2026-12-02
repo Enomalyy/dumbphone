@@ -6234,6 +6234,7 @@ static void test_waha_norm_jid(void)
 }
 
 static void test_relay_web_transport(void);
+static void test_hal_ws_posix_loopback(void);
 
 static void test_storage_device_cap(void);
 static void test_storage_device_sd(void);
@@ -7280,6 +7281,7 @@ int main(void)
     test_waha_msg_id_parts();
     test_waha_norm_jid();
     test_relay_web_transport();
+    test_hal_ws_posix_loopback();
     test_storage_device_cap();
     test_storage_device_sd();
     test_storage_device_full();
@@ -7769,6 +7771,187 @@ static void test_store_compact_past_half_with_sibling(void)
     rmdir("data-compact-sibling-test/user");
     rmdir("data-compact-sibling-test/system");
     rmdir("data-compact-sibling-test");
+}
+
+/* ---------------------------------------------------------------------- */
+/* hal_ws_posix — a loopback RFC 6455 handshake + frame exchange         */
+/* (Phase 3, item 1). One process: listen on 127.0.0.1:0, then connect   */
+/* with hal_ws_connect(), answer the handshake server-side, then verify  */
+/* a masked client->server text frame and a server->client text frame,  */
+/* and the teardown on CLOSE.                                            */
+/* ---------------------------------------------------------------------- */
+#include <time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <hal/hal_ws.h>
+
+static void test_hal_ws_posix_loopback(void)
+{
+    CHECK(hal_ws_connect("not-a-url") < 0,
+          "hal_ws loopback: bad URL rejected");
+    CHECK(hal_ws_state() == HAL_WS_CLOSED,
+          "hal_ws loopback: bad URL leaves state CLOSED");
+    CHECK(hal_ws_send_text("x", 1) < 0,
+          "hal_ws loopback: send on closed socket rejected");
+
+    int lfd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    CHECK(lfd >= 0, "hal_ws loopback: listener socket");
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = 0;
+    CHECK(bind(lfd, (struct sockaddr *)&sa, sizeof sa) == 0,
+          "hal_ws loopback: bind");
+    CHECK(listen(lfd, 1) == 0, "hal_ws loopback: listen");
+    socklen_t salen = sizeof sa;
+    CHECK(getsockname(lfd, (struct sockaddr *)&sa, &salen) == 0,
+          "hal_ws loopback: getsockname");
+    int port = ntohs(sa.sin_port);
+
+    char url[64];
+    snprintf(url, sizeof url, "ws://127.0.0.1:%d/", port);
+    CHECK(hal_ws_connect(url) == 0, "hal_ws loopback: connect initiated");
+    CHECK(hal_ws_state() == HAL_WS_CONNECTING,
+          "hal_ws loopback: state CONNECTING");
+
+    int conn = -1;
+    char req[1024];
+    size_t req_len = 0;
+    int handshake_sent = 0;
+    char out[256];
+    int out_len = 0;
+    int open_ok = 0;
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (int i = 0; i < 5000 && !open_ok; i++) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec - start.tv_sec >= 5) {
+            break;
+        }
+        if (conn < 0) {
+            conn = accept(lfd, NULL, NULL);
+            if (conn < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                conn = -1;
+            }
+        }
+        if (conn >= 0 && !handshake_sent) {
+            char buf[512];
+            ssize_t n = recv(conn, buf, sizeof buf, MSG_DONTWAIT);
+            if (n > 0) {
+                size_t room = sizeof req - req_len;
+                if ((size_t)n <= room) {
+                    memcpy(req + req_len, buf, (size_t)n);
+                    req_len += (size_t)n;
+                    if (strstr((const char *)req, "\r\n\r\n") != NULL) {
+                        static const char resp[] =
+                            "HTTP/1.1 101 Switching Protocols\r\n"
+                            "Upgrade: websocket\r\n"
+                            "Connection: Upgrade\r\n"
+                            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+                            "\r\n";
+                        send(conn, resp, sizeof(resp) - 1, MSG_NOSIGNAL);
+                        handshake_sent = 1;
+                    }
+                }
+            }
+        }
+        (void)hal_ws_poll_frame(out, sizeof out, &out_len);
+        if (hal_ws_state() == HAL_WS_OPEN) {
+            open_ok = 1;
+        }
+        usleep(1000);
+    }
+    CHECK(open_ok, "hal_ws loopback: handshake completes to OPEN");
+
+    /* --- masked client->server text frame --- */
+    CHECK(hal_ws_state() == HAL_WS_OPEN &&
+          hal_ws_send_text("ping", 4) == 0,
+          "hal_ws loopback: send initiated");
+
+    int verified = 0;
+    char frame_buf[128];
+    size_t frame_len = 0;
+    for (int i = 0; i < 5000 && !verified; i++) {
+        if (conn >= 0) {
+            char buf[128];
+            ssize_t n = recv(conn, buf, sizeof buf, MSG_DONTWAIT);
+            if (n > 0) {
+                size_t room = sizeof frame_buf - frame_len;
+                if ((size_t)n <= room) {
+                    memcpy(frame_buf + frame_len, buf, (size_t)n);
+                    frame_len += (size_t)n;
+                    if (frame_len >= 6) {
+                        uint8_t b0 = (uint8_t)frame_buf[0];
+                        uint8_t b1 = (uint8_t)frame_buf[1];
+                        int masked = b1 & 0x80;
+                        uint8_t len = b1 & 0x7F;
+                        if (b0 == 0x81 && masked && len == 4 &&
+                            frame_len >= (size_t)(2 + 4 + 4)) {
+                            const uint8_t *key = (const uint8_t *)(frame_buf + 2);
+                            const uint8_t *payload = (const uint8_t *)(frame_buf + 6);
+                            uint8_t unmasked[4];
+                            for (int j = 0; j < 4; j++) {
+                                unmasked[j] = payload[j] ^ key[j & 3];
+                            }
+                            if (memcmp(unmasked, "ping", 4) == 0) {
+                                verified = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (void)hal_ws_poll_frame(out, sizeof out, &out_len);
+        usleep(1000);
+    }
+    CHECK(verified, "hal_ws loopback: masked ping frame verified");
+
+    /* --- server->client text frame --- */
+    const char *msg = "hello from server";
+    size_t msglen = strlen(msg);
+    char sframe[64];
+    sframe[0] = (char)0x81;
+    sframe[1] = (char)(uint8_t)msglen;
+    memcpy(sframe + 2, msg, msglen);
+    ssize_t wr = send(conn, sframe, 2 + msglen, MSG_NOSIGNAL);
+    CHECK(wr == (ssize_t)(2 + msglen), "hal_ws loopback: server frame sent");
+
+    int got = 0;
+    for (int i = 0; i < 5000 && !got; i++) {
+        int r = hal_ws_poll_frame(out, sizeof out, &out_len);
+        if (r > 0 && (size_t)out_len == msglen &&
+            memcmp(out, msg, msglen) == 0) {
+            got = 1;
+        }
+        usleep(1000);
+    }
+    CHECK(got, "hal_ws loopback: server text frame received");
+
+    /* --- CLOSE frame: state must tear down --- */
+    {
+        static const unsigned char close_f[2] = { 0x88, 0x00 };
+        (void)send(conn, close_f, sizeof close_f, MSG_NOSIGNAL);
+    }
+    int closed = 0;
+    for (int i = 0; i < 5000; i++) {
+        int r = hal_ws_poll_frame(out, sizeof out, &out_len);
+        if (r < 0) {
+            closed = 1;
+            break;
+        }
+        usleep(1000);
+    }
+    CHECK(closed, "hal_ws loopback: CLOSE frame tears down");
+    CHECK(hal_ws_state() == HAL_WS_CLOSED,
+          "hal_ws loopback: state CLOSED after CLOSE");
+
+    if (conn >= 0) {
+        close(conn);
+    }
+    close(lfd);
 }
 
 /* Phase 2 gate item 1: the virtual I/O latency clock. A 4 KB UI-thread flash
