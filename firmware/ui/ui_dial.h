@@ -58,6 +58,11 @@ const char *ui_dial_call_title(void);
 /* The number as typed (the host tests read it). */
 const char *ui_dial_number(void);
 
+/* Host-test seams: the label/sub of row `idx` as rendered. NULL if out of
+ * range. No behaviour of their own. */
+const char *ui_dial_row_label(int idx);
+const char *ui_dial_row_sub(int idx);
+
 /* Appearance / geometry passes (spec §14.9). */
 void ui_dial_restyle(void);
 void ui_dial_relayout(void);

@@ -248,6 +248,25 @@ const char *ui_dial_number(void)
     return g_number;
 }
 
+/* Host-test seam: the label/sub of row `idx` as rendered (the contact's
+ * name, or the typed number for the honest no-match row). NULL if out of
+ * range. No behaviour of its own. */
+const char *ui_dial_row_label(int idx)
+{
+    if (idx < 0 || idx >= (int)g_menu.n_items) {
+        return NULL;
+    }
+    return g_items[idx].label;
+}
+
+const char *ui_dial_row_sub(int idx)
+{
+    if (idx < 0 || idx >= (int)g_menu.n_items) {
+        return NULL;
+    }
+    return g_items[idx].sub;
+}
+
 void ui_dial_restyle(void)
 {
     if (!g_field.root) {

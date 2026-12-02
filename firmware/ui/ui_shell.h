@@ -140,6 +140,10 @@ void ui_shell_test_key(hal_key_t key, uint32_t held_ms);
 /* Perform the HOME pull-down that opens the quick-actions sheet. */
 void ui_shell_test_pull_down(void);
 
+/* Feed one softkey-bar tap through the shell's funnel (the LVGL cap
+ * callback's dispatch). */
+void ui_shell_test_softkey_tap(hal_key_t key);
+
 /* Force every font load to fail (audit B2): the load_font() fallback path.
  * Never called on the device. */
 void ui_shell_test_font_fail(bool fail);

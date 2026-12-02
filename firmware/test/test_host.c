@@ -4824,6 +4824,153 @@ static void test_editor_back_deletes_not_pops(void)
     ui_shell_test_key(HAL_KEY_HOME, 0);
 }
 
+/* Audit M4-R3: a TOUCH BACK (the right softkey cap, HAL_KEY_SHOULDER_R)
+ * on a dial page must run through the page's own key path — the field, the
+ * row re-rank and the CALL target — instead of the shell mutating the field
+ * behind the page and leaving the rows stale. Driven through the shell's
+ * ONE softkey funnel (ui_shell_test_softkey_tap). Fails on the pre-fix
+ * tree, where the box showed the deleted digit while row 0 and the CALL
+ * target still said "999". */
+static void test_softkey_tap_back_on_dial(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+
+    ui_shell_push_screen(UI_SCREEN_DIAL);
+    CHECK(ui_shell_screen() == UI_SCREEN_DIAL,
+          "softkey-tap: dial page is on top");
+    ui_dial_open(NULL);
+    for (int i = 0; i < 3; i++) {
+        CHECK(ui_dial_key(HAL_KEY_DIGIT_9, 0, 100 + (uint32_t)i * 10),
+              "softkey-tap: a 9 is consumed");
+    }
+    CHECK(strcmp(ui_dial_number(), "999") == 0,
+          "softkey-tap: the number line holds 999");
+    CHECK(ui_dial_row_label(0) != NULL &&
+          strcmp(ui_dial_row_label(0), "999") == 0,
+          "softkey-tap: row 0 is the typed number 999");
+    CHECK(strcmp(ui_dial_call_title(), "999") == 0,
+          "softkey-tap: the CALL target is 999");
+
+    /* The right-cap touch: the shell's one BACK path. */
+    ui_shell_test_softkey_tap(HAL_KEY_SHOULDER_R);
+
+    CHECK(ui_shell_screen() == UI_SCREEN_DIAL,
+          "softkey-tap: the touch did not pop the page");
+    CHECK(strcmp(ui_dial_number(), "99") == 0,
+          "softkey-tap: the box re-derives to 99");
+    CHECK(ui_dial_row_label(0) != NULL &&
+          strcmp(ui_dial_row_label(0), "99") == 0,
+          "softkey-tap: row 0 re-derives to 99");
+    CHECK(strcmp(ui_dial_row_sub(0), "Not saved") == 0,
+          "softkey-tap: row 0\'s sub re-derives");
+    CHECK(strcmp(ui_dial_call_title(), "99") == 0,
+          "softkey-tap: the CALL target re-derives to 99");
+
+    /* Factory state for the tests that follow. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
+/* Audit M4-R3: BACK during a word-1 T9 composition must delete the
+ * composition, never pop the page. The field's committed text is empty
+ * (the word lives in f->word), so the buggy text-only emptiness test sent
+ * BACK straight to ACT_GO_BACK and stranded the half-typed word. */
+static void test_softkey_tap_back_in_composition(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    model_settings_set_flavour_text("");
+
+    ui_shell_push_screen(UI_SCREEN_FLAVOUR_TEXT);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "softkey-tap-b: flavour page is on top");
+    ui_field_t *f = ui_flavourtext_field();
+    CHECK(f != NULL && ui_field_text(f)[0] == '\0',
+          "softkey-tap-b: the draft is empty");
+
+    CHECK(ui_flavourtext_key(HAL_KEY_DIGIT_4, 0, 1000),
+          "softkey-tap-b: a 4 is consumed");
+    CHECK(ui_flavourtext_key(HAL_KEY_DIGIT_3, 0, 1010),
+          "softkey-tap-b: a 3 is consumed");
+    CHECK(ui_field_word(f)[0] != '\0',
+          "softkey-tap-b: a word is in flight");
+    size_t before = strlen(ui_field_word(f));
+
+    ui_shell_test_softkey_tap(HAL_KEY_BACK);
+
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "softkey-tap-b: BACK did not pop the page");
+    CHECK(strlen(ui_field_word(f)) < before,
+          "softkey-tap-b: the composition shrank");
+
+    /* Factory state for the tests that follow. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
+/* Audit M4-R3: BACK with the punctuation picker open closes the picker
+ * and deletes NOTHING — the committed text survives. */
+static void test_softkey_tap_back_picker_open(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "softkey-tap-c: conv page is on top");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+
+    ui_field_t *f = ui_compose_field();
+    ui_field_insert(f, "hello");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0,
+          "softkey-tap-c: the field holds committed text");
+
+    CHECK(ui_compose_key(HAL_KEY_DIGIT_1, 0, 1000),
+          "softkey-tap-c: 1 opens the picker");
+    CHECK(ui_field_picker_open(f),
+          "softkey-tap-c: the picker is open");
+
+    ui_shell_test_softkey_tap(HAL_KEY_BACK);
+
+    CHECK(!ui_field_picker_open(f),
+          "softkey-tap-c: BACK closed the picker");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0,
+          "softkey-tap-c: nothing was deleted");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "softkey-tap-c: the page did not pop");
+
+    ui_compose_clear();
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
+/* Audit M4-R3: BACK on a truly empty editor pops the page, as before. */
+static void test_softkey_tap_back_empty_pops(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    model_settings_set_flavour_text("");
+
+    ui_shell_push_screen(UI_SCREEN_FLAVOUR_TEXT);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "softkey-tap-d: flavour page is on top");
+    CHECK(ui_field_text(ui_flavourtext_field())[0] == '\0',
+          "softkey-tap-d: the draft is empty");
+
+    ui_shell_test_softkey_tap(HAL_KEY_BACK);
+
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "softkey-tap-d: BACK on an empty draft pops the page");
+
+    /* Factory state for the tests that follow. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
 static void test_shell_back_and_menu_under_sidebar(void)
 {
     test_shell_ensure_init();
@@ -6526,6 +6673,10 @@ int main(void)
 #if !__has_feature(address_sanitizer)
     test_flavourtext_page();   /* drives the full shell under ASAN: skip */
     test_editor_back_deletes_not_pops();   /* M3: editor BACK reachability */
+    test_softkey_tap_back_on_dial();      /* M4-R3: touch BACK, dial */
+    test_softkey_tap_back_in_composition();   /* M4-R3: touch BACK, T9 word */
+    test_softkey_tap_back_picker_open();   /* M4-R3: touch BACK, picker */
+    test_softkey_tap_back_empty_pops();    /* M4-R3: touch BACK, empty */
 #endif
     test_ui_wallpaper();
     test_shortcuts_ui();

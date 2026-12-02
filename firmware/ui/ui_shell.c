@@ -535,17 +535,39 @@ static void do_action(action_t a, hal_key_t key)
     }
 }
 
+/* ONE entry point for a key that ends at the shell: the quick-actions
+ * sheet and an open sidebar own the pad first, then a page that owns a live
+ * text field sees the raw key (P1b, #34) — through the page's own key hook,
+ * so an edit of a dial line / compose draft re-derives the rows, the call
+ * target and the field box behind it exactly the way a physical release
+ * does. Only after that does the shell fall through to its own keymap. */
+static void funnel_key_tap(hal_key_t key, uint32_t held_ms)
+{
+    if (ui_quick_is_open()) {
+        ui_quick_key(key, held_ms, lv_tick_get());
+        wp_timer_sync();
+        return;
+    }
+    if (!ui_sidebar_is_open()) {
+        const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
+        if (pg && pg->key && pg->key(key, held_ms, lv_tick_get())) {
+            return;
+        }
+    }
+    on_key(key);
+}
+
 /* The softkey bar is a TOUCH EQUIVALENT of three physical keys (spec §1:
  * every element is tappable, and every tap has a key equivalent). Each cap
- * carries its hal_key_t in user_data and re-enters the same on_key() path as
- * a physical press, so its effect is whatever that key does in the current
+ * carries its hal_key_t in user_data and re-enters that same funnel as a
+ * physical press, so its effect is whatever that key does in the current
  * context. Nothing here is decorative. */
 static void on_softkey_tap(lv_event_t *e)
 {
     if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;   /* it was a drag, not a tap (same rule as list rows) */
     }
-    on_key((hal_key_t)(intptr_t)lv_event_get_user_data(e));
+    funnel_key_tap((hal_key_t)(intptr_t)lv_event_get_user_data(e), 0);
 }
 
 /* Contextual softkey legend (spec §12.2): three caps, one per mirrored
@@ -1373,22 +1395,11 @@ static void on_key(hal_key_t key)
         return;
     }
 
-    /* An editor page owns BACK — the desktop BACK key or the device's
-     * SHOULDER_R shoulder — as backspace whenever its field is non-empty.
-     * Route it to the field BEFORE the desktop-key switch below, which would
-     * otherwise flatten BACK to ACT_GO_BACK and pop the page out from under
-     * the typed text (audit M3). This is deliberately not a per-page keymap
-     * binding: the page registry knows the field, the shell knows the key. */
-    if (!ui_sidebar_is_open()) {
-        const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
-        if (pg && pg->kind == UI_PAGE_KIND_EDITOR &&
-            (key == HAL_KEY_BACK || key == HAL_KEY_SHOULDER_R) &&
-            pg->field && pg->field() && ui_field_text(pg->field())[0] != '\0') {
-            ui_field_key(pg->field(), HAL_KEY_BACK, 0, lv_tick_get());
-            ui_field_refresh(pg->field());
-            return;
-        }
-    }
+    /* BACK on an editor page is owned by the page's own key hook (the
+     * funnel above): the shell must not mutate its field — a mutation
+     * here would bypass the page's after_edit() and leave the rows, call
+     * target and box stale (audit M4-R3). Reaching this switch means the
+     * page declined the key: empty editor, so BACK pops the page. */
 
     /* Keys that exist only on the desktop (no such control on the T9 body):
      * they act directly instead of going through a page keymap. */
@@ -2200,6 +2211,14 @@ bool ui_shell_wallpaper_timer_armed(void)
 void ui_shell_test_key(hal_key_t key, uint32_t held_ms)
 {
     on_key_released(key, held_ms);
+}
+
+/* One softkey-bar tap, as the LVGL cap callback reports it on RELEASED:
+ * the shell's ONE funnel. No drag check (synthetic tap) and no hold time
+ * (a tap is a press-release, never a hold). */
+void ui_shell_test_softkey_tap(hal_key_t key)
+{
+    funnel_key_tap(key, 0);
 }
 
 /* The HOME pull-down (page_vswipe's downward half): opens the quick-actions
