@@ -1193,11 +1193,14 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
      * HAL touch points — LVGL's own gesture never fires while a scroll
      * target is under the finger, so it is not used here. */
 
-    /* Pre-create every row slot now (once, at build time). A steady-state
-     * rebuild must never create widgets — the frame-alloc ratchet gates
-     * app-side allocations at exact zero — and rows populated lazily on
-     * first reach would otherwise allocate on the steady-state tick that
-     * grows the list (e.g. a category switch). */
+    /* Rows are NOT pre-created: pre-creating all MENU_MAX_ITEMS (33) slots
+     * at build time pushed measured LVGL peak to 1,651,790 B against the
+     * 614,400 B ceiling (decisions.md §32, rejected option (d)). Rows are
+     * created lazily by row_ensure() on first reach; the frame-alloc
+     * ratchet gates app-side allocations against the per-scene ceiling in
+     * docs/constraints.json (exact 0 where the ceiling is 0; 70 = 10 new
+     * rows x 7 child widgets for the 10 settings/menu scenes). A steady-state
+     * tick that grows the list legitimately creates its new rows. */
     rebuild_rows(p);
     return p;
 }

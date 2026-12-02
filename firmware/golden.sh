@@ -173,8 +173,11 @@ for ((i = 0; i < n; i++)); do
     # The machine-readable steady-state lines, if the binary printed them.
     # The per-scene ceiling (docs/constraints.json,
     # steady_state_max_frame_allocs_by_scene) is the hard contract on the
-    # TOTAL, and app_allocs must be 0 (render-side allocations are
-    # judged by the ceiling, app-side mutations by exact zero). The marker
+    # TOTAL, and app_allocs must be at or under its per-scene app ceiling
+    # (steady_state_max_app_allocs_by_scene) — exact 0 for the 92 scenes
+    # whose ceiling is 0, up to 129 for the 59 non-zero scenes. Render-side
+    # allocations are judged by the total ceiling; the app ceiling is the
+    # exact-zero ratchet for the zero-ceiling scenes. The marker
     # line is MANDATORY — a scene that prints none, or prints a malformed
     # one, fails the gate naming the scene. Every pass is judged, not just
     # the last: a two-pass render emits its own line(s) per pass and each

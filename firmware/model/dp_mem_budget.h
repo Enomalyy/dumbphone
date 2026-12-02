@@ -81,7 +81,10 @@ uint32_t dp_mem_total_peak_bytes(void);
  *   app    — any tracked allocation outside the bracketed render window
  *            (dp_mem_enter_render / dp_mem_exit_render wrapping the display
  *            refresh in ui/ui_shell.c). Steady-state app mutations must be
- *            ZERO. This is the gate the audit demanded.
+ *            at or under the scene's per-scene ceiling (docs/constraints.json,
+ *            steady_state_max_app_allocs_by_scene) — exact 0 for the 92
+ *            scenes whose ceiling is 0, up to 129 for the 59 non-zero
+ *            scenes. This is the gate the audit demanded.
  *   render — any tracked allocation made inside the render call, including
  *            LVGL's own widget bookkeeping made under the local LVGL patch
  *            set in vendor/local-patches (label text-set, style prop-array

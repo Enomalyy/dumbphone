@@ -878,3 +878,20 @@ the clean tree is green. Per-scene counts that moved: swipe-scroll, callhist-scr
 compose-voice, quick-bright, quick-volume all went 0→0 with the scenes now passing (their previous 0-app laundering
 is what they revealed); compose-voice-touchlocked, compose-tap-voice, quick-tap-sound, wallpaper-select-tap carry
 their new measured counts.
+
+**Leg 40 (2026-12-02) — governance correction (M5-R3), appended, not rewritten.**
+
+The two scene counts recorded in this section's earlier text are both stale at HEAD (`cef4be94`) and do not match
+the enforced table in `docs/constraints.json`: "104 scenes" (roadmap) was an early, pre-leg-35 figure that was
+never re-measured; "94 of the 151 scenes are at exact 0" (this section and `constraints.json` line ~201) was the
+leg-31 measurement, before leg 35's render-window narrowing and the four raised ceilings (`compose-tap-voice`,
+`compose-voice-touchlocked`, `quick-tap-sound`, `wallpaper-select-tap` — 0→2/0→2/5→6/0→2). The measured table at
+HEAD: **92 scenes at exact 0 / 59 scenes non-zero / max committed ceiling 129** (`compose-scrolled`; measured 128
+this run — `DP_ALLOC_BASELINE=1 ./golden.sh check`). The 59 non-zero scenes carry the number of label-text writes
+and lazy row-slot creations the scene legitimately performs on steady ticks — not "only text writes" as the old
+rationale claimed; the 10 settings/menu scenes carry a 70-allocation ceiling (10 new rows x 7 child widgets, the
+lazy growth the pre-create-33-rows alternative would have paid for at 1,651,790 B LVGL peak vs the 614,400 B
+ceiling — see option (d) above). Also corrected: `constraints.json`'s `steady_state_max_frame_allocs_by_scene`
+rationale still said every steady-state allocation was `lv_refr`/`lv_draw` — the honest statement is that
+steady-state totals are LVGL render/show classes plus app-side allocations (counted separately against the app
+table). Nothing enforced changed in this leg: the 92/59/129 table in `docs/constraints.json` is untouched.
