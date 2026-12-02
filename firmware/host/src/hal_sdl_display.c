@@ -12,6 +12,7 @@
 
 #include <SDL2/SDL.h>
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -173,13 +174,29 @@ static int compose_and_present(const SDL_Rect *panel_area)
         }
     }
 
-    /* 4. present — the whole window for a full re-compose, only the
-     * updated recess region for a partial one. */
+    /* 4. developer telemetry HUD (live mode only; never a golden frame) */
+    SDL_Rect hud_rect;
+    int have_hud = 0;
+    if (bezel_hud_enabled()) {
+        bezel_draw_hud(compose);
+        hud_rect.x = 0;
+        hud_rect.y = (int)lroundf(bezel_hud_y() * bezel_scale());
+        hud_rect.w = compose->w;
+        hud_rect.h = compose->h - hud_rect.y;
+        have_hud = 1;
+    }
+
+    /* 5. present — the whole window for a full re-compose, the updated
+     * recess region + the HUD strip for a partial one. */
     SDL_Surface *ws = SDL_GetWindowSurface(window);
     if (ws) {
         if (panel_area) {
             SDL_BlitSurface(compose, &dst, ws, &dst);
             SDL_UpdateWindowSurfaceRects(window, &dst, 1);
+            if (have_hud) {
+                SDL_BlitSurface(compose, &hud_rect, ws, &hud_rect);
+                SDL_UpdateWindowSurfaceRects(window, &hud_rect, 1);
+            }
         } else {
             SDL_BlitSurface(compose, NULL, ws, NULL);
             SDL_UpdateWindowSurface(window);

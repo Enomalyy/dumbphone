@@ -22,6 +22,7 @@
 
 #include "../host/src/storage_device.h"
 #include "../host/include/dp_sim_clock.h"
+#include "../host/include/dp_diag.h"
 
 #include "hal/hal_display.h"
 #include "hal/hal_gram.h"
@@ -5850,6 +5851,7 @@ static void test_store_compact_with_siblings(void);
 static void test_store_compact_past_half_with_sibling(void);
 static void test_sim_hal_contracts(void);
 static void test_sim_clock_pages_and_threads(void);
+static void test_diag_snapshot(void);
 
 #if !__has_feature(address_sanitizer)
 /* Phase 0 gate (roadmap §4, Work Item 7/Gate + audit M5): cycle all 23 screens
@@ -6599,6 +6601,91 @@ static void test_frame_route_bezel(void)
     frame_route_set_panel(0, 0, 1.0f);
 }
 
+/* ---------------------------------------------------------------------- */
+/* developer telemetry snapshot (Phase 2, item 5) — the HUD's data source  */
+/* ---------------------------------------------------------------------- */
+/* Drives a small cycle (boot, switch screen, one iteration) and asserts
+ * every field of the snapshot is populated and internally consistent:
+ * caps come from docs/constraints.json via the generated header, the
+ * per-tick delta is never larger than the session total, the text/JSON
+ * formatters render the required fields, and a torn-screen read cannot
+ * return an empty name. */
+static void test_diag_snapshot(void)
+{
+    test_shell_ensure_init();
+    dp_diag_set_scene("diag-snapshot-test");
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    ui_shell_run_iteration();   /* a settled frame */
+
+    dp_diag_reset_delta();
+    ui_shell_run_iteration();
+    dp_diag_sample();
+
+    const dp_diag_snapshot_t *s = dp_diag_last();
+
+    /* Caps are the ceiling constants, not invented numbers. */
+    CHECK(s->sram_cap_bytes == (uint32_t)DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+          "diag: sram_cap comes from docs/constraints.json");
+    CHECK(s->psram_cap_bytes == (uint32_t)DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES,
+          "diag: psram_cap comes from docs/constraints.json");
+
+    /* Live/peak are populated and never exceed the cap. */
+    CHECK(s->sram_live_bytes > 0, "diag: sram_live is populated");
+    CHECK(s->sram_peak_bytes >= s->sram_live_bytes,
+          "diag: sram_peak >= sram_live");
+    CHECK(s->sram_peak_bytes <= s->sram_cap_bytes,
+          "diag: sram_peak within cap");
+    CHECK(s->psram_live_bytes > 0, "diag: psram_live is populated");
+    CHECK(s->psram_peak_bytes >= s->psram_live_bytes,
+          "diag: psram_peak >= psram_live");
+    CHECK(s->psram_peak_bytes <= s->psram_cap_bytes,
+          "diag: psram_peak within cap");
+
+    /* Frame allocations: delta never exceeds the session totals. */
+    CHECK(s->allocs_app_total >= s->allocs_app_tick,
+          "diag: app tick <= session total");
+    CHECK(s->allocs_render_total >= s->allocs_render_tick,
+          "diag: render tick <= session total");
+
+    /* Page identity is a live, non-empty name (never a torn read). */
+    CHECK(s->screen != NULL && s->screen[0] != '\0',
+          "diag: current page name is populated");
+    CHECK(strcmp(s->screen, "home") == 0,
+          "diag: screen name matches ui_shell_screen() (home)");
+    CHECK(s->scene != NULL && s->scene[0] != '\0',
+          "diag: scene name is populated");
+    CHECK(strcmp(s->scene, "diag-snapshot-test") == 0,
+          "diag: scene name matches the seam");
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "diag: the UI thread reports HOME");
+    CHECK(s->pages_built >= 1, "diag: at least one page is built");
+    CHECK(s->font_live >= 0, "diag: font cache count is populated");
+
+    /* The formatters render the required fields. */
+    char buf[512];
+    dp_diag_format(buf, sizeof buf);
+    CHECK(strstr(buf, "SRAM") && strstr(buf, "PSRAM") &&
+          strstr(buf, "ALLOCS") && strstr(buf, "UI-IO") &&
+          strstr(buf, "CACHE"),
+          "diag: text formatter renders SRAM/PSRAM/ALLOCS/UI-IO/CACHE");
+    dp_diag_format_bezel(buf, 48, buf + 48, 64);
+    CHECK(strstr(buf, "SRAM") && strstr(buf, "PSRAM") &&
+          strstr(buf + 48, "UI-IO") && strstr(buf + 48, "CACHE"),
+          "diag: bezel formatter renders both lines");
+    dp_diag_format_json(buf, sizeof buf);
+    CHECK(strstr(buf, "\"sram_live\":") &&
+          strstr(buf, "\"psram_live\":") &&
+          strstr(buf, "\"allocs_app_tick\":") &&
+          strstr(buf, "\"ui_stall_us\":") &&
+          strstr(buf, "\"font_live\":") &&
+          strstr(buf, "\"screen\":") &&
+          strstr(buf, "\"pages_built\":"),
+          "diag: JSON formatter renders the required fields");
+
+    dp_diag_set_scene("");
+}
+
 int main(void)
 {
     /* M5: a clean checkout has no data/user/ — create the store up front so
@@ -6671,6 +6758,7 @@ int main(void)
     test_model_settings();
     test_flavour_text();
 #if !__has_feature(address_sanitizer)
+    test_diag_snapshot();   /* telemetry snapshot — shell boot, plain build only */
     test_flavourtext_page();   /* drives the full shell under ASAN: skip */
     test_editor_back_deletes_not_pops();   /* M3: editor BACK reachability */
     test_softkey_tap_back_on_dial();      /* M4-R3: touch BACK, dial */
@@ -6896,6 +6984,7 @@ static void test_relay_web_transport(void)
 #include <unistd.h>
 #include "../host/src/storage_device.h"
 #include "../host/include/dp_sim_clock.h"
+#include "../host/include/dp_diag.h"
 
 static void test_storage_device_cap(void)
 {

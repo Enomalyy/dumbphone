@@ -248,10 +248,16 @@ int hal_net_tcp_close(int fd) { (void)fd; return 0; }
 static int    s_cut_writes;
 static int    s_strict_read;
 static size_t s_capacity;
+/* Fault injection: the mic capture fails (and stays failed) so the compose
+ * view's voice note path shows its denied state. Drives the bezel HUD's
+ * DENY MIC toggle; the UI never reads it back. */
+static int    s_deny_mic;
 
 void hal_storage_test_cut_writes(int n) { s_cut_writes = n; }
 void hal_storage_test_strict_read(int on) { s_strict_read = on ? 1 : 0; }
 void hal_storage_test_set_capacity(size_t bytes) { s_capacity = bytes; }
+void hal_audio_test_deny_mic(int on) { s_deny_mic = on ? 1 : 0; }
+int hal_audio_test_deny_mic_active(void) { return s_deny_mic; }
 
 static int cut_take(void)
 {
@@ -520,6 +526,14 @@ int hal_audio_write(const void *pcm, size_t len_bytes)
 
 int hal_audio_set_volume(uint8_t percent) { (void)percent; return 0; }
 
-int hal_audio_capture_start(hal_audio_cfg_t cfg) { (void)cfg; return -1; }
+int hal_audio_capture_start(hal_audio_cfg_t cfg)
+{
+    (void)cfg;
+    /* Host: no real mic exists — the backend always reports the failure.
+     * The deny-mic seam marks the state the HUD toggle flips; a future
+     * real backend reports the same -1 through this path. */
+    (void)s_deny_mic;
+    return -1;
+}
 
 int hal_audio_capture_stop(void) { return 0; }

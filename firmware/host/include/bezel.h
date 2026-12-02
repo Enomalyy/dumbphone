@@ -81,6 +81,35 @@ int    bezel_hit(float lx, float ly);
 void   bezel_draw_background(SDL_Surface *dst);
 void   bezel_draw_button(SDL_Surface *dst, size_t idx, bool pressed);
 
+/* ---- developer telemetry HUD (Phase 2, item 5) ---------------------
+ * A text strip + three fault-injection toggles OUTSIDE the 320x480 glass,
+ * in the bezel area below the keypad. Off by default — the golden shots
+ * render exactly the panel+bezel they always have, 151 scenes pixel-identical.
+ * The strip is drawn on top of the composed window by hal_sdl_display.c. */
+
+/* Enable/disable the strip. Call BEFORE bezel_init() (the window grows by
+ * the strip's height when enabled). */
+void   bezel_set_hud(bool on);
+bool   bezel_hud_enabled(void);
+
+/* The strip's logical height and its top edge (window logical units). */
+int    bezel_hud_height(void);
+float  bezel_hud_y(void);
+
+/* Draw the strip (text + toggle buttons) into the composed window. */
+void   bezel_draw_hud(SDL_Surface *dst);
+
+/* Hit test in logical units; -1 = miss, else 0..2 (Eject SD / Cut Write /
+ * Deny Mic). */
+int    bezel_hud_toggle_hit(float lx, float ly);
+
+/* Fire the toggle. One-shot else via the fault seams in hal_stubs.c. */
+void   bezel_hud_toggle_fire(int idx);
+
+/* Static label + state string for the toggle (for drawing / logging). */
+const char *bezel_hud_toggle_label(int idx);
+const char *bezel_hud_toggle_state(int idx);
+
 #ifdef __cplusplus
 }
 #endif

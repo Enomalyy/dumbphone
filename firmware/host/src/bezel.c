@@ -29,6 +29,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "dp_diag.h"
+#include "fault_seams.h"
+#include "storage_device.h"
 #include "hal/hal_input.h"
 
 /* ------------------------------------------------------------------ */
@@ -130,6 +133,24 @@ static void bezel_layout(int pw, int ph)
 /* State                                                              */
 /* ------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------ */
+/* Developer telemetry HUD (Phase 2, item 5)                          */
+/* ------------------------------------------------------------------ */
+
+/* The strip is drawn BELOW the keypad, in the bezel area — never over the
+ * glass. Height in logical units; the window grows by this many when on. */
+#define BEZEL_HUD_H      64
+#define BEZEL_HUD_TOG_H  22.0f
+#define BEZEL_HUD_MARGIN 8.0f
+#define BEZEL_HUD_GAP    6.0f
+
+/* The three toggles, left to right: Eject SD / Cut Write / Deny Mic. */
+enum { HUD_T_EJECT, HUD_T_CUT, HUD_T_MIC, HUD_T_COUNT };
+
+static bool s_hud_enabled = false;
+static int  s_hud_pulse[HUD_T_COUNT];   /* nonzero = momentary pulse frame */
+
+
 static float s_scale = 1.0f;
 static int   s_win_w;
 static int   s_win_h;
@@ -142,6 +163,7 @@ typedef struct {
     Uint32 p_face, p_edge, p_label;
     Uint32 call_face, call_edge, call_p_face, call_p_edge;
     Uint32 end_face,  end_edge,  end_p_face,  end_p_edge;
+    Uint32 hud_bg, hud_edge, hud_txt;
 } palette_t;
 
 static palette_t s_pal;
@@ -191,6 +213,8 @@ static const glyph_t s_font[] = {
     { '8', {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E} },
     { '9', {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C} },
     { '+', {0x00,0x04,0x04,0x1F,0x04,0x04,0x00} },
+    { '/', {0x10,0x08,0x04,0x02,0x02,0x01,0x01} },
+    { ':', {0x00,0x04,0x04,0x00,0x04,0x04,0x00} },
     { '*', {0x04,0x15,0x0E,0x04,0x0E,0x15,0x04} },
     { '#', {0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A} },
     { '-', {0x00,0x00,0x00,0x1F,0x00,0x00,0x00} },
@@ -299,6 +323,7 @@ enum {
     BEZEL_P_FACE, BEZEL_P_EDGE, BEZEL_P_LABEL,
     BEZEL_CALL_FACE, BEZEL_CALL_EDGE, BEZEL_CALL_P_FACE, BEZEL_CALL_P_EDGE,
     BEZEL_END_FACE, BEZEL_END_EDGE, BEZEL_END_P_FACE, BEZEL_END_P_EDGE,
+    BEZEL_HUD_BG, BEZEL_HUD_EDGE, BEZEL_HUD_TXT,
     BEZEL_COLOUR_N
 };
 
@@ -323,6 +348,9 @@ static const uint32_t k_bezel_rgb[BEZEL_COLOUR_N] = {
     [BEZEL_END_EDGE]    = 0xC05050,
     [BEZEL_END_P_FACE]  = 0x7A3232,
     [BEZEL_END_P_EDGE]  = 0xE86A6A,
+    [BEZEL_HUD_BG]      = 0x101712,   /* telemetry strip backing   */
+    [BEZEL_HUD_EDGE]    = 0x2E3A2E,   /* telemetry strip divider   */
+    [BEZEL_HUD_TXT]     = 0x9FBFA0,   /* telemetry text             */
 };
 
 static Uint32 bezel_colour(SDL_PixelFormat *fmt, int i)
@@ -359,6 +387,10 @@ static void palette_init(SDL_PixelFormat *fmt)
     s_pal.end_edge    = bezel_colour(fmt, BEZEL_END_EDGE);
     s_pal.end_p_face  = bezel_colour(fmt, BEZEL_END_P_FACE);
     s_pal.end_p_edge  = bezel_colour(fmt, BEZEL_END_P_EDGE);
+
+    s_pal.hud_bg   = bezel_colour(fmt, BEZEL_HUD_BG);
+    s_pal.hud_edge = bezel_colour(fmt, BEZEL_HUD_EDGE);
+    s_pal.hud_txt  = bezel_colour(fmt, BEZEL_HUD_TXT);
 
     s_pal_ready = true;
 }
@@ -553,7 +585,8 @@ void bezel_init(int panel_w, int panel_h, float scale)
     s_pw = panel_w;
     s_ph = panel_h;
     s_log_w = SIDE_W * 2 + s_pw;
-    s_log_h = TOP_H + s_ph + (int)lroundf((float)s_ph * 283.0f / 480.0f);
+    s_log_h = TOP_H + s_ph + (int)lroundf((float)s_ph * 283.0f / 480.0f)
+            + (s_hud_enabled ? BEZEL_HUD_H : 0);
     bezel_layout(s_pw, s_ph);
 
     if (scale <= 0.0f) {
@@ -604,4 +637,125 @@ int bezel_hit(float lx, float ly)
         }
     }
     return -1;
+}
+
+void bezel_set_hud(bool on) { s_hud_enabled = on; }
+bool bezel_hud_enabled(void) { return s_hud_enabled; }
+int  bezel_hud_height(void) { return s_hud_enabled ? BEZEL_HUD_H : 0; }
+
+float bezel_hud_y(void)
+{
+    const int deck = (int)lroundf((float)s_ph * 283.0f / 480.0f);
+    return (float)(TOP_H + s_ph + deck);
+}
+
+static void toggle_rect(int idx, float *x, float *y, float *w, float *h)
+{
+    float hud_y = bezel_hud_y();
+    float pad = (float)s_log_w - 2.0f * BEZEL_HUD_MARGIN - (HUD_T_COUNT - 1) * BEZEL_HUD_GAP;
+    float tw = pad / (float)HUD_T_COUNT;
+    *x = BEZEL_HUD_MARGIN + (float)idx * (tw + BEZEL_HUD_GAP);
+    *y = hud_y + 34.0f;
+    *w = tw;
+    *h = BEZEL_HUD_TOG_H;
+}
+
+static void hud_text(SDL_Surface *dst, float cy, const char *line)
+{
+    text_centered(dst, (float)s_log_w / 2.0f, cy, line, 1, s_pal.hud_txt);
+}
+
+void bezel_draw_hud(SDL_Surface *dst)
+{
+    if (!dst || !s_hud_enabled) {
+        return;
+    }
+    palette_init(dst->format);
+
+    /* Strip backing + divider. */
+    float hud_y = bezel_hud_y();
+    rect(dst, 0, hud_y, (float)s_log_w, (float)BEZEL_HUD_H, s_pal.hud_bg);
+    rect(dst, 0, hud_y, (float)s_log_w, 1.0f, s_pal.hud_edge);
+
+    /* Text lines (two, from the one source of truth in dp_diag.c). */
+    char line_a[96], line_b[96];
+    dp_diag_format_bezel(line_a, sizeof line_a, line_b, sizeof line_b);
+    hud_text(dst, hud_y + 9.0f, line_a);
+    hud_text(dst, hud_y + 21.0f, line_b);
+
+    /* Toggles. */
+    static const char *labels[HUD_T_COUNT] = { "EJECT SD", "CUT WRITE", "DENY MIC" };
+    for (int i = 0; i < HUD_T_COUNT; i++) {
+        float x, y, w, h;
+        toggle_rect(i, &x, &y, &w, &h);
+        bool on = (i == HUD_T_MIC && hal_audio_test_deny_mic_active()) ||
+                  (i == HUD_T_EJECT && !storage_device_sd_present());
+        rect(dst, x, y, w, h, s_pal.edge);
+        rect(dst, x + 1, y + 1, w - 2, h - 2, on ? s_pal.end_face : s_pal.face);
+        text_centered(dst, x + w / 2.0f, y + h / 2.0f, labels[i], 1,
+                      on ? s_pal.label : (i == HUD_T_MIC && on ? s_pal.label : s_pal.label_dim));
+        if (s_hud_pulse[i]) {
+            rect(dst, x, y, w, h, s_pal.p_edge);   /* momentary click flash */
+            s_hud_pulse[i] = 0;
+        }
+    }
+}
+
+int bezel_hud_toggle_hit(float lx, float ly)
+{
+    if (!s_hud_enabled) {
+        return -1;
+    }
+    float hud_y = bezel_hud_y();
+    if (ly < hud_y || ly >= hud_y + (float)BEZEL_HUD_H) {
+        return -1;
+    }
+    for (int i = 0; i < HUD_T_COUNT; i++) {
+        float x, y, w, h;
+        toggle_rect(i, &x, &y, &w, &h);
+        if (lx >= x && lx < x + w && ly >= y && ly < y + h) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void bezel_hud_toggle_fire(int idx)
+{
+    switch (idx) {
+    case HUD_T_EJECT:
+        storage_device_sd_eject();
+        break;
+    case HUD_T_CUT:
+        hal_storage_test_cut_writes(1);
+        break;
+    case HUD_T_MIC:
+        hal_audio_test_deny_mic(!hal_audio_test_deny_mic_active());
+        break;
+    default:
+        return;
+    }
+    if (idx >= 0 && idx < HUD_T_COUNT) {
+        s_hud_pulse[idx] = 1;
+    }
+}
+
+const char *bezel_hud_toggle_label(int idx)
+{
+    switch (idx) {
+    case HUD_T_EJECT: return "EJECT SD";
+    case HUD_T_CUT:   return "CUT WRITE";
+    case HUD_T_MIC:   return "DENY MIC";
+    }
+    return "?";
+}
+
+const char *bezel_hud_toggle_state(int idx)
+{
+    switch (idx) {
+    case HUD_T_EJECT: return storage_device_sd_present() ? "SD PRESENT" : "SD OUT";
+    case HUD_T_CUT:   return "ONE-SHOT";
+    case HUD_T_MIC:   return hal_audio_test_deny_mic_active() ? "DENYING" : "ALLOWING";
+    }
+    return "?";
 }

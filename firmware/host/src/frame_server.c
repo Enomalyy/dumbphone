@@ -35,6 +35,7 @@
 #include <SDL2/SDL.h>
 
 #include "bezel.h"
+#include "dp_diag.h"
 #include "frame_route.h"
 #include "hal/hal_input.h"
 #include "hal_sdl_host.h"
@@ -164,8 +165,13 @@ static const char PAGE_FMT[] =
 "-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}"
 "canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges;"
 "touch-action:none}"
+"#hud{position:fixed;right:14px;bottom:14px;color:#9fd8a0;"
+"font:12px/1.6 ui-monospace,Menlo,Consolas,monospace;"
+"min-width:236px;max-width:340px;white-space:pre-wrap;text-align:left;"
+"border:1px solid #2e3a2e;border-radius:8px;padding:10px 12px;background:#101712cc}"
 "</style></head><body>"
-"<canvas id=\"c\" width=\"%d\" height=\"%d\"></canvas><script>"
+"<canvas id=\"c\" width=\"%d\" height=\"%d\"></canvas>"
+"<div id=\"hud\">telemetry…</div><script>"
 "const cv=document.getElementById('c'),ctx=cv.getContext('2d',{alpha:false});"
 "let ws=null;"
 /* Integer-scale fit, in DEVICE pixels. CSS pixels are not pixels: a tablet
@@ -180,9 +186,19 @@ static const char PAGE_FMT[] =
 "addEventListener('resize',fit);addEventListener('orientationchange',fit);fit();"
 "function draw(b){if(createImageBitmap){createImageBitmap(b).then(m=>{ctx.drawImage(m,0,0);m.close();})}"
 "else{const u=URL.createObjectURL(b),i=new Image();i.onload=()=>{ctx.drawImage(i,0,0);URL.revokeObjectURL(u);};i.src=u;}}"
+"function paintHud(t){if(!t){return;}const h=document.getElementById('hud');"
+"if(!h){return;}const KB=1024,MB=1024*1024;"
+"const line=["
+"'SRAM  '+(t.sram_live/KB).toFixed(0)+' / '+(t.sram_cap/KB).toFixed(0)+' KB',"
+"'PSRAM '+(t.psram_live/MB).toFixed(1)+' / '+(t.psram_cap/MB).toFixed(1)+' MB',"
+"'ALLOCS/F app '+t.allocs_app_tick+' render '+t.allocs_render_tick,"
+"'UI-IO '+(t.ui_stall_us/1000).toFixed(2)+' ms',"
+"'CACHE '+t.font_live+'  page '+t.screen+'  scene '+(t.scene||'—')];"
+"h.textContent=line.join('\n');}"
 "function connect(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');"
 "ws.binaryType='blob';"
-"ws.onmessage=e=>{if(e.data instanceof Blob)draw(e.data);};"
+"ws.onmessage=e=>{if(e.data instanceof Blob){draw(e.data);}else{try{"
+"const d=JSON.parse(e.data);if(d&&d.t){paintHud(d.t);}}catch(_){}}};"
 "ws.onclose=()=>setTimeout(connect,800);ws.onerror=()=>ws.close();}"
 "function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o));}"
 "function pt(e){const r=cv.getBoundingClientRect();"
@@ -706,12 +722,45 @@ static void broadcast_frame(void)
     free(jpeg);
 }
 
+/* ---- telemetry ─────────────────────────────────────────────────── */
+
+/* Developer telemetry channel: one JSON text frame per client, once a
+ * second, over the SAME WebSocket the binary frames use — no second
+ * socket, no new protocol. The page parses it and renders the HUD panel
+ * beside the canvas (see PAGE_FMT). The snapshot is read as-is (the UI
+ * thread owns sampling); the frame is one small JSON text message. */
+static void send_telemetry(void)
+{
+    int nws = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (s_clients[i].fd >= 0 && s_clients[i].ws) nws++;
+    }
+    if (!nws) {
+        return;
+    }
+    char json[768], frame[1024];
+    dp_diag_format_json(json, sizeof json);
+    int n = snprintf(frame, sizeof frame, "{\"t\":%s}", json);
+    if (n < 0 || (size_t)n >= sizeof frame) {
+        return;
+    }
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        client_t *c = &s_clients[i];
+        if (c->fd >= 0 && c->ws) {
+            if (ws_send_frame(c->fd, frame, (size_t)n, 0x1) != 0) {
+                c->dead = true;
+            }
+        }
+    }
+}
+
 /* ---- thread ------------------------------------------------------ */
 
 static void *server_thread(void *arg)
 {
     (void)arg;
     uint64_t next_frame = now_ms();
+    uint64_t next_hud = 0;
     const uint64_t interval = (uint64_t)(1000 / (s_fps > 0 ? s_fps : 18));
 
     while (s_running) {
@@ -785,6 +834,10 @@ static void *server_thread(void *arg)
         if (t >= next_frame) {
             broadcast_frame();
             next_frame = t + interval;
+        }
+        if (t >= next_hud) {
+            send_telemetry();
+            next_hud = t + 1000;
         }
     }
 

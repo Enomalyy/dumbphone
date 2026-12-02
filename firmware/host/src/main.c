@@ -73,6 +73,7 @@
 #include "ui/ui_theme.h"
 
 #include "hal_sdl_host.h"
+#include "dp_diag.h"
 #include "dp_sim_clock.h"
 #include "host/include/transport_ops.h"
 
@@ -226,6 +227,7 @@ static void *ui_thread(void *arg)
     while (!ui_shell_quit_requested()) {
         dp_sim_clock_begin_frame();   /* previous frame settles here */
         steady_monitor_tick();   /* drain HAL input queue + lv_timer_handler */
+        dp_diag_sample();   /* developer telemetry snapshot for the HUD */
         /* Report-only: the clock counts, it never fails the run. The
          * counter is visible in the [sim-clock] line at the end. */
         if (dp_sim_clock_assert_frame_budget() != 0) {
@@ -665,6 +667,14 @@ int main(int argc, char **argv)
 #endif
     hal_display_set_scale(scale);
 
+    /* Developer telemetry HUD: on in the live simulator, off in shot mode
+     * (the goldens render the panel + bezel exactly as they always have —
+     * the strip is never part of a golden frame). */
+    bezel_set_hud(!(shot_path || shot_win_path));
+    if (shot_path || shot_win_path) {
+        dp_diag_set_scene(screen);
+    }
+
     if (hal_display_init() != 0) {
         fprintf(stderr, "[main] hal_display_init failed\n");
         return 1;
@@ -1062,6 +1072,14 @@ int main(int argc, char **argv)
                 return 1;
             }
             printf("[main] wrote %s (window)\n", shot_win_path);
+        }
+
+        /* HUD evidence: the developer telemetry line, printed at the end of
+         * the run (shot mode has no window to show it). */
+        {
+            char hud_line[256];
+            dp_diag_format(hud_line, sizeof hud_line);
+            printf("[main] hud: %s\n", hud_line);
         }
 
         /* Let the UI thread flush the pending render, then quit and

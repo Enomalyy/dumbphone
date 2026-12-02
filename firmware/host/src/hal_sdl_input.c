@@ -309,6 +309,15 @@ void hal_input_sdl_event(const SDL_Event *e)
         if (e->button.button != SDL_BUTTON_LEFT) {
             return;
         }
+        if (bezel_hud_enabled()) {
+            float scale = bezel_scale();
+            int ti = bezel_hud_toggle_hit((float)e->button.x / scale,
+                                          (float)e->button.y / scale);
+            if (ti >= 0) {
+                bezel_hud_toggle_fire(ti);
+                return;
+            }
+        }
         int key = bezel_at(e->button.x, e->button.y);
         if (key >= 0) {
             press_bezel_key(key);

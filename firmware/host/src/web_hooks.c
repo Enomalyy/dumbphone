@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "bezel.h"
+#include "dp_diag.h"
 #include "dp_sim_clock.h"
 #include "hal/hal_display.h"
 #include "hal_sdl_host.h"   /* hal_input_inject_key() */
@@ -107,8 +108,20 @@ int web_frame_pump(void)
     /* Report-only: the budget counter must exist in the WASM build too,
      * but nothing fails a frame here. */
     (void)dp_sim_clock_assert_frame_budget();
+    dp_diag_sample();   /* developer telemetry snapshot for the HUD */
     dp_sim_clock_set_ui_thread(false);
     return !(ui_shell_quit_requested() || hal_display_quit_requested());
+}
+
+/* Developer telemetry HUD text (Phase 2, item 5): the same snapshot the
+ * desktop bezel strip renders, handed to the page's panel as a plain string.
+ * Sampling is web_frame_pump()'s job (once per frame); the page polls this
+ * once per second — no socket, no polling protocol; the frame is in memory. */
+EMSCRIPTEN_KEEPALIVE
+int web_diag_text(char *buf, int cap)
+{
+    dp_diag_format(buf, (size_t)(cap > 0 ? cap : 0));
+    return 0;
 }
 
 /* Inject a full press (down+up) of a named bezel key through the SAME HAL
