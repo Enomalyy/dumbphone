@@ -67,7 +67,7 @@ idf_component_register(SRCS ${srcs} ${DP_SEAM_SRCS} ${DP_FONT_TABLE}
                        EMBED_FILES ${DP_FONT_FILES}
                        REQUIRES lvgl nvs_flash esp_partition esp_lcd esp_timer
                                 esp_driver_gpio esp_driver_spi esp_driver_ledc
-                                esp_driver_i2c)
+                                esp_driver_i2c esp_websocket_client mbedtls)
 
 # Zero warnings in our code. Guarded: in IDF script mode there is no target yet,
 # only the requirements being read.
