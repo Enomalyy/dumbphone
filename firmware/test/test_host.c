@@ -158,10 +158,10 @@ static void test_ui_wallpaper(void)
     /* Attach with NULL parent returns NULL without touching LVGL (#57 / F17). */
     CHECK(ui_wallpaper_attach(NULL) == NULL, "wallpaper: attach(NULL) -> NULL");
 
-    /* Detach before anything was attached (the runtime NONE path) and twice
-     * in a row: no LVGL object, no double free, no crash (#31 fix). */
-    ui_wallpaper_detach();
-    ui_wallpaper_detach();
+    /* Hide before anything was attached (the runtime NONE path) and twice
+     * in a row: no LVGL object, no double flag-set, no crash (#31 fix). */
+    ui_wallpaper_hide();
+    ui_wallpaper_hide();
 
     /* Tick with no canvas: a no-op that reports zero rects. */
     int rects[4][4];

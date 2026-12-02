@@ -74,7 +74,7 @@ lv_obj_t *ui_wallpaper_attach(lv_obj_t *home_root);
 
 /* Delete the canvas and its frame buffer (the choice went back to NONE).
  * Idempotent; safe to call when no canvas was ever attached. */
-void ui_wallpaper_detach(void);
+void ui_wallpaper_hide(void);
 
 /* Redraw the whole canvas (full still — the golden path, idempotent). */
 void ui_wallpaper_redraw(void);

@@ -11,6 +11,7 @@
 #include "ui/ui_text.h"
 
 #include <stdbool.h>
+#include <string.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -124,6 +125,15 @@ void ui_text_set(lv_obj_t *label, const char *utf8)
     }
     if (!utf8) {
         utf8 = "";
+    }
+    /* Re-setting the identical string is a no-op: lv_label_set_text copies
+     * into a freshly allocated buffer, so an unchanged write is a steady-
+     * state allocation the frame-alloc gate (Phase 1 item 3) counts as app
+     * churn. The base direction is derived from the text, so an unchanged
+     * text leaves it unchanged too. */
+    const char *cur = lv_label_get_text(label);
+    if (cur && strcmp(cur, utf8) == 0) {
+        return;
     }
     lv_label_set_text(label, utf8);
     lv_obj_set_style_base_dir(label, ui_text_base_dir(utf8), 0);

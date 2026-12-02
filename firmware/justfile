@@ -14,7 +14,7 @@ idf_export := justfile_directory() + "/env.sh"
 # ---- ESP32-S3 target (the real device image) -----------------------------
 
 # Build for the ESP32-S3 target.
-build-s3:
+build-s3: patch-local-lvgl
     . {{idf_export}} && idf.py set-target esp32s3 && idf.py build
 
 # Boot the built image under Espressif's xtensa QEMU and stream UART.
@@ -52,15 +52,35 @@ vendor:
 check-colours:
     ./tools/check-colours.sh
 
+# The frame-alloc gate splits allocations by call context (app vs LVGL's own
+# render-time classes). The four vendor files that own those classes carry
+# local patches in vendor/local-patches — the ONLY deviation from the pristine
+# v9.4.0 pin. Idempotent: passes silently when applied, fails loudly when a
+# patch cannot apply to a re-fetched or drifted vendor tree.
+patch-local-lvgl:
+    @for p in vendor/local-patches/*.patch; do \
+        if patch -R --dry-run -p1 -f -s -d . < "$p" >/dev/null 2>&1; then \
+            echo "vendor: $(basename "$p") already applied"; \
+        elif patch --dry-run -p1 -f -s -d . < "$p" >/dev/null 2>&1; then \
+            patch -p1 -f -s -d . < "$p" && echo "vendor: applied $(basename "$p")"; \
+        else \
+            echo "patch-local-lvgl: $(basename "$p") does not apply to vendor/lvgl" >&2; \
+            echo "  vendor/lvgl is the pinned v9.4.0 tree (gitignored) — the patches must apply" >&2; \
+            echo "  exactly, or the pin has been drifted or re-fetched by hand. Re-run 'just vendor' and" >&2; \
+            echo "  re-apply the four patches, or call it out in the commit that changes the pin." >&2; \
+            exit 1; \
+        fi; \
+    done
+
 # Configure + compile the native desktop simulator.
-build-desktop: vendor check-colours
+build-desktop: vendor patch-local-lvgl check-colours
     cmake -S host -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Debug -DDEPS_PREFIX={{deps_prefix}}
     cmake --build build-host --parallel
 
 # Desktop build with flush instrumentation (UI_FLUSH_STATS=1): the binary
 # prints a bytes/flush-count/largest-area summary at exit. Separate build
 # dir so the default build stays clean; off by default.
-build-desktop-stats: vendor
+build-desktop-stats: vendor patch-local-lvgl
     cmake -S host -B build-host-stats -G Ninja -DCMAKE_BUILD_TYPE=Debug -DDEPS_PREFIX={{deps_prefix}} -DFLUSH_STATS=ON
     cmake --build build-host-stats --parallel
 
@@ -77,7 +97,7 @@ run-desktop: build-desktop
 # ~/dev-deps/emsdk — see web/README.md for install steps). Single-threaded:
 # GitHub Pages cannot set COOP/COEP, so -pthread is off the table. Output is
 # web/dist/, a self-contained static site; publish it with web/deploy.sh.
-build-web:
+build-web: patch-local-lvgl
     ../web/build.sh
 
 # Harness target: headless PANEL frame (device pixels) for golden diffs.
@@ -291,7 +311,7 @@ test-qemu-boot:
 asan_flags := "-fsanitize=address,undefined -fno-omit-frame-pointer"
 asan_libpath := "-L" + deps_prefix + "/usr/lib64 -Wl,-rpath," + deps_prefix + "/usr/lib64"
 
-build-host-asan: vendor
+build-host-asan: vendor patch-local-lvgl
     @if printf 'int main(void){return 0;}' | cc -x c {{asan_flags}} {{asan_libpath}} -o /tmp/.dp-asan-probe - >/dev/null 2>&1; then \
         rm -f /tmp/.dp-asan-probe; \
         cmake -S host -B build-host-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DDEPS_PREFIX={{deps_prefix}} -DCMAKE_C_FLAGS='{{asan_flags}}' -DCMAKE_EXE_LINKER_FLAGS='{{asan_flags}} {{asan_libpath}}' && \

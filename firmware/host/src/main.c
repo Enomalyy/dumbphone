@@ -48,6 +48,7 @@
 #include <time.h>
 #include <unistd.h>
 
+
 /* The T9 sample blob's build-tree path (host/CMakeLists.txt defines it for
  * the desktop; the wasm build has no filesystem and simply falls back). */
 #ifndef T9_SAMPLE_PATH
@@ -89,30 +90,38 @@
 /* ---- Steady-state frame-alloc monitor (Phase 1 gate, item 3) -------
  *
  * Any ui_shell_run_iteration() tick that does not build a first-visit lazy
- * page must allocate zero (dp_mem_frame_allocs() flat across the tick). A
- * lazy build is visible as a rise in ui_shell_built_page_count() across the
- * tick, and the one frame that presents the freshly built page is excluded
- * too (its first render fills the tiny_ttf cache). Everything else
- * allocating is a steady-state leak and fails the render.
+ * page is a steady-state tick and must allocate zero on the app side
+ * (dp_mem_frame_allocs_app() flat across the tick). Allocation inside the
+ * LVGL render call (lv_timer_handler, bracketed by dp_mem_enter_render/
+ * exit_render) is LVGL's own draw allocation — measured, reported, and
+ * judged against the per-scene ceiling; it is NOT exempt from measurement.
+ * A lazy build is visible as a rise in ui_shell_built_page_count() across
+ * the tick; only that tick is excluded — the tick after a build is measured,
+ * never grace-exempted. Everything else allocating on the app side is a
+ * steady-state leak and fails the gate.
  *
  * The monitor is armed by the shot path right before the first injected
  * key (after the one-time boot settle), so it observes every tick of the
  * scene: screen pushes, cycle/key/swipe/tap injection ticks and idle ticks
- * alike. The gate excludes only ticks that build a first-visit lazy page
- * (page-count rise) and the one tick that presents a freshly built page.
- * Input injection is not an exclusion — a pooled-widget path that allocates
- * per keypress is exactly what the gate must see. Boot ticks (the one-time
- * render of the boot pages) are excluded by the arm point, which is the
- * one-time-init boundary rather than a per-scene judgment. The ordinary
+ * alike. Boot ticks (the one-time render of the boot pages) are excluded by
+ * the arm point, which is the one-time-init boundary rather than a per-scene
+ * judgment. The ordinary
  * frame loop arms it report-only at boot for shutdown telemetry.
+ *
+ * The lazy-build tick itself is excluded (that is the page's own init);
+ * the tick immediately after a lazy build is measured, never grace-exempted.
+ * Everything else allocating on the app side is a steady-state leak and
+ * fails the gate.
  */
 static bool steady_armed;
+/* The --screen name of this render (set in main, read by the self-test seam). */
+static const char *g_shot_screen;
 static uint32_t g_steady_allocs;        /* allocs in steady ticks */
 static uint32_t g_steady_alloc_ticks;   /* steady ticks that allocated */
 static uint32_t g_steady_ticks;         /* steady ticks seen */
 static uint32_t g_first_visit_ticks;    /* ticks that built a lazy page */
-static int g_just_built_page;           /* one tick of render grace */
-
+static uint32_t g_steady_app_allocs;    /* app allocs in steady ticks */
+static uint32_t g_steady_render_allocs; /* LVGL draw allocs in steady ticks */
 static void steady_arm(void)
 {
     steady_armed = true;
@@ -120,33 +129,54 @@ static void steady_arm(void)
     g_steady_alloc_ticks = 0;
     g_steady_ticks = 0;
     g_first_visit_ticks = 0;
-    g_just_built_page = 0;
+    g_steady_app_allocs = 0;
+    g_steady_render_allocs = 0;
+    /* DP_APP_ALLOC_TRACE=1: name every steady-state app-side allocation. */
+    dp_mem_app_trace_arm(1);
 }
 
 /* One frame tick of the monitor (called from the UI thread only). */
+extern uint32_t dp_mem_trace_tick;
 static void steady_monitor_tick(void)
 {
     /* Always run the frame tick — the monitor only observes it when armed. */
     bool armed = steady_armed;
     uint32_t before = 0;
+    uint32_t before_app = 0;
+    uint32_t before_render = 0;
     int pages_before = 0;
     if (armed) {
         before = dp_mem_frame_allocs();
+        before_app = dp_mem_frame_allocs_app();
+        before_render = dp_mem_frame_allocs_render();
         pages_before = ui_shell_built_page_count();
     }
+    dp_mem_trace_tick = (uint32_t)g_steady_ticks;
     ui_shell_run_iteration();
     if (!armed) {
         return;
     }
     uint32_t delta = dp_mem_frame_allocs() - before;
+    uint32_t delta_app = dp_mem_frame_allocs_app() - before_app;
+    uint32_t delta_render = dp_mem_frame_allocs_render() - before_render;
     int pages_after = ui_shell_built_page_count();
     if (pages_after > pages_before) {
+        /* The tick that builds a first-visit lazy page is one-time init,
+         * not steady state and is excluded. Nothing else is: the tick
+         * immediately after a build is measured, not grace-exempted. */
         g_first_visit_ticks++;
-        g_just_built_page = 1;
-    } else if (g_just_built_page) {
-        g_just_built_page = 0;   /* the fresh page's first render */
-    } else if (delta > 0) {
-        g_steady_allocs += delta;
+        g_steady_ticks++;
+        return;
+    }
+    if (delta_app && getenv("DP_TICK_TRACE")) {
+        fprintf(stderr, "[tick] n=%u app=%u render=%u pages=%d->%d\n",
+                (unsigned)g_steady_ticks, delta_app, delta_render,
+                pages_before, pages_after);
+    }
+    g_steady_allocs += delta;
+    g_steady_app_allocs += delta_app;
+    g_steady_render_allocs += delta_render;
+    if (delta > 0) {
         g_steady_alloc_ticks++;
     }
     g_steady_ticks++;
@@ -154,11 +184,22 @@ static void steady_monitor_tick(void)
 
 static void steady_report(void)
 {
-    /* stderr: golden.sh captures it per scene and gates on it. */
+    /* Gate self-test seam (leg 31): DP_TEST_SUPPRESS_MARKER=<screen name>
+     * suppresses the marker line for that scene so the mandatory-marker
+     * check in golden.sh can be proven to fire. Never set in a normal run. */
+    const char *sup = getenv("DP_TEST_SUPPRESS_MARKER");
+    if (sup && g_shot_screen && strcmp(sup, g_shot_screen) == 0) {
+        fprintf(stderr, "alloc report suppressed by DP_TEST_SUPPRESS_MARKER\n");
+        return;
+    }
+    /* stderr: golden.sh captures it per scene and gates on it. The marker
+     * line is mandatory — its absence is a gate failure, not a pass. */
     fprintf(stderr, "[frame-allocs] steady-state allocs=%u (steady ticks=%u, "
-            "alloc ticks=%u, first-visit lazy ticks=%u)\n",
+            "alloc ticks=%u, first-visit lazy ticks=%u) app_allocs=%u render_allocs=%u\n",
             (unsigned)g_steady_allocs, (unsigned)g_steady_ticks,
-            (unsigned)g_steady_alloc_ticks, (unsigned)g_first_visit_ticks);
+            (unsigned)g_steady_alloc_ticks, (unsigned)g_first_visit_ticks,
+            (unsigned)g_steady_app_allocs,
+            (unsigned)g_steady_render_allocs);
 }
 
 static void sleep_ms(long ms)
@@ -946,6 +987,7 @@ int main(int argc, char **argv)
          * The monitor arms right before the first injected key — every
          * tick from there on counts, including input-injection ticks. */
         settle(frames);
+        g_shot_screen = screen;
         steady_arm();
 
         if (screen) {

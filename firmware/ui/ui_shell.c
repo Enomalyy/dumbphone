@@ -27,6 +27,7 @@
 
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
+#include "model/dp_mem_budget.h"  /* frame-alloc telemetry (the gate) */
 #include "model/contacts.h"   /* a shortcut that calls reads the book (#23)    */
 #include "model/call_log.h"    /* the call history (#46)                             */
 #include "model/messages.h"   /* ui_msg_set_clock: a frozen run stamps the seed */
@@ -2123,7 +2124,12 @@ void ui_shell_run_iteration(void)
         }
     }
 
+    /* The render call is bracketed so the frame-alloc gate can separate
+     * app/widget mutations (must be zero in steady state) from LVGL's own
+     * render-time draw allocations (the measured, per-scene exception). */
+    dp_mem_enter_render();
     lv_timer_handler();
+    dp_mem_exit_render();
 }
 
 int ui_shell_battery_pct(void)

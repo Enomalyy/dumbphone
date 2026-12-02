@@ -351,24 +351,22 @@ lv_obj_t *ui_wallpaper_attach(lv_obj_t *home_root)
 {
     if (!home_root) return NULL;
     ensure_canvas(home_root);
+    /* Show the canvas again: reuse keeps the buffer alive, so the caller is
+     * responsible for the frame being current. */
+    if (g_canvas) lv_obj_clear_flag(g_canvas, LV_OBJ_FLAG_HIDDEN);
     return g_canvas;
 }
 
-/* Drop the canvas and its buffer (HOME switching back to NONE). Without this
- * the last drawn frame stayed in the tree behind the motif and the 8-bit-per-
- * pixel buffer stayed allocated for the life of the app. Idempotent. */
-void ui_wallpaper_detach(void)
+/* Hide the canvas without freeing it (HOME switching back to NONE). The
+ * canvas and its RGB565 buffer are reused across NONE <-> design toggles, so
+ * a steady-state wrap costs zero allocations — the 267 KB buffer lives for
+ * HOME's lifetime once created, instead of being torn down and re-created on
+ * every toggle. The motif (drawn behind it) is what takes the slot again. */
+void ui_wallpaper_hide(void)
 {
     if (g_canvas) {
-        lv_obj_del(g_canvas);
-        g_canvas = NULL;
+        lv_obj_add_flag(g_canvas, LV_OBJ_FLAG_HIDDEN);
     }
-    if (g_buf) {
-        dp_mem_free(g_buf);
-        g_buf = NULL;
-    }
-    g_buf_w = 0;
-    g_buf_h = 0;
 }
 
 static void fill_u16_span(uint16_t *dst, int n, uint16_t val)

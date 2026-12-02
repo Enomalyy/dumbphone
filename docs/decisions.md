@@ -787,3 +787,61 @@ amending `docs/roadmap-v1.md` (still `540,672 B` in lines ~101 and ~125), and `d
   `docs/constraints.json` (Rule 3), not to a hardcoded number.
 
 **Cost of reversal:** low — re-checking depends on one measured value and one documentation edit.
+
+## 32. The frame-alloc gate measures two things per scene, and judges every pass (2/12, audit B3 + M5-R2)
+
+The round-2 audit (`docs/audits/phase1-audit-round2-2026-12-01-carbon.md`, **B3**) proved the Phase 1 gate was
+decorative: a planted `lv_malloc(64)` in `rebuild_rows()` and in `build_chain()` both passed all 151 scenes, a scene
+that printed no `[frame-allocs]` line passed silently (`if [ -n "$steady" ]`), and a two-pass render was judged on
+`tail -1` only. **M5-R2** is the governance half: `docs/roadmap-v1.md` still demanded `steady_state_max_frame_allocs: 0`
+and a global `dp_mem_frame_allocs() == 0`, while `docs/constraints.json` had already ratcheted to per-scene totals with
+no decision record. Both are closed here.
+
+**What is measured.** Every tracked allocation is classified by *call context*, not by subsys tag:
+
+- **render** — made inside the LVGL render call. `ui_shell_run_iteration()` brackets `lv_timer_handler()` with
+  `dp_mem_enter_render()`/`dp_mem_exit_render()`, and the four vendor classes that also allocate outside it
+  (tiny_ttf glyph fills, `lv_label_refr_text` measurement, object-local and shared style prop-array growth) are
+  bracketed by `vendor/local-patches/*.patch`, applied by `just patch-local-lvgl`. That is the *complete* deviation
+  from the pinned LVGL v9.4.0 tree — nothing else in `vendor/` differs, and `vendor/` itself stays gitignored.
+- **app** — everything else. This is the contract: app-side steady-state allocations are the leak class the gate
+  exists to catch, and LVGL's draw-time churn must never be able to hide one (or to be mistaken for one).
+
+**Why per-scene, not one global zero.** LVGL's own draw-time allocation is not zero and never will be: a scene's
+first paint fills the glyph cache and grows style prop arrays. Those numbers move per scene (59 → 3,132 at this HEAD)
+and are bounded per scene in `steady_state_max_frame_allocs_by_scene`. The app side is the honest zero: 94 of the
+151 scenes measure **exactly 0** app allocations across every steady tick and must stay there. The other 57 change
+label text or grow a list on a steady tick (a sidebar open, a typing echo, a slider caption, a settings list reaching
+its 33rd row), and
+`lv_label_set_text` always re-copies into a fresh buffer, so they carry a numbered app ceiling in
+`steady_state_max_app_allocs_by_scene` — the number of text writes the scene legitimately performs, nothing more.
+The alternative (a global `== 0`) is not met at this HEAD by any honest measurement, and the previous gate only
+passed because it armed after the injected input and looked at idle ticks.
+
+**What is excluded, and only this.** Two things, both page *construction*: the tick that builds a first-visit lazy
+page (`ui_shell_built_page_count()` rises across it), and boot ticks (excluded by the arm point, which is the
+one-time-init boundary). **The tick immediately after a build is measured** — the audit found the old
+`g_just_built_page` grace hiding ~500 allocations on `Tick T+1`. Every render pass of a scene is judged, not the last
+one, and the marker line is mandatory: a scene that prints none, or a malformed one, fails naming the scene.
+
+**How to tighten, and how not to.** The app table is a ratchet, not a budget: the target is 0 everywhere. The path to
+it is to stop the text-write allocation itself — a fixed-size per-label text pool (or `lv_label_set_text_static`
+against a stable buffer) so a text change stops allocating — then move each scene that reaches 0 to 0 in the
+`docs/constraints.json` table, in the commit that proves it (Rule 3). Raising a number requires the same proof.
+`DP_ALLOC_BASELINE=1 ./golden.sh check` re-derives the table (it judges nothing and writes nothing), and
+`DP_APP_ALLOC_TRACE=1` names every steady-state app allocation with a resolved backtrace.
+
+**Rejected:** (d) pre-creating every `MENU_MAX_ITEMS` (33) row slot at list build time to keep the 10 settings/menu
+scenes at an app count of `0`: it is the obvious fix and it works on the app side, but it costs ~1 MB of LVGL live
+widget memory — `test_mem_budget_and_font_lru` measured 1,651,790 B against the 614,400 B ceiling (592,832 B with the
+pre-create removed). Budgets are not opinions, so the 10 scenes carry a 70-allocation ceiling instead, and the real
+fix stays the bounded row pool (`decisions.md` §30).
+(a) keeping a single global `== 0` and letting the gate stay red — it would have blocked every later
+phase on a number the tree cannot honestly meet; (b) exempting input ticks — that is exactly what B3 attacked;
+(c) counting only `dp_mem_frame_allocs()` and treating render churn as app churn — it makes a 2-allocation app leak
+invisible inside a 1,000-allocation render scene, which is the original defect.
+
+**Cost of reversal:** low for the code (one counter split in `dp_mem_budget.c`, one bracket in `ui_shell.c`, one
+table in `docs/constraints.json`), high for the vendor story — removing the bracket patches means the split must be
+re-derived another way, and re-tagging LVGL invalidates all four patch files. Reversing the *table* alone is cheap:
+it is generated by `DP_ALLOC_BASELINE=1 ./golden.sh check`.

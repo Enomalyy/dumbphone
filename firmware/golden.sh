@@ -28,14 +28,24 @@
 # The steady-state allocation contract (Phase 1, item 3): every scene is also
 # checked for steady-state frame allocations. The render binary prints a
 # machine-readable `[frame-allocs] steady-state allocs=N (steady ticks=S,
-# alloc ticks=T, first-visit lazy ticks=V)` line on stderr and every tick
-# that is neither a first-visit lazy-build tick nor the one tick presenting
-# a freshly built page must count toward it. The per-scene ceiling lives in
-# docs/constraints.json ("steady_state_max_frame_allocs_by_scene") — a scene
-# that exceeds its ceiling, or that is missing from the table, fails the
-# gate with the count + ceiling in its message, not with a bare "render
-# failed". The render below is therefore doubly checked — pixels against
-# the committed frame AND allocation against the per-scene ceiling.
+# alloc ticks=T, first-visit lazy ticks=V) app_allocs=A render_allocs=R` line
+# on stderr, once per render pass (two renders in one invocation produce one
+# line per pass). Every tick that is not a first-visit lazy-build tick and
+# not the scene's one-time show tick counts toward the totals. app_allocs is
+# judged against its own per-scene table (steady_state_max_app_allocs_by_scene):
+# 0 wherever the scene's steady state is a still frame — the contract that
+# catches any per-refresh lv_malloc — and the scene's legitimate text/list
+# writes otherwise (decisions.md §32). The total is judged against
+# the per-scene ceiling in docs/constraints.json
+# ("steady_state_max_frame_allocs_by_scene"), which exists to cap LVGL's own
+# render-time allocation classes (draw tasks, glyph cache fills, bidi text
+# shaping) — those move per scene and are not zero. A scene that exceeds its
+# total ceiling, or exceeds its app ceiling, or is missing from either table,
+# or prints no marker line, fails the gate with the counts in its
+# message, not with a bare "render failed". Every pass is judged, not just
+# the last — a two-pass render cannot hide a regression behind its tail. The
+# render below is therefore doubly checked — pixels against the committed
+# frame AND allocations against the contracts.
 #
 # `check` never touches ../screenshots/ — renders go to a temp dir. It also
 # fails if a committed frame has no recipe here (except the documented
@@ -94,15 +104,25 @@ n=${#frames[@]}
 # "steady_state_max_frame_allocs_by_scene") — loaded once, keyed by scene
 # name. A scene missing from this table fails the gate.
 declare -A ceilings=()
-while IFS=$'\x01' read -r k v; do
+declare -A app_ceilings=()
+while IFS=$'\x01' read -r k v a; do
     ceilings["$k"]="$v"
+    app_ceilings["$k"]="$a"
 done < <(python3 - "$FW_DIR/../docs/constraints.json" <<'PY'
 import json, sys
 cons = json.load(open(sys.argv[1]))
-for k, v in cons.get('steady_state_max_frame_allocs_by_scene', {}).get('value', {}).items():
-    print(f"{k}\x01{v}")
+tot = cons.get('steady_state_max_frame_allocs_by_scene', {}).get('value', {})
+app = cons.get('steady_state_max_app_allocs_by_scene', {}).get('value', {})
+for k, v in tot.items():
+    print(f"{k}\x01{v}\x01{app.get(k, 'MISSING')}")
 PY
 )
+
+# Baseline mode (DP_ALLOC_BASELINE=1): print every scene's measured app /
+# total / render counts instead of judging them. This is how the per-scene
+# tables in docs/constraints.json are re-derived after a deliberate change;
+# it never rewrites a file, and it is not part of the gate.
+BASELINE=${DP_ALLOC_BASELINE:-}
 
 # Seed every render with its own store and the pinned chat data (see the
 # header): a recipe that names no --data is rendered from the sample fixture.
@@ -150,27 +170,68 @@ for ((i = 0; i < n; i++)); do
     ref="$SHOTS/$frame.png"
     ppm="$tmp/f$i.ppm"
 
-    # The machine-readable steady-state line, if the binary printed one.
+    # The machine-readable steady-state lines, if the binary printed them.
     # The per-scene ceiling (docs/constraints.json,
-    # steady_state_max_frame_allocs_by_scene) is the hard contract: the
-    # scene must not allocate more than its ceiling-or-zero, and the scene
-    # must be in the table.
-    steady=""
-    if [ -f "$tmp/err-$i" ]; then
-        steady=$(grep -o '\[frame-allocs\] steady-state allocs=[0-9]*' "$tmp/err-$i" | tail -1 | sed 's/.*=//')
+    # steady_state_max_frame_allocs_by_scene) is the hard contract on the
+    # TOTAL, and app_allocs must be 0 (render-side allocations are
+    # judged by the ceiling, app-side mutations by exact zero). The marker
+    # line is MANDATORY — a scene that prints none, or prints a malformed
+    # one, fails the gate naming the scene. Every pass is judged, not just
+    # the last: a two-pass render emits its own line(s) per pass and each
+    # must pass (a suppressed or lie in one pass must not hide behind the
+    # tail).
+    if [ ! -f "$tmp/err-$i" ] || [ -z "$(grep -o '\[frame-allocs\]' "$tmp/err-$i" 2>/dev/null)" ]; then
+        echo "FAIL $frame: no [frame-allocs] line — steady-state report missing (or stdout captured)" >&2
+        fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(frame-allocs-missing)"
+        continue
     fi
-    if [ -n "$steady" ]; then
+    pass_fail=0
+    pass_num=0
+    while IFS= read -r line; do
+        pass_num=$((pass_num + 1))
+        local_steady=$(sed -n 's/.*steady-state allocs=\([0-9]*\).*/\1/p' <<<"$line")
+        local_app=$(sed -n 's/.*app_allocs=\([0-9]*\).*/\1/p' <<<"$line")
+        local_render=$(sed -n 's/.*render_allocs=\([0-9]*\).*/\1/p' <<<"$line")
+        if [ -z "$local_steady" ] || [ -z "$local_app" ]; then
+            echo "FAIL $frame: malformed [frame-allocs] line (pass $pass_num): $line" >&2
+            pass_fail=1
+            continue
+        fi
         ceiling=${ceilings[$frame]:-MISSING}
         if [ "$ceiling" = "MISSING" ]; then
-            echo "FAIL $frame: steady-state allocs=$steady — no ceiling in docs/constraints.json (steady_state_max_frame_allocs_by_scene)" >&2
-            fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(frame-allocs)"
+            echo "FAIL $frame: steady-state allocs=$local_steady — no ceiling in docs/constraints.json (steady_state_max_frame_allocs_by_scene)" >&2
+            pass_fail=1
             continue
         fi
-        if [ "$steady" -gt "$ceiling" ]; then
-            echo "FAIL $frame: steady-state allocs=$steady exceeds ceiling=$ceiling (steady_state_max_frame_allocs_by_scene)" >&2
-            fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(frame-allocs)"
+        if [ "$local_steady" -gt "$ceiling" ]; then
+            echo "FAIL $frame: steady-state allocs=$local_steady exceeds ceiling=$ceiling (steady_state_max_frame_allocs_by_scene) [pass $pass_num]" >&2
+            pass_fail=1
             continue
         fi
+        app_ceiling=${app_ceilings[$frame]:-MISSING}
+        if [ -n "$BASELINE" ]; then
+            echo "BASELINE $frame app=$local_app total=$local_steady render=$local_render"
+        elif [ "$app_ceiling" = "MISSING" ]; then
+            echo "FAIL $frame: app_allocs=$local_app — no ceiling in docs/constraints.json (steady_state_max_app_allocs_by_scene)" >&2
+            pass_fail=1
+            continue
+        elif [ "$local_app" -gt "$app_ceiling" ]; then
+            if [ "$app_ceiling" = "0" ]; then
+                echo "FAIL $frame: app_allocs=$local_app — steady-state app allocations must be 0 [pass $pass_num]" >&2
+            else
+                echo "FAIL $frame: app_allocs=$local_app exceeds app ceiling=$app_ceiling (steady_state_max_app_allocs_by_scene) [pass $pass_num]" >&2
+            fi
+            pass_fail=1
+            continue
+        fi
+        if [ -z "$local_render" ]; then
+            echo "FAIL $frame: malformed [frame-allocs] line (missing render_allocs): $line" >&2
+            pass_fail=1
+        fi
+    done < <(grep -o '\[frame-allocs\].*' "$tmp/err-$i")
+    if [ "$pass_fail" -gt 0 ]; then
+        fail=$((fail + 1)); failed_scenes="$failed_scenes $frame(frame-allocs)"
+        continue
     fi
 
     if [ -f "$tmp/fail-$i" ] || [ ! -f "$ppm" ]; then

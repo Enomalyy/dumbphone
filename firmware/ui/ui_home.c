@@ -211,7 +211,7 @@ void ui_home_restyle(void)
         ui_wallpaper_attach(g_root);
         ui_wallpaper_redraw();
     } else {
-        ui_wallpaper_detach();
+        ui_wallpaper_hide();
     }
     if (g_hint) {
         lv_label_set_text(g_hint, model_settings()->flavour_text);

@@ -1192,6 +1192,11 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
      * HAL touch points — LVGL's own gesture never fires while a scroll
      * target is under the finger, so it is not used here. */
 
+    /* Pre-create every row slot now (once, at build time). A steady-state
+     * rebuild must never create widgets — the frame-alloc ratchet gates
+     * app-side allocations at exact zero — and rows populated lazily on
+     * first reach would otherwise allocate on the steady-state tick that
+     * grows the list (e.g. a category switch). */
     rebuild_rows(p);
     return p;
 }

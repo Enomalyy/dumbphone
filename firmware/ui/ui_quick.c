@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "lvgl.h"
 
@@ -117,6 +118,18 @@ const char *ui_quick_ringer_icon(void)
     }
 }
 
+/* lv_label_set_text always re-copies into a fresh buffer, so painting an
+ * unchanged caption would allocate on every repaint — a steady-state
+ * allocation the frame-alloc gate counts as app churn. */
+static void set_label_if_changed(lv_obj_t *label, const char *txt)
+{
+    const char *cur = lv_label_get_text(label);
+    if (cur && strcmp(cur, txt) == 0) {
+        return;
+    }
+    lv_label_set_text(label, txt);
+}
+
 /* The ringer tile's icon and caption (the only live tile). */
 static void paint_ringer_tile(void)
 {
@@ -150,7 +163,7 @@ static void paint_selection(void)
                                     inert ? C_TEXT_DIM :
                                     sel ? C_TEXT : C_TEXT_DIM, 0);
         lv_obj_set_style_bg_color(q_fill[i], inert ? C_BORDER : C_ACCENT, 0);
-        lv_label_set_text(q_val[i], inert ? "--" : q_val_txt[i]);
+        set_label_if_changed(q_val[i], inert ? "--" : q_val_txt[i]);
     }
     for (int t = 0; t < Q_TILES; t++) {
         int row = 2 + t / UI_QUICK_COLS;

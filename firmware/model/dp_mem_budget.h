@@ -71,10 +71,35 @@ uint32_t dp_mem_peak_bytes_subsys(dp_mem_subsys_t subsys);
 uint32_t dp_mem_total_live_bytes(void);
 uint32_t dp_mem_total_peak_bytes(void);
 
-/* Frame accounting: allocation events since the last reset. */
+/* Frame accounting: allocation events since the last reset.
+ *
+ * dp_mem_frame_allocs() counts every tracked allocation since the last
+ * reset. The gate splits the count by call context (not subsys tag), so the
+ * per-scene ceiling is the TOTAL while the app-side gate is the per-tick
+ * count outside the render call:
+ *
+ *   app    — any tracked allocation outside the render call
+ *            (dp_mem_enter_render / dp_mem_exit_render, wrapped around the
+ *            lv_timer_handler tick in ui/ui_shell.c). Steady-state app
+ *            mutations must be ZERO. This is the gate the audit demanded.
+ *   render — any tracked allocation made inside the render call, including
+ *            LVGL's own widget bookkeeping made under the local LVGL patch
+ *            set in vendor/local-patches (label text-set, style prop-array
+ *            growth, timer lists, transition lists, glyph-cache fills).
+ *            Counted in the totals; judged against the per-scene ceilings.
+ *
+ * A vendor path edit that is NOT in vendor/local-patches is a red flag:
+ * the vendor tree is a pinned copy re-fetched by `just vendor`, so every
+ * deviation from the pin is an explicit file in vendor/local-patches. */
 void dp_mem_reset_frame_allocs(void);
 uint32_t dp_mem_frame_allocs(void);
 uint32_t dp_mem_total_frame_allocs(void);
+uint32_t dp_mem_frame_allocs_app(void);
+uint32_t dp_mem_frame_allocs_render(void);
+void dp_mem_enter_render(void);
+void dp_mem_app_trace_arm(int on);
+void dp_mem_exit_render(void);
+
 
 #ifdef __cplusplus
 }

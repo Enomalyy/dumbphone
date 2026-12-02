@@ -15,6 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(ESP_PLATFORM) && !defined(__EMSCRIPTEN__)
+#include <execinfo.h>   /* backtrace: the host-only [app-alloc] trace */
+#endif
 
 #if defined(ESP_PLATFORM)
 #include "esp_heap_caps.h"   /* heap_caps_malloc: the region is real on chip */
@@ -65,10 +68,31 @@ static uint32_t total_live;      /* bytes, both regions, headers excluded */
 static uint32_t total_peak;      /* true simultaneous peak, not sum of peaks */
 static uint32_t frame_allocs;
 static uint32_t total_frame_allocs;
+static uint32_t frame_allocs_app;
+static uint32_t frame_allocs_render;
 static uint32_t blocks_live;
 
+/* >0 while a call is inside the LVGL render call (lv_timer_handler). Set
+ * on the same thread that allocates; track_alloc is mutex-protected, so a
+ * plain int is fine. */
+static int g_render_depth;
 /* ALWAYSINTERNAL=256: untagged <= 256 B is internal SRAM, larger is PSRAM. */
 #define UNTAGGED_INTERNAL_SRAM_THRESHOLD 256u
+
+/* Opt-in diagnostic: with DP_APP_ALLOC_TRACE=1 every app-side (non-render)
+ * allocation prints its subsys tag, payload size and the two callers above
+ * this module, so a scene that trips the app_allocs==0 gate names the code
+ * that allocated. Off by default — the gate output stays one line. */
+static int app_trace_armed;
+uint32_t dp_mem_trace_tick;
+void dp_mem_app_trace_arm(int on)
+{
+    app_trace_armed = (on && getenv("DP_APP_ALLOC_TRACE")) ? 1 : 0;
+}
+static int app_trace_on(void)
+{
+    return app_trace_armed;
+}
 
 static void track_alloc(dp_mem_region_t region, dp_mem_subsys_t subsys, size_t size)
 {
@@ -81,7 +105,22 @@ static void track_alloc(dp_mem_region_t region, dp_mem_subsys_t subsys, size_t s
     if (total_live > total_peak) total_peak = total_live;
     frame_allocs++;
     total_frame_allocs++;
+    if (g_render_depth > 0) frame_allocs_render++;
+    else frame_allocs_app++;
+    int trace = (g_render_depth == 0 && app_trace_on());
     COUNTERS_UNLOCK();
+    if (trace) {
+        fprintf(stderr, "[app-alloc] tick=%u subsys=%d size=%zu",
+                (unsigned)dp_mem_trace_tick, (int)subsys, size);
+#if !defined(ESP_PLATFORM) && !defined(__EMSCRIPTEN__)
+        void *bt[12];
+        int nbt = backtrace(bt, 12);
+        for (int i = 2; i < nbt; i++) fprintf(stderr, " p%d=%p", i, bt[i]);
+        fprintf(stderr, "\n");
+#else
+        fprintf(stderr, "\n");
+#endif
+    }
 }
 
 static void track_free(dp_mem_region_t region, dp_mem_subsys_t subsys, size_t size)
@@ -121,9 +160,6 @@ static void *region_alloc(size_t total, dp_mem_region_t region)
 static void *tracked_malloc(size_t size, dp_mem_region_t region, dp_mem_subsys_t subsys)
 {
     if (size == 0) size = 1;
-    if (getenv("DP_MEM_DEBUG")) {
-        fprintf(stderr, "[alloc] subsys=%d size=%zu\n", (int)subsys, size);
-    }
     size_t total = sizeof(rec_hdr_t) + size;
     void *raw = region_alloc(total, region);
     if (!raw) return NULL;
@@ -300,6 +336,8 @@ void dp_mem_reset_frame_allocs(void)
 {
     COUNTERS_LOCK();
     frame_allocs = 0;
+    frame_allocs_app = 0;
+    frame_allocs_render = 0;
     COUNTERS_UNLOCK();
 }
 
@@ -309,6 +347,36 @@ uint32_t dp_mem_frame_allocs(void)
     uint32_t v = frame_allocs;
     COUNTERS_UNLOCK();
     return v;
+}
+
+uint32_t dp_mem_frame_allocs_app(void)
+{
+    COUNTERS_LOCK();
+    uint32_t v = frame_allocs_app;
+    COUNTERS_UNLOCK();
+    return v;
+}
+
+uint32_t dp_mem_frame_allocs_render(void)
+{
+    COUNTERS_LOCK();
+    uint32_t v = frame_allocs_render;
+    COUNTERS_UNLOCK();
+    return v;
+}
+
+void dp_mem_enter_render(void)
+{
+    COUNTERS_LOCK();
+    g_render_depth++;
+    COUNTERS_UNLOCK();
+}
+
+void dp_mem_exit_render(void)
+{
+    COUNTERS_LOCK();
+    if (g_render_depth > 0) g_render_depth--;
+    COUNTERS_UNLOCK();
 }
 
 uint32_t dp_mem_total_frame_allocs(void)

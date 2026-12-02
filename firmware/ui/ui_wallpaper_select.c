@@ -188,6 +188,11 @@ lv_obj_t *ui_wallpaper_select_build(lv_obj_t *parent)
             lv_obj_add_event_cb(g_arrow[i], arrow_tap_cb, LV_EVENT_RELEASED,
                                 (void *)(intptr_t)(i == 0 ? -1 : 1));
         }
+        /* One-time page init: create the HOME canvas in this build tick (the
+         * excluded lazy-build push tick), not in a steady-state key tick on
+         * the first design preview. Hidden until a design is previewed. */
+        ui_wallpaper_attach(home);
+        ui_wallpaper_hide();
         lv_obj_add_flag(g_overlay, LV_OBJ_FLAG_HIDDEN);
     }
     return root;
