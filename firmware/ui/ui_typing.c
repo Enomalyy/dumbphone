@@ -90,7 +90,11 @@ const t9_dict_t *ui_typing_dict(void)
 void ui_typing_set_dict(const t9_dict_t *dict)
 {
     g_dict_p = dict;
-    g_dict_lang = dict ? model_settings()->keyboard_lang : -1;
+    /* A bound dictionary speaks for its own language (the blob's header),
+     * not for whatever the settings happen to say: the drop check in
+     * ui_typing_apply_language() compares the two, and a Latin blob kept
+     * past a Hebrew toggle would be served to the wrong script. */
+    g_dict_lang = dict ? dict->lang : -1;
     if (!dict) {
         g_tried_label[0] = '\0';
     }

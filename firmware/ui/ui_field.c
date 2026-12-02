@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "ui_input.h"   /* UI_LONG_PRESS_MS */
+#include "ui_typing.h"  /* the phone's one engine/dictionary seam */
 
 /* NOTHING here may call an LVGL function. The view lives in
  * ui_field_view.c; keeping this translation unit free of widget code is
@@ -342,7 +343,17 @@ static void query(ui_field_t *f)
         }
         return;
     }
-    int total = t9_candidates_page(f->engine, f->dict, f->digits, 0,
+    /* Re-resolve the dictionary on every query. The pages that type
+     * through the shared engine (compose, search, dial, flavour, lab)
+     * must see whatever ui_typing serves for the CURRENT language —
+     * the cached f->dict at init goes stale the moment the language
+     * toggles, and t9.c refuses a mismatched dictionary. Standalone
+     * fields (tests) keep the dict their caller handed in. */
+    const t9_dict_t *dict = f->dict;
+    if (f->engine == ui_typing_engine()) {
+        dict = ui_typing_dict();
+    }
+    int total = t9_candidates_page(f->engine, dict, f->digits, 0,
                                    f->cand, UI_FIELD_CAND);
     if (total < 0) {
         total = 0;

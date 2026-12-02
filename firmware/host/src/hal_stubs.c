@@ -55,18 +55,42 @@
 /* The backing path of a known partition. An env override exists for one
  * purpose: golden.sh pins the rendered fixture (t9_sample.base) so the
  * committed frames stay reproducible from a clean clone — the machine's
- * own real blob (or a missing one) must never leak into the gate. The
- * browser builds the same image; it has no env, so it always uses the
- * compiled-in default (the preloaded MEMFS path). */
+ * own real blob (or a missing one) must never leak into the gate.
+ *
+ * On the host (native build only), a missing real blob falls back to the
+ * small sample blob the `t9-sample` recipe builds — per language, so a
+ * language toggle never strands the field: the mapper serves the fixture
+ * of the CURRENT language, not a boot-time binding. golden.sh's env pin
+ * wins over this fallback. Under Emscripten the path is the preloaded
+ * MEMFS path and stays absent-if-not-preloaded (web/build.sh fails loudly
+ * instead of shipping that). */
 static const char *partition_path(const char *label)
 {
     if (strcmp(label, "t9_dict") == 0) {
         const char *v = getenv("DP_DICT_EN_PATH");
-        return (v && *v) ? v : T9_DICT_EN_PATH;
+        if (v && *v) {
+            return v;
+        }
+#if !defined(__EMSCRIPTEN__)
+        if (access(T9_DICT_EN_PATH, F_OK) == 0) {
+            return T9_DICT_EN_PATH;
+        }
+        return "build-host/t9_sample.base";
+#endif
+        return T9_DICT_EN_PATH;
     }
     if (strcmp(label, "t9_dict_he") == 0) {
         const char *v = getenv("DP_DICT_HE_PATH");
-        return (v && *v) ? v : T9_DICT_HE_PATH;
+        if (v && *v) {
+            return v;
+        }
+#if !defined(__EMSCRIPTEN__)
+        if (access(T9_DICT_HE_PATH, F_OK) == 0) {
+            return T9_DICT_HE_PATH;
+        }
+        return "build-host/t9_sample_he.base";
+#endif
+        return T9_DICT_HE_PATH;
     }
     return NULL;
 }

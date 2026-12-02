@@ -3050,7 +3050,6 @@ static void test_t9_dict_language_recovery(void)
     model_settings_set_keyboard_lang(MODEL_KB_LATIN);
     ui_typing_set_dict(NULL);   /* leave no dangling binding for later tests */
 }
-
 /* ------------------------------------------------------------------ */
 /* sms_pdu — the SMS PDU codec (#38's hardware-free slice).             */
 /*                                                                     */
@@ -3080,6 +3079,140 @@ static void field_type(ui_field_t *f, const char *digits, uint32_t now)
         now += 100;
     }
 }
+
+/* ── Audit M1-R2: the language toggle must reach the field ───
+ *
+ * A field built over the shared engine used to cache f->dict at init and
+ * query through it forever, so after a Latin->Hebrew->Latin round-trip the
+ * Hebrew input returned 0 hits and the peel glued Hebrew affixes onto
+ * English words ("הgood"). These tests drive the real field over the real
+ * ui_typing seam (the fixture blobs the mapper serves) and assert the two
+ * directions plus the no-mixed-script rule on the very next query.
+ */
+static bool cand_contains(const ui_field_t *f, const char *word)
+{
+    for (int i = 0; i < ui_field_ncand(f); i++) {
+        if (strcmp(f->cand[i].word, word) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool mixed_script_present(const ui_field_t *f)
+{
+    /* A candidate mixing Hebrew (any byte >= 0xC0) with Latin letters. */
+    for (int i = 0; i < ui_field_ncand(f); i++) {
+        const char *w = f->cand[i].word;
+        bool hebrew = false, latin = false;
+        for (const char *p = w; *p; p++) {
+            if ((unsigned char)*p >= 0xC0) {
+                hebrew = true;
+            } else if (*p >= 'a' && *p <= 'z') {
+                latin = true;
+            } else if (*p >= 'A' && *p <= 'Z') {
+                latin = true;
+            }
+        }
+        if (hebrew && latin) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void test_field_language_toggle_real_hits(void)
+{
+    /* The boot / post-test state: Latin, nothing bound — the mapper
+     * serves the fixture blobs of whichever language is active. */
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(NULL);
+    ui_typing_apply_language();
+
+    ui_field_t f;
+    ui_field_init(&f, ui_typing_engine(), ui_typing_dict());
+
+    field_type(&f, "4663", 1000);
+    CHECK(ui_field_ncand(&f) > 0,
+          "field-toggle: latin 4663 has candidates");
+    CHECK(cand_contains(&f, "good"),
+          "field-toggle: latin 4663 offers good");
+
+    /* Latin -> Hebrew: the same field must re-resolve the dictionary. */
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    ui_typing_apply_language();
+    ui_field_clear(&f);
+    field_type(&f, "8536", 2000);
+    CHECK(ui_field_ncand(&f) > 0,
+          "field-toggle: hebrew 8536 (שלום) hits after the toggle");
+    CHECK(cand_contains(&f, "שלום"),
+          "field-toggle: hebrew 8536 offers שלום");
+    CHECK(!mixed_script_present(&f),
+          "field-toggle: no mixed-script candidate after the toggle");
+
+    /* Hebrew -> Latin: the recovered Latin dictionary offers good again. */
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    ui_field_clear(&f);
+    field_type(&f, "4663", 3000);
+    CHECK(ui_field_ncand(&f) > 0,
+          "field-toggle: latin 4663 hits again after the second toggle");
+    CHECK(cand_contains(&f, "good"),
+          "field-toggle: latin 4663 offers good after the round-trip");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    ui_typing_set_dict(NULL);   /* leave no dangling binding for later tests */
+}
+
+static void test_field_no_mixed_script_peel(void)
+{
+    /* Hebrew engine + Latin dictionary: the exact M1-R2 peel that glued
+     * Hebrew affixes onto English words ("הgood"). The dictionary must be
+     * refused cleanly — no candidates at all, and never a mixed-script word. */
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t lat;
+    CHECK(blob && t9_dict_open(&lat, blob, len) == T9_DICT_OK,
+          "field-mixed: latin dictionary available");
+    if (!blob) {
+        return;
+    }
+    size_t hlen = 0;
+    uint8_t *hblob = t9_blob_he(&hlen);
+    t9_dict_t heb;
+    CHECK(hblob && t9_dict_open(&heb, hblob, hlen) == T9_DICT_OK,
+          "field-mixed: hebrew dictionary available");
+    if (!hblob) {
+        return;
+    }
+
+    t9_t he;
+    t9_reset(&he);
+    t9_set_language(&he, T9_LANG_HEBREW);
+    ui_field_t f;
+    ui_field_init(&f, &he, &lat);
+    field_type(&f, "34663", 1000);
+    CHECK(ui_field_ncand(&f) == 0,
+          "field-mixed: latin dict on a hebrew engine yields no candidates");
+    CHECK(!mixed_script_present(&f),
+          "field-mixed: no mixed-script candidate from the refused engine");
+    CHECK(strcmp(ui_field_word(&f), "34663") == 0,
+          "field-mixed: the word stays raw digits, never a glued word");
+
+    /* The other direction: Latin engine + Hebrew dictionary. */
+    t9_t la;
+    t9_reset(&la);
+    t9_set_language(&la, T9_LANG_LATIN);
+    ui_field_t f2;
+    ui_field_init(&f2, &la, &heb);
+    field_type(&f2, "8536", 2000);
+    CHECK(ui_field_ncand(&f2) == 0,
+          "field-mixed: hebrew dict on a latin engine yields no candidates");
+    CHECK(!mixed_script_present(&f2),
+          "field-mixed: no mixed-script candidate in the other direction");
+}
+
 
 static void test_t9_digit_letters(void)
 {
@@ -6084,6 +6217,8 @@ int main(void)
     test_flash_map_slots();
     test_t9_dict_language_switch();
     test_t9_dict_language_recovery();
+    test_field_language_toggle_real_hits();
+    test_field_no_mixed_script_peel();
     test_t9_hebrew();
     test_t9_digit_letters();
     test_field_t9();

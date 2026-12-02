@@ -49,12 +49,6 @@
 #include <unistd.h>
 
 
-/* The T9 sample blob's build-tree path (host/CMakeLists.txt defines it for
- * the desktop; the wasm build has no filesystem and simply falls back). */
-#ifndef T9_SAMPLE_PATH
-#define T9_SAMPLE_PATH "build-host/t9_sample.base"
-#endif
-
 #include "bezel.h"
 #ifndef __EMSCRIPTEN__
 #include "frame_server.h"
@@ -70,7 +64,6 @@
 #include "model/t9_dict.h"
 #include "model/transport.h"
 #include "ui/ui_field.h"
-#include "ui/ui_fieldlab.h"
 #include "ui/ui_typing.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_pages.h"
@@ -707,49 +700,21 @@ int main(int argc, char **argv)
 
     /* The T9 base dictionary (#34 P1b). Host, WASM and device all reach it
      * through hal_flash_map_ro() (the partition mapper — the simulator has
-     * no partition table, so the backing is the build's dictionary image).
-     * Only when the partition is GENUINELY ABSENT (the image was never
-     * built) does host fall back to the sample blob the build produced
-     * (`just t9-sample`, T9_SAMPLE_PATH): the field then still runs
-     * dictionary-backed, say so once, then get on with it. Missing sample
-     * blob too = the field runs overlay-only, also say so once. */
+     * no partition table, so the backing is the build's dictionary image,
+     * with a per-language sample-blob fallback on the native host when the
+     * real blob is absent). No boot-time binding of a single blob: the
+     * field re-resolves ui_typing_dict() on every query, so a language
+     * toggle never strands it on the boot language's dictionary. This
+     * block just prints the state once at boot. */
     {
         static t9_dict_t t9_dict_primary;
         const char *partition = ui_typing_partition_label();
         if (t9_dict_open_partition(&t9_dict_primary, partition) == T9_DICT_OK) {
-            ui_fieldlab_set_dict(&t9_dict_primary);
-            printf("[main] t9: %s partition, %lu words\n",
+            printf("[main] t9: %s loaded from the mapper, %lu words\n",
                    partition, (unsigned long)t9_dict_primary.word_count);
         } else {
-#if defined(__EMSCRIPTEN__)
-            printf("[main] t9: partition %s absent; the field runs overlay-only\n",
+            printf("[main] t9: %s absent; the field runs overlay-only\n",
                    partition);
-#else
-            static uint8_t *t9_sample_bytes;
-            FILE *fp = fopen(T9_SAMPLE_PATH, "rb");
-            if (fp) {
-                fseek(fp, 0, SEEK_END);
-                long sz = ftell(fp);
-                fseek(fp, 0, SEEK_SET);
-                if (sz > 0 && (t9_sample_bytes = malloc((size_t)sz)) != NULL &&
-                    fread(t9_sample_bytes, 1, (size_t)sz, fp) == (size_t)sz &&
-                    t9_dict_open(&t9_dict_primary, t9_sample_bytes,
-                                 (size_t)sz) == T9_DICT_OK) {
-                    ui_fieldlab_set_dict(&t9_dict_primary);
-                    printf("[main] t9: %s absent; sample-blob fallback, %lu words\n",
-                           partition, (unsigned long)t9_dict_primary.word_count);
-                } else {
-                    printf("[main] t9: %s absent and the sample blob at %s is "
-                           "not a dictionary\n",
-                           partition, T9_SAMPLE_PATH);
-                }
-                fclose(fp);
-            } else {
-                printf("[main] t9: partition %s absent and no sample blob "
-                       "(run `just t9-sample`); the field runs overlay-only\n",
-                       partition);
-            }
-#endif
         }
     }
 

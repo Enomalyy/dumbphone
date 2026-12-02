@@ -537,10 +537,23 @@ static DP_BIG_BSS t9_cand_t g_page_buf[T9_PAGE_CAP];
 _Static_assert(sizeof(t9_cand_t) * T9_PAGE_CAP <= 16384,
               "t9 page buf budget: 256 entries must fit in 16 KB");
 
+/* A dictionary only speaks one script: if the engine's language disagrees
+ * with the dictionary's, refuse it cleanly (no hits, no peel) rather than
+ * glue Hebrew affixes onto English words. The user overlay is
+ * language-independent and is still served. */
+static bool dict_lang_matches(const t9_dict_t *d, t9_lang_t lang)
+{
+    return d && d->status == T9_DICT_OK &&
+           d->lang == (lang == T9_LANG_HEBREW ? 1u : 0u);
+}
+
 static int build_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
                             t9_cand_t *buf, int cap)
 {
     size_t len = strlen(digits);
+    if (dict && !dict_lang_matches(dict, t9->lang)) {
+        dict = NULL;
+    }
     int n = gather_dictionary(dict, digits, (int)len, buf, cap);
 
     /* User words whose key extends (or matches) the typed digits. */

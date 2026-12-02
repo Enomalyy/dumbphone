@@ -97,7 +97,12 @@ typedef struct ui_field {
 
     ui_field_mode_t mode;    /* how NEW words are typed                */
 
-    /* Caller-owned engine and base dictionary. Either may be NULL. */
+    /* Caller-owned engine and base dictionary. Either may be NULL.
+     * When f->engine IS the phone's shared engine (ui_typing_engine()),
+     * the dictionary is NOT read from here: every query re-resolves it
+     * through ui_typing_dict() so a language toggle reaches the field on
+     * the very next query (audit M1-R2). f->dict is then advisory only —
+     * it is used verbatim for standalone fields handed their own engine. */
     t9_t            *engine;
     const t9_dict_t *dict;
 

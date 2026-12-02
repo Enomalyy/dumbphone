@@ -97,7 +97,7 @@ run-desktop: build-desktop
 # ~/dev-deps/emsdk — see web/README.md for install steps). Single-threaded:
 # GitHub Pages cannot set COOP/COEP, so -pthread is off the table. Output is
 # web/dist/, a self-contained static site; publish it with web/deploy.sh.
-build-web: patch-local-lvgl
+build-web: patch-local-lvgl t9-sample
     ../web/build.sh
 
 # Harness target: headless PANEL frame (device pixels) for golden diffs.
