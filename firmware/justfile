@@ -206,6 +206,12 @@ test-host: build-desktop t9-sample
 test-waha: build-desktop
     ./build-host/test-waha
 
+# Relay server unit tests (Phase 3 item 3): the N+1 polling storm, same-second
+# and brand-new-chat message drops, ack frames, and the "ci" echo in "sent".
+# Pure Python + in-process WAHA fake — no network.
+test-relay:
+    cd .. && python3 -m pytest relay/test_relay.py -v
+
 # The real base dictionary (#34 P1a). Inputs are not in the repo (multi-MB);
 # point T9_FREQ at an OpenSubtitles frequency list:
 #   curl -sLO https://raw.githubusercontent.com/hermitdave/FrequencyWords/\
@@ -245,7 +251,7 @@ t9-dict-he:
 #
 # Warm, this is about a minute and a half. `just check-desktop-only` is the fast
 # inner loop (build + frames + tests, exactly what this used to be).
-check: build-desktop test-asan build-s3 build-web t9-sample budget-check test-qemu-boot privacy-guard static-check
+check: build-desktop test-asan build-s3 build-web t9-sample budget-check test-qemu-boot privacy-guard static-check test-relay
     ./golden.sh check
     ./build-host/test-host
     ./build-host/test-waha
