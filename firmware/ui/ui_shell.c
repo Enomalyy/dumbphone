@@ -630,6 +630,16 @@ static lv_font_t *softkey_face(void);
  */
 static void toggle_keyboard_lang(void)
 {
+    /* Flush the in-flight composition first: the field's `word` is being
+     * built under the OLD language, so it must be committed (not left
+     * standing under the new label, where the next key would mis-encode
+     * it). The commit appends the word and clears the composing state;
+     * afterwards the field view is refreshed so the committed text — not
+     * the stale in-flight composition — is what shows. */
+    if (g_typing_field) {
+        ui_field_commit_pending(g_typing_field);
+        ui_field_refresh(g_typing_field);
+    }
     uint8_t next = (model_settings()->keyboard_lang == MODEL_KB_HEBREW)
                        ? MODEL_KB_LATIN
                        : MODEL_KB_HEBREW;

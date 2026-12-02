@@ -14,7 +14,7 @@ idf_export := justfile_directory() + "/env.sh"
 # ---- ESP32-S3 target (the real device image) -----------------------------
 
 # Build for the ESP32-S3 target.
-build-s3: patch-local-lvgl
+build-s3: vendor patch-local-lvgl
     . {{idf_export}} && idf.py set-target esp32s3 && idf.py build
 
 # Boot the built image under Espressif's xtensa QEMU and stream UART.
@@ -97,7 +97,7 @@ run-desktop: build-desktop
 # ~/dev-deps/emsdk — see web/README.md for install steps). Single-threaded:
 # GitHub Pages cannot set COOP/COEP, so -pthread is off the table. Output is
 # web/dist/, a self-contained static site; publish it with web/deploy.sh.
-build-web: patch-local-lvgl t9-sample
+build-web: vendor patch-local-lvgl t9-sample
     ../web/build.sh
 
 # Harness target: headless PANEL frame (device pixels) for golden diffs.
@@ -191,6 +191,7 @@ golden-update: build-desktop t9-sample
 # tool that makes the real dictionary, so generator and engine are pinned to
 # each other.
 t9-sample:
+    @mkdir -p build-host
     python3 tools/t9_dict_build.py --freq fixtures/t9_sample_words.txt \
         --lang latin --limit 200 --out build-host/t9_sample.base
     python3 tools/t9_dict_build.py --freq fixtures/t9_sample_words_he.txt \

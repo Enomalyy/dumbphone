@@ -85,6 +85,14 @@ struct ui_field;
  * may rebuild nothing — it only sets state; the caller refreshes. */
 typedef void (*ui_field_tap_cb)(struct ui_field *f, void *user);
 
+/* The field's VIEW height changed (a ribbon appeared or collapsed, the
+ * box grew or shrank): the embedding page is told so it can re-anchor
+ * itself (composed row, header band, page layout). The callback fires
+ * from the view's sync pass, after the height lands. NULL = nobody
+ * re-anchors (the lab/demo page, which has no owner). Optional — the
+ * view always syncs itself. */
+typedef void (*ui_field_change_cb)(struct ui_field *f, void *user);
+
 /* Keyboard-language toggle (#43). A field never touches settings itself
  * (it is display-free and the caller owns the UI): the caller wires this
  * once and applies the switch. No arguments beyond the user pointer. */
@@ -145,6 +153,8 @@ typedef struct ui_field {
     bool           focused;
     ui_field_tap_cb tap_cb;      /* tap on the line (#29 focus)          */
     void           *tap_user;
+    ui_field_change_cb change_cb;   /* height changed — re-anchor hook    */
+    void           *change_user;
     const char     *placeholder; /* dim hint while empty (#29 "Search",
                                   * #25 "Type a message"); NULL = none */
 
@@ -259,11 +269,22 @@ bool ui_field_ribbon_shown(const ui_field_t *f);
  * ribbon. The page reserves exactly this (see ui_list_set_head_h). */
 int  ui_field_height(const ui_field_t *f);
 
+/* Commit the in-flight composition (the word being typed) without its
+ * trailing space; the composing state resets. Nothing is lost — call it
+ * when the field is about to change language / mode / focus. No-op when
+ * the field is idle. */
+void ui_field_commit_pending(ui_field_t *f);
+
 /* Move the view (a page re-laying out its header band). */
 void ui_field_move(ui_field_t *f, int x, int y);
 
 /* A tap on the text line (touch is the field's focus affordance, #29). */
 void ui_field_set_tap_cb(ui_field_t *f, ui_field_tap_cb cb, void *user);
+
+/* Hook for "the field's view height changed": set by the embedding page
+ * once it exists (the callback must be safe to call at any time, including
+ * from within ui_field_refresh during a built view). */
+void ui_field_set_change_cb(ui_field_t *f, ui_field_change_cb cb, void *user);
 
 /* A dim hint drawn inside the empty line ("Search", "Type a message"). The
  * caller owns the string (a literal); NULL clears it. */

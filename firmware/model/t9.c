@@ -537,10 +537,37 @@ static DP_BIG_BSS t9_cand_t g_page_buf[T9_PAGE_CAP];
 _Static_assert(sizeof(t9_cand_t) * T9_PAGE_CAP <= 16384,
               "t9 page buf budget: 256 entries must fit in 16 KB");
 
+/* A word "is Hebrew" when any of its codepoints lands in the Hebrew
+ * block (U+0590..U+05FF, covering Hebrew letters and punctuation). The
+ * user overlay is only served when the word's script matches the engine's:
+ * a Latin word typed in a Hebrew engine must not set an EXACT slot and
+ * suppress the peeled Hebrew candidates, and vice versa. */
+static bool word_is_hebrew(const char *word)
+{
+    if (!word) {
+        return false;
+    }
+    const unsigned char *p = (const unsigned char *)word;
+    size_t avail = strlen(word);
+    while (avail > 0) {
+        uint32_t cp;
+        int n = utf8_next(p, avail, &cp);
+        if (n <= 0) {
+            break;
+        }
+        if (cp >= 0x0590 && cp <= 0x05FF) {
+            return true;
+        }
+        p += n;
+        avail -= (size_t)n;
+    }
+    return false;
+}
+
 /* A dictionary only speaks one script: if the engine's language disagrees
  * with the dictionary's, refuse it cleanly (no hits, no peel) rather than
- * glue Hebrew affixes onto English words. The user overlay is
- * language-independent and is still served. */
+ * glue Hebrew affixes onto English words. The user overlay is served, but
+ * only for words whose script matches the engine (see word_is_hebrew). */
 static bool dict_lang_matches(const t9_dict_t *d, t9_lang_t lang)
 {
     return d && d->status == T9_DICT_OK &&
@@ -556,10 +583,17 @@ static int build_candidates(t9_t *t9, const t9_dict_t *dict, const char *digits,
     }
     int n = gather_dictionary(dict, digits, (int)len, buf, cap);
 
-    /* User words whose key extends (or matches) the typed digits. */
+    /* User words whose key extends (or matches) the typed digits. A user
+     * word whose script disagrees with the engine is not served: the
+     * overlay must not set an EXACT slot in the wrong script and suppress
+     * the peel that would have shown a peeled word. */
+    bool want_hebrew = (t9->lang == T9_LANG_HEBREW);
     for (int i = 0; i < t9->user_n; i++) {
         const t9_user_word_t *u = &t9->user[i];
         if (u->keylen < len || strncmp(u->key, digits, len) != 0) {
+            continue;
+        }
+        if (word_is_hebrew(u->word) != want_hebrew) {
             continue;
         }
         t9_cand_t c;

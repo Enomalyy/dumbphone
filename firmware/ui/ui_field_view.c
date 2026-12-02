@@ -252,11 +252,25 @@ static int ribbon_window(const ui_field_t *f, bool *out_ind, int *out_slots)
     return w0;
 }
 
+/* Fire the height-change hook when the field's view actually grew or
+ * shrank — the embedding page re-anchors (compose row, header band). */
+static void field_fire_change(int old_h, ui_field_t *f)
+{
+    if (!f->change_cb) {
+        return;
+    }
+    int new_h = lv_obj_get_height(f->root);
+    if (new_h != old_h) {
+        f->change_cb(f, f->change_user);
+    }
+}
+
 static void field_sync(ui_field_t *f)
 {
     if (!f->root) {
         return;
     }
+    int old_h = lv_obj_get_height(f->root);
 
     char buf[UI_FIELD_TEXT_MAX + T9_CAND_WORD + 2];
     int caret_byte = 0;
@@ -407,6 +421,7 @@ static void field_sync(ui_field_t *f)
     if (f->picker) {
         paint_picker(f);
         lv_obj_set_height(f->root, ui_field_height(f));
+        field_fire_change(old_h, f);
         return;
     }
 
@@ -463,6 +478,8 @@ static void field_sync(ui_field_t *f)
             pill_apply(f, i, "", false, false, C_TEXT);
         }
     }
+
+    field_fire_change(old_h, f);
 }
 
 static void on_line_tap(lv_event_t *e)

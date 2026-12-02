@@ -227,8 +227,8 @@ field-typing            panel --screen field --key digit-4 --key digit-6 --key d
 field-prefix            panel --screen field --key digit-4 --key digit-6 --key digit-6 --data fixtures/chats.sample.json
 # No candidate at all: the raw digits stay editable and + ADD is the only pill.
 field-add               panel --screen field --key digit-9 --key digit-9 --key digit-9 --key digit-9 --data fixtures/chats.sample.json
-# HOLD # moves just this word into multi-tap: the ribbon steps aside, the mode
-# reads SPELL, and the space commits the word into the overlay.
+# HOLD # on a resolved word: the in-flight composition is committed and the
+# language flips — the ribbon collapses, the committed word stays put.
 field-hold              panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-3 --key hash --hold 600 --data fixtures/chats.sample.json
 # Backspace after a committed word deletes the space and re-hydrates 4663 (§5.3).
 field-back              panel --screen field --key digit-4 --key digit-6 --key digit-6 --key digit-0 --key back --data fixtures/chats.sample.json

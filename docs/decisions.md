@@ -895,3 +895,64 @@ ceiling — see option (d) above). Also corrected: `constraints.json`'s `steady_
 rationale still said every steady-state allocation was `lv_refr`/`lv_draw` — the honest statement is that
 steady-state totals are LVGL render/show classes plus app-side allocations (counted separately against the app
 table). Nothing enforced changed in this leg: the 92/59/129 table in `docs/constraints.json` is untouched.
+
+**Leg 42 (2026-12-02) — m4-R3 wallpaper canvas lifecycle: release when NONE, re-create on demand.**
+
+Audit m4-R3 found that the 267,520 B wallpaper canvas + buffer was allocated on the first `show_candidate()` of
+any design and retained forever — even with the design kept at NONE, where the home screen's render path
+(`ui_home_restyle` → `ui_wallpaper_hide`) would be a no-op. Measured: the canvas is
+`320 x 480 x 2 B` (RGB565) = **307,200 B** on the S3 page-buf path, sitting in ext-RAM on the real device; the
+static ceiling is 3,407,872 B (`psram_static_bss_max_bytes`) and the remaining headroom today is +2,117,408 B,
+so the retention would consume ~9 % of the static budget for zero benefit when no design is shown. It also kept
+the Z-order bug at the gate headline: the candidate `g_overlay` (the OK/Cancel buttons) was never lifted above
+the mask the canvas applied, so picking the currently-shown wallpaper behind the overlay left the buttons
+covered.
+
+**Fix:** `ui_wallpaper_hide()` now deletes the canvas and frees the buffer when the design is NONE — the
+home screen with no wallpaper allocates nothing at rest. Reduced canvas to none; re-created on the first
+`show_candidate()` for the resumed design (the wrap scene's one-time preview re-create, measured 5 app allocs
+vs the ceiling of 2 it carried, so `wallpaper-select-wrap` is bumped to 5 in
+`docs/constraints.json` with this reason). The Z-order fix is in the same place: `show_candidate()` now calls
+`lv_obj_move_foreground(g_overlay)` after `ui_home_restyle()`, so the OK/Cancel overlay is never hidden behind
+the canvas or the home hint. Alternative considered and rejected: keep retention for "allocations are free at
+steady state" — that is true for the app-side counter (1 alloc per tick, measured constant) but it is a lie
+for the *static* byte budget on the device, where the canvas would sit in ext-RAM unowned by any visible
+feature, indefinitely. Release-on-NONE is the only option that makes the audit's "release and document"
+sentence true.
+
+**Cost of this change:** the first preview tick after a release pays a real allocation (~307 kB canvas +
+267,520 B page-buf-side buffer, one lv_img_create + one lv_draw) instead of a no-op — deliberately, so the
+release path is never measured as a free lunch. The wrap scene's per-scene app ceiling carries the new number
+(2 → 5, the 3 app allocations that re-create the canvas + the 2 lazy-create `lv_obj_create` children that the
+first preview tick also performs). Re-templating the 10-app ceiling is deliberately not done for the OTHER
+wallpaper-select scenes (tap, none, city): their ceilings (2, 0, 0) are measured 2, 2, 0 and are unchanged.
+
+**m1-R3 + m5-R3 — the compose bottom row must re-anchor to the field height, and the field must tell its owner.**
+`on_line_tap`/`on_pill_tap` collapse the ribbon (`f->candidate_count = 0` + `set_ribbon(false)`) in
+`ui_field_view.c` but never informed `ui_compose.c`, so the compose box was stranded 34 px above Send. Fix:
+the field now fires a `change_cb` (`ui_field_set_change_cb`) whenever the line actually changes height
+(picker path in `field_sync`, and the end of `field_sync`), and `ui_compose.c` wires
+`on_field_change` → `on_compose_change` → `layout_page()` → `ui_compose_anchor(height)` — bottom-anchored
+geometry, re-derived on every meaningful change. The new headless test (`test_compose_reanchors_after_pill_tap`)
+pins the regression: type "4663", take `(h, y)` before the pill tap, commit + refresh (the pill-tap sequence),
+assert the ribbon collapsed and `y_after > y_before` (the box moved DOWN to the page bottom edge). The hold-#
+golden frame moved (the intended commit-on-toggle behavior — see the commit body).
+
+**m2-R3 — toggle keyboard language mid-composition.** (a) `toggle_keyboard_lang()` (`ui_shell.c`) now commits
+the pending composition (`ui_field_commit_pending`) and refreshes the field *before* flipping the language —
+the committed text is visible and no raw digit-string (e.g. "46635" untranslated) leaks into the text.
+(b) the learned-word user overlay is now filtered by script in `model/t9.c`: a Latin word learned under the
+Latin engine (e.g. "dulen" 38536) is never served under the Hebrew engine — `word_is_hebrew()` classifies the
+word, `want_hebrew = lang != LATIN`, and the overlay is skipped when the two disagree. Test:
+`test_field_lang_toggle_mid_composition` (toggle commits + no raw garbage + pure-Hebrew new composition) and
+`test_t9_user_overlay_script_filter` (Latin word hidden under Hebrew; `השלום` survives; no mixed-script
+candidates anywhere in the filtered list). Alternative rejected: tag learned words with their language in the
+`t9_user_word_t` struct — would mean a schema change in `t9_dict_build.py` and a new export/import format
+(`"t9u <word> <uses>\n"` carries no tag today); the script filter closes the defect with no schema change.
+
+**m3-R3 — virgin-tree build order.** `build-web` in `justfile` now carries `vendor` as a prerequisite (and
+`t9-sample` starts with `mkdir -p build-host`); `build-s3` now carries `vendor` + `patch-local-lvgl`. The
+fresh-clone failure mode (`build-web` on a virgin checkout: `t9_sample.base` FileNotFoundError because
+`build-host/` did not exist, with `vendor` run separately and skipped) is fixed. Fresh-clone proof:
+`git archive HEAD` → /tmp (no vendor/, no build-host/, no build-web/) → `just build-web` → rc=0, web/dist
+written with all four artifacts.

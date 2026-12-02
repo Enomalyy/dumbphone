@@ -971,6 +971,25 @@ void ui_field_set_tap_cb(ui_field_t *f, ui_field_tap_cb cb, void *user)
     }
 }
 
+void ui_field_set_change_cb(ui_field_t *f, ui_field_change_cb cb, void *user)
+{
+    if (f) {
+        f->change_cb = cb;
+        f->change_user = user;
+    }
+}
+
+/* The in-flight composition is committed (without its trailing space) and the
+ * composing state is reset — nothing typed is lost when the caller must make
+ * the field change language, mode or focus. No-op when the field is idle. */
+void ui_field_commit_pending(ui_field_t *f)
+{
+    if (!f || !f->word[0]) {
+        return;
+    }
+    commit_word(f, false);
+}
+
 void ui_field_set_placeholder(ui_field_t *f, const char *text)
 {
     if (f) {

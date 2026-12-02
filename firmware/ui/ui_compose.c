@@ -71,6 +71,7 @@ static int  g_last_h = 0;
 static bool g_mic_ok;    /* the OK press in flight is the voice note */
 static int  g_mic_press_y;
 
+static bool g_painting = false;   /* paint() is re-entered via the field's change hook */
 static void (*g_on_change)(void);   /* height moved: re-lay out the page */
 static void (*g_on_sent)(void);     /* a message was added to the thread */
 static const char *(*g_stt_src)(void);
@@ -103,6 +104,14 @@ static bool send_row_shown(void)
 static int row_y(void)
 {
     return ui_field_height(&g_field) + CMP_MIC_GAP;
+}
+
+int ui_compose_root_y(void)
+{
+    if (!g_root) {
+        return 0;
+    }
+    return (int)lv_obj_get_y(g_root);
 }
 
 int ui_compose_height(void)
@@ -180,12 +189,29 @@ static void set_label_if_changed(lv_obj_t * lbl, const char * text)
     lv_label_set_text(lbl, text);
 }
 
+static void paint(void);
+
+/* The field grew or shrank (a ribbon appeared/collapsed, a box grew or
+ * shrank): re-run the same paint() the normal path does. The change hook
+ * fires from ui_field_refresh inside paint() as well, which is why paint()
+ * carries a re-entrancy guard and this hook simply falls through then. */
+static void on_field_change(ui_field_t *f, void *user)
+{
+    (void)f;
+    (void)user;
+    if (g_painting) {
+        return;
+    }
+    paint();
+}
+
 /* Buttons and mic row follow the editor and the capture states. */
 static void paint(void)
 {
     if (!g_root) {
         return;
     }
+    g_painting = true;
 
     ui_field_refresh(&g_field);
 
@@ -235,6 +261,7 @@ static void paint(void)
             g_on_change();   /* the thread trades rows for the ribbon/mic */
         }
     }
+    g_painting = false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -632,6 +659,9 @@ void ui_compose_build(lv_obj_t *parent, int w)
         field_w = 60;
     }
     ui_field_build(&g_field, g_root, CMP_INSET_X, 0, field_w);
+    /* The ribbon collapsing/appearing on a pill tap (or a commit/cancel) must
+     * re-anchor this row — tell paint(), which fires the re-anchor. */
+    ui_field_set_change_cb(&g_field, on_field_change, NULL);
 
     /* Whisper STT: the right shoulder's touch twin, against the bar's edge. */
     int bx = CMP_INSET_X + field_w + CMP_BTN_GAP;

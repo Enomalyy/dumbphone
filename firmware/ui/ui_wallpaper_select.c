@@ -181,6 +181,12 @@ static void show_candidate(void)
         lv_label_set_text(g_name, ui_wallpaper_name(g_candidate));
     }
     ui_home_restyle();
+    /* ui_home_restyle() lifts the hint above the sheet for the preview pass;
+     * while the preview owns the screen the sheet (g_overlay) must stay on
+     * top — the hint is part of the HOME content it covers, not of the sheet. */
+    if (g_overlay) {
+        lv_obj_move_foreground(g_overlay);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -222,11 +228,10 @@ lv_obj_t *ui_wallpaper_select_build(lv_obj_t *parent)
             lv_obj_add_event_cb(g_arrow[i], arrow_tap_cb, LV_EVENT_RELEASED,
                                 (void *)(intptr_t)(i == 0 ? -1 : 1));
         }
-        /* One-time page init: create the HOME canvas in this build tick (the
-         * excluded lazy-build push tick), not in a steady-state key tick on
-         * the first design preview. Hidden until a design is previewed. */
-        ui_wallpaper_attach(home);
-        ui_wallpaper_hide();
+        /* No pre-built canvas: the first design preview creates it on demand
+         * (and it is released again while the design is NONE). The one-time
+         * attach used to run here — the m4-R3 decision dropped it, so the
+         * canvas exists only while a design is previewed. */
         lv_obj_add_flag(g_overlay, LV_OBJ_FLAG_HIDDEN);
     }
     return root;

@@ -56,6 +56,12 @@ void ui_compose_anchor(int page_h);
 /* The height the block wants right now (field line + ribbon + mic row). */
 int ui_compose_height(void);
 
+/* The vertical position of the row in its parent — the exact value the
+ * page's layout asks for (page_h - ui_compose_height()), or 0 before build.
+ * A test seam for "the compose box is re-anchored after the field view
+ * changed size" (audit m5-R3). */
+int ui_compose_root_y(void);
+
 /* Raw-key hooks of the page (ui_pages.h `key_down` / `key`). */
 bool ui_compose_key_down(hal_key_t key, uint32_t now_ms);
 bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms);

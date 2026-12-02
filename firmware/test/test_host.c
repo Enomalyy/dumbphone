@@ -49,6 +49,7 @@
 #include "ui/ui_shell.h"
 #include "ui/ui_home.h"
 #include "ui/ui_field.h"
+#include "ui/ui_field_internal.h"   /* ui_field_commit_at for the pill-tap fixture */
 #include "ui/ui_theme.h"
 #include "ui/ui_geometry.h"
 #include "ui/ui_home.h"
@@ -3217,6 +3218,98 @@ static void test_field_no_mixed_script_peel(void)
 }
 
 
+/* Audit m2-R3(a): toggling the keyboard language mid-composition must
+ * commit the in-flight composition — never leave a typed word standing
+ * under the new label (the next key then encodes the stale mix, e.g.
+ * "4663" -> 46635). Drives the same sequence the shell's toggle performs:
+ * ui_field_commit_pending() + refresh, then the language flip. */
+static void test_field_lang_toggle_mid_composition(void)
+{
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(NULL);
+    ui_typing_apply_language();
+
+    ui_field_t f;
+    ui_field_init(&f, ui_typing_engine(), ui_typing_dict());
+    field_type(&f, "4663", 1000);
+    CHECK(ui_field_word(&f)[0] != '\0', "toggle: something is composing");
+    CHECK(strcmp(ui_field_word(&f), "good") == 0,
+          "toggle: 4663 composes good");
+
+    /* The toggle's flush: commit the composition, refresh the view. */
+    ui_field_commit_pending(&f);
+    ui_field_refresh(&f);
+    CHECK(ui_field_word(&f)[0] == '\0',
+          "toggle: the in-flight composition is gone");
+    CHECK(strstr(ui_field_text(&f), "good") != NULL,
+          "toggle: the word was committed to the text");
+
+    /* Flip the language and type Hebrew on the fresh field. */
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    ui_typing_apply_language();
+    field_type(&f, "8536", 2000);
+    CHECK(strstr(ui_field_text(&f), "46635") == NULL,
+          "toggle: no raw-digit garbage (46635) survives the flip");
+    CHECK(strstr(ui_field_text(&f), "good") != NULL,
+          "toggle: the committed word survives the language flip");
+    CHECK(ui_field_word(&f)[0] != '\0',
+          "toggle: the field is composing again after the flip");
+    CHECK(mixed_script_present(&f) == false,
+          "toggle: the new composition is pure Hebrew");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    ui_typing_set_dict(NULL);
+}
+
+/* Audit m2-R3(b): the user overlay must not set an EXACT slot in an unrelated
+ * script — a Latin word "dulen" (key 38536) learned under the Latin engine
+ * must not suppress the peeled Hebrew candidates after the toggle. */
+static void test_t9_user_overlay_script_filter(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    t9_set_language(&e, T9_LANG_LATIN);
+    CHECK(t9_learn(&e, "dulen") == 0, "script-filter: Latin word learned");
+
+    /* Under the Latin engine the word serves as a candidate. */
+    t9_cand_t c[8];
+    int n = t9_candidates(&e, NULL, "38536", c, 8);
+    CHECK(find_cand(c, n, "dulen") != NULL,
+          "script-filter: Latin overlay serves dulen under Latin");
+
+    /* After the language toggle (same storage, only the engine flapped),
+     * the same storage must not serve the Latin word in Hebrew. */
+    t9_set_language(&e, T9_LANG_HEBREW);
+    size_t hlen = 0;
+    uint8_t *hblob = t9_blob_he(&hlen);
+    t9_dict_t heb;
+    CHECK(hblob && t9_dict_open(&heb, hblob, hlen) == T9_DICT_OK,
+          "script-filter: hebrew dictionary available");
+    if (!hblob) {
+        return;
+    }
+    n = t9_candidates(&e, &heb, "38536", c, 8);
+    CHECK(find_cand(c, n, "dulen") == NULL,
+          "script-filter: Hebrew engine does not serve the Latin word");
+    CHECK(find_cand(c, n, "השלום") != NULL,
+          "script-filter: the peeled Hebrew word survives");
+
+    /* No candidate in the Hebrew set mixes scripts. */
+    for (int i = 0; i < n; i++) {
+        bool hebrew = false, latin = false;
+        const char *w = c[i].word;
+        for (const char *p = w; *p; p++) {
+            if ((unsigned char)*p >= 0xC0) {
+                hebrew = true;
+            } else if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) {
+                latin = true;
+            }
+        }
+        CHECK(!(hebrew && latin), "script-filter: no mixed-script candidate");
+    }
+}
+
 static void test_t9_digit_letters(void)
 {
     char b[32];
@@ -4584,6 +4677,45 @@ static void test_conv_capture_torn_down(void)
      * draft were torn down on the way out. */
     ui_compose_tick(2000);
     CHECK(g_sent_count == 0, "conv-teardown: nothing delivers after the page leaves");
+}
+
+/* Audit m5-R3: a pill tap on the compose screen collapses the ribbon, and
+ * the compose row must re-anchor itself (the box moves to the bottom edge).
+ * The field's own view syncs — the missing half was the OWNER's re-anchor,
+ * which the field's height-change hook now drives. Asserted on the public
+ * height/position seam so the test reads the page, not the internals. */
+static void test_compose_reanchors_after_pill_tap(void)
+{
+    test_shell_ensure_init();
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+
+    ui_field_t *f = ui_compose_field();
+    CHECK(f != NULL, "compose-anchor: the field exists");
+
+    /* Type digits until the field is composing under the Latin sample dict. */
+    for (const char *p = "4663"; *p; p++) {
+        hal_key_t key = (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0'));
+        CHECK(ui_compose_key(key, 0, 1000), "compose-anchor: digit consumed");
+    }
+    CHECK(ui_field_ribbon_shown(f), "compose-anchor: the ribbon shows while composing");
+    int h_before = ui_compose_height();
+    int y_before = ui_compose_root_y();
+
+    /* The pill-tap sequence: commit the highlighted candidate and sync the
+     * view — exactly what on_pill_tap does. */
+    ui_field_commit_at(f, 0, false);
+    ui_field_refresh(f);
+
+    CHECK(!ui_field_ribbon_shown(f), "compose-anchor: the ribbon collapsed");
+    int h_after = ui_compose_height();
+    int y_after = ui_compose_root_y();
+    CHECK(h_after < h_before, "compose-anchor: the block re-measured");
+    CHECK(y_after > y_before, "compose-anchor: the box moved down to the bottom edge");
+
+    ui_compose_clear();
+    ui_shell_show_screen(UI_SCREEN_HOME);
 }
 
 /* Audit 2026-11-30 #10/#11: measure_prefix_w() must not split a multi-byte
@@ -6725,6 +6857,7 @@ int main(void)
      * checked on the fresh boot set, BEFORE any other test builds more pages. */
     test_restructure_zero_frame_allocs();
     test_compose_picker_ok();
+    test_compose_reanchors_after_pill_tap();
     test_conv_capture_torn_down();
     test_field_view_utf8_and_ribbon();
     test_compose_picker_back_and_send();
@@ -6786,6 +6919,8 @@ int main(void)
     test_field_mode_cycle();
     test_field_mode_123();
     test_field_lang_toggle();
+    test_field_lang_toggle_mid_composition();
+    test_t9_user_overlay_script_filter();
     test_field_multitap();
     test_field_punct();
     test_capture();

@@ -351,22 +351,31 @@ lv_obj_t *ui_wallpaper_attach(lv_obj_t *home_root)
 {
     if (!home_root) return NULL;
     ensure_canvas(home_root);
-    /* Show the canvas again: reuse keeps the buffer alive, so the caller is
-     * responsible for the frame being current. */
+    /* The buffer is freshly created or was reused by a prior attach —
+     * either way the caller re-draws the frame itself. */
     if (g_canvas) lv_obj_clear_flag(g_canvas, LV_OBJ_FLAG_HIDDEN);
     return g_canvas;
 }
 
-/* Hide the canvas without freeing it (HOME switching back to NONE). The
- * canvas and its RGB565 buffer are reused across NONE <-> design toggles, so
- * a steady-state wrap costs zero allocations — the 267 KB buffer lives for
- * HOME's lifetime once created, instead of being torn down and re-created on
- * every toggle. The motif (drawn behind it) is what takes the slot again. */
+/* Hide the canvas — and RELEASE it (the m4-R3 decision: the 267 KB RGB565
+ * buffer must not pin PSRAM while the design is NONE, the steady state of
+ * most boots). The canvas and its buffer are re-created on the first design
+ * preview, accepting the 2 app allocations (lv_canvas_create + dp_psram_alloc)
+ * at that moment; per-scene ceilings record the real cost. Idempotent. */
 void ui_wallpaper_hide(void)
 {
     if (g_canvas) {
-        lv_obj_add_flag(g_canvas, LV_OBJ_FLAG_HIDDEN);
+        if (lv_obj_is_valid(g_canvas)) {
+            lv_obj_del(g_canvas);
+        }
+        g_canvas = NULL;
     }
+    if (g_buf) {
+        dp_mem_free(g_buf);
+        g_buf = NULL;
+    }
+    g_buf_w = 0;
+    g_buf_h = 0;
 }
 
 static void fill_u16_span(uint16_t *dst, int n, uint16_t val)
