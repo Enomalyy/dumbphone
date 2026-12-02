@@ -31,6 +31,8 @@
 #include "ui_input.h"   /* UI_LONG_PRESS_MS: the "held" threshold */
 #include "ui_text.h"
 #include "ui_theme.h"
+#include "model/settings.h"
+#include "ui_shell.h"   /* ui_shell_go_back: the page-leave seam */
 #include "ui_typing.h"
 
 #define C_SURFACE     ui_color(UI_ROLE_SURFACE)
@@ -42,16 +44,28 @@
 #define C_ON_HL       ui_color(UI_ROLE_ON_HIGHLIGHT)
 
 /* Metrics. The bar is the field plus the Whisper STT tile against the right
- * edge; under it sits one short row that is the mic (empty field) or the send
- * tile (text in the field). 320 - 2*8 = 304 wide: the field takes
- * 304 - (44 + 4) = 256, which leaves the T9 ribbon's four pills ~57 px each —
- * wide enough for a five-letter word on one line. */
+ * edge, with a small mode chip between the field and the STT tile; under
+ * the bar sits one short row that is the mic (empty field) or the send
+ * tile (text in the field), with the Delete button at the left-hand end and
+ * the Back button at the right-hand end. The Send state shrinks to 104 px
+ * (a third of the 320-px row, for a five-letter word); the Voice-note state is
+ * unchanged (176 x 34, the hold gesture's hit area) and keeps the same y.
+ *
+ * Measured layout (320 px panel, 8 px insets, 4 px gaps):
+ *   field line: [field 196] [chip 56] [STT 44]             = 304
+ *   bottom row: [Delete 40] [Send/mic] [Back 40]           = 304
+ *     Delete:  x=8..48 · Back: x=272..312 · Send: 108..212 · Mic: 72..248
+ * The field never dips below 196 px, so the T9 ribbon keeps ~49 px pills. */
 #define CMP_INSET_X   8
 #define CMP_BTN       44
 #define CMP_BTN_GAP   4
 #define CMP_MIC_H     34
 #define CMP_MIC_W     176
+#define CMP_SEND_W    104
 #define CMP_MIC_GAP   6
+#define CMP_DEL_W     40
+#define CMP_BACK_W    40
+#define CMP_CHIP_W    56
 #define CMP_LOCK_LIFT 24   /* a swipe this far up locks the touch capture */
 #define CMP_LOCK_BOUNCE_PX 6   /* the lock's "lift a little" (#42)       */
 #define CMP_LOCK_LIFT_MS   90  /* ...and how long the lift takes          */
@@ -61,11 +75,16 @@ static lv_obj_t *g_root;
 static lv_obj_t *g_stt_btn, *g_stt_lbl;
 static lv_obj_t *g_send_btn, *g_send_lbl, *g_send_word;
 static lv_obj_t *g_mic_btn, *g_mic_icon, *g_mic_lbl;
+static lv_obj_t *g_del_btn, *g_back_btn;
+static lv_obj_t *g_del_lbl, *g_back_lbl;
+static lv_obj_t *g_chip_lbl;
+static char g_chip_buf[24];
 
 static ui_field_t  g_field;
 static ui_capture_t g_mic_cap, g_stt_cap;
 static int  g_chat = -1;
 static int  g_width;
+static int  g_field_w;
 static int  g_anchor_y = 0;
 static int  g_last_h = 0;
 static bool g_mic_ok;    /* the OK press in flight is the voice note */
@@ -206,6 +225,30 @@ static void on_field_change(ui_field_t *f, void *user)
 }
 
 /* Buttons and mic row follow the editor and the capture states. */
+
+/* The mode indicator in the field line: "<lang>/<mode>" — the phone's own
+ * state (language and mode persist across pages and reboots, #44). Hebrew
+ * is abbreviated to "עב" (Eli, 2026-12-02); the mode suffix stays. */
+static void update_chip(void)
+{
+    if (!g_chip_lbl) {
+        return;
+    }
+    /* The field's live mode is the phone's mode: persist it (the setter
+     * no-ops when unchanged). */
+    ui_field_mode_t m = ui_field_mode(&g_field);
+    if (m == UI_FIELD_MODE_ABC || m == UI_FIELD_MODE_T9 || m == UI_FIELD_MODE_123) {
+        model_settings_set_keyboard_mode(m == UI_FIELD_MODE_ABC ? MODEL_KBM_ABC
+                                         : m == UI_FIELD_MODE_123 ? MODEL_KBM_123
+                                         : MODEL_KBM_T9);
+    }
+    const char *lang = (model_settings()->keyboard_lang == MODEL_KB_HEBREW)
+                           ? "עב" : "En";
+    snprintf(g_chip_buf, sizeof g_chip_buf, "%s/%s", lang,
+             ui_field_mode_label(&g_field));
+    set_label_if_changed(g_chip_lbl, g_chip_buf);
+}
+
 static void paint(void)
 {
     if (!g_root) {
@@ -214,6 +257,20 @@ static void paint(void)
     g_painting = true;
 
     ui_field_refresh(&g_field);
+    update_chip();
+
+    /* The chip's x tracks the field width (it sits between field and STT). */
+    if (g_chip_lbl) {
+        lv_obj_set_pos(g_chip_lbl, CMP_INSET_X + g_field_w + CMP_BTN_GAP, 0);
+    }
+
+    /* Delete and Back pin to the row's ends; y follows the field height. */
+    if (g_del_btn) {
+        lv_obj_set_pos(g_del_btn, CMP_INSET_X, row_y());
+    }
+    if (g_back_btn) {
+        lv_obj_set_pos(g_back_btn, g_width - CMP_INSET_X - CMP_BACK_W, row_y());
+    }
 
     /* The mic row exists only in an empty field (Eli's rule: the mic
      * disappears once text is typed) — and while a capture it owns runs. */
@@ -232,10 +289,15 @@ static void paint(void)
         lv_obj_add_flag(g_mic_btn, LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* The bottom row's other tenant: Send, once there is something to send. */
+    /* The bottom row's other tenant: Send, once there is something to send.
+     * Send is shrunk to a third of the row (104 px) for a five-letter word;
+     * the mic keeps 176 px (its hit area is the hold gesture's). The y and
+     * the height are identical across states — the bounce animation and the
+     * press-hold depend on them. */
     if (send_row_shown()) {
         lv_obj_remove_flag(g_send_btn, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(g_send_btn, (g_width - CMP_MIC_W) / 2, row_y());
+        lv_obj_set_size(g_send_btn, CMP_SEND_W, CMP_MIC_H);
+        lv_obj_set_pos(g_send_btn, (g_width - CMP_SEND_W) / 2, row_y());
     } else {
         lv_obj_add_flag(g_send_btn, LV_OBJ_FLAG_HIDDEN);
     }
@@ -468,9 +530,85 @@ static void on_send_tap(lv_event_t *e)
     ui_compose_send(lv_tick_get());
 }
 
+/* Delete: the left-hand end of the compose row, the touch twin of the
+ * backspace shoulder (SHOULDER-L). It drives the field's own deletion path
+ * (ui_field_key's BACK branch) — no new deletion mechanism. On an empty
+ * field the field declines the key, which is a harmless no-op: Delete never
+ * leaves the page. */
+void ui_compose_delete_tap(void)
+{
+    if (!g_root) {
+        return;
+    }
+    ui_field_key(&g_field, HAL_KEY_BACK, 0, lv_tick_get());
+    paint();
+}
+
+static void on_delete_tap(lv_event_t *e)
+{
+    (void)e;
+    ui_compose_delete_tap();
+}
+
+/* Back: the right-hand end of the compose row, beside Send. The two-tap
+ * rule (Eli, 2026-12-02): the FIRST tap leaves typing/selection — it
+ * deactivates the field (the ribbon and caret hide) and keeps the draft;
+ * the SECOND tap leaves the page (ui_shell_go_back, the same funnel the
+ * right shoulder / BACK key takes). This is the NEW control's rule, NOT the
+ * existing shoulder's (which deletes while there is text). */
+void ui_compose_back_tap(void)
+{
+    if (!g_root) {
+        return;
+    }
+    if (ui_field_focused(&g_field)) {
+        ui_field_set_focus(&g_field, false);
+        ui_field_refresh(&g_field);
+        paint();
+    } else {
+        ui_shell_go_back();
+    }
+}
+
+static void on_back_tap(lv_event_t *e)
+{
+    (void)e;
+    ui_compose_back_tap();
+}
+
+/* The mode chip: tapping cycles T9 -> ABC -> 123 -> T9 (the field's own
+ * mode path, the same one the # key and the strip's mode half take). */
+static void on_chip_tap(lv_event_t *e)
+{
+    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
+        return;   /* a drag is not a tap */
+    }
+    if (!ui_field_focused(&g_field)) {
+        /* Leave the field's deactivated state by re-focusing it first: the
+         * strip and this chip are the field's faces, not the page's. */
+        ui_field_set_focus(&g_field, true);
+        ui_field_refresh(&g_field);
+        paint();
+        return;
+    }
+    ui_field_cycle_mode(&g_field);
+    ui_field_refresh(&g_field);
+    paint();
+}
+
 /* ------------------------------------------------------------------ */
 /* Keys                                                                */
 /* ------------------------------------------------------------------ */
+
+/* A key that types: digits and the field's modifiers (* and #). The
+ * deactivated-field rule below uses it. */
+static bool key_types(hal_key_t key)
+{
+    if (key >= HAL_KEY_DIGIT_0 && key <= HAL_KEY_DIGIT_9) {
+        return true;
+    }
+    return key == HAL_KEY_STAR || key == HAL_KEY_HASH;
+}
 
 bool ui_compose_key_down(hal_key_t key, uint32_t now_ms)
 {
@@ -512,6 +650,18 @@ bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 {
     if (!g_root) {
         return false;
+    }
+    /* The Back button's deactivation (#44) is a real state, not a cosmetic
+     * one: a typing key is the keypad's way back in — it re-focuses the
+     * field and falls through. Anything else hands back to the shell, so
+     * BACK leaves the page and quick-actions stay the shell's. */
+    if (!ui_field_focused(&g_field)) {
+        if (!key_types(key)) {
+            return false;
+        }
+        ui_field_set_focus(&g_field, true);
+        ui_field_refresh(&g_field);
+        paint();
     }
 
     if (key == HAL_KEY_OK && g_mic_ok) {
@@ -654,10 +804,13 @@ void ui_compose_build(lv_obj_t *parent, int w)
     ui_field_set_placeholder(&g_field, "Type a message");
     ui_field_set_picker_enabled(&g_field, true);   /* #48 picker in the bar */
 
-    int field_w = w - 2 * CMP_INSET_X - (CMP_BTN + CMP_BTN_GAP);
+    /* The mode chip sits between the field and the STT tile: the mode
+     * indicator is the face of the phone's typing state on this screen. */
+    int field_w = w - 2 * CMP_INSET_X - CMP_CHIP_W - CMP_BTN - 2 * CMP_BTN_GAP;
     if (field_w < 60) {
         field_w = 60;
     }
+    g_field_w = field_w;
     ui_field_build(&g_field, g_root, CMP_INSET_X, 0, field_w);
     /* The ribbon collapsing/appearing on a pill tap (or a commit/cancel) must
      * re-anchor this row — tell paint(), which fires the re-anchor. */
@@ -678,19 +831,59 @@ void ui_compose_build(lv_obj_t *parent, int w)
     lv_obj_add_event_cb(g_stt_btn, on_stt_released, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(g_stt_btn, on_stt_press_lost, LV_EVENT_PRESS_LOST, NULL);
 
+    /* The mode chip (the mode indicator, #44): "<lang>/<mode>" in the field
+     * line, next to the field. Tap cycles the mode (the same path the # key
+     * and the strip's mode half take). */
+    int chip_x = CMP_INSET_X + field_w + CMP_BTN_GAP;
+    g_chip_lbl = lv_label_create(g_root);
+    lv_obj_set_style_pad_all(g_chip_lbl, 0, 0);
+    lv_obj_set_size(g_chip_lbl, CMP_CHIP_W, CMP_BTN);
+    lv_obj_set_pos(g_chip_lbl, chip_x, 0);
+    lv_obj_set_style_radius(g_chip_lbl, 0, 0);
+    lv_obj_set_style_bg_opa(g_chip_lbl, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(g_chip_lbl, C_SURFACE, 0);
+    lv_obj_set_style_border_width(g_chip_lbl, 2, 0);
+    lv_obj_set_style_border_color(g_chip_lbl, C_BORDER, 0);
+    lv_obj_set_style_text_align(g_chip_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text_static(g_chip_lbl, "En/T9");
+    lv_obj_add_flag(g_chip_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(g_chip_lbl, on_chip_tap, LV_EVENT_RELEASED, NULL);
+
+    /* The Delete button: the left-hand end of the bottom row, the touch twin
+     * of the backspace shoulder. */
+    g_del_btn = mk_button(g_root, CMP_INSET_X, CMP_BTN + CMP_MIC_GAP,
+                          CMP_DEL_W, CMP_MIC_H);
+    g_del_lbl = lv_label_create(g_del_btn);
+    lv_obj_remove_flag(g_del_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(g_del_lbl, 0, 0);
+    lv_label_set_text(g_del_lbl, I_DELETE);
+    lv_obj_center(g_del_lbl);
+    lv_obj_add_event_cb(g_del_btn, on_delete_tap, LV_EVENT_RELEASED, NULL);
+
+    /* The Back button: the right-hand end of the bottom row, beside Send.
+     * Two taps: exit typing first, then leave the page (see the seam). */
+    g_back_btn = mk_button(g_root, w - CMP_INSET_X - CMP_BACK_W,
+                           CMP_BTN + CMP_MIC_GAP, CMP_BACK_W, CMP_MIC_H);
+    g_back_lbl = lv_label_create(g_back_btn);
+    lv_obj_remove_flag(g_back_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_pad_all(g_back_lbl, 0, 0);
+    lv_label_set_text(g_back_lbl, I_BACK);
+    lv_obj_center(g_back_lbl);
+    lv_obj_add_event_cb(g_back_btn, on_back_tap, LV_EVENT_RELEASED, NULL);
+
     /* Send: the bottom row's other tenant (green key's touch twin). */
-    g_send_btn = mk_button(g_root, (w - CMP_MIC_W) / 2, CMP_BTN + CMP_MIC_GAP,
-                           CMP_MIC_W, CMP_MIC_H);
+    g_send_btn = mk_button(g_root, (w - CMP_SEND_W) / 2, CMP_BTN + CMP_MIC_GAP,
+                           CMP_SEND_W, CMP_MIC_H);
     g_send_lbl = lv_label_create(g_send_btn);
     lv_obj_remove_flag(g_send_lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_pad_all(g_send_lbl, 0, 0);
     lv_label_set_text(g_send_lbl, I_SEND);
-    lv_obj_align(g_send_lbl, LV_ALIGN_LEFT_MID, 12, 0);
+    lv_obj_align(g_send_lbl, LV_ALIGN_LEFT_MID, 14, 0);
     g_send_word = lv_label_create(g_send_btn);
     lv_obj_remove_flag(g_send_word, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_pad_all(g_send_word, 0, 0);
     lv_label_set_text(g_send_word, "Send");
-    lv_obj_align(g_send_word, LV_ALIGN_LEFT_MID, 38, 0);
+    lv_obj_align(g_send_word, LV_ALIGN_LEFT_MID, 30, 0);
     lv_obj_add_event_cb(g_send_btn, on_send_tap, LV_EVENT_RELEASED, NULL);
 
     /* The voice-note button, centred under the bar (empty field only). */
@@ -740,6 +933,16 @@ void ui_compose_restyle(void)
     lv_obj_set_style_text_font(g_mic_lbl, ui_font_body_m(), 0);
     lv_obj_set_style_text_color(g_send_word, C_TEXT, 0);
     lv_obj_set_style_text_color(g_send_lbl, C_ACCENT, 0);
+
+    /* The #44 furniture: chip (the mode/language indicator), Delete and
+     * Back. Fonts: chrome for the chip (it must fit 56 px), the standard
+     * icons for Delete and Back. */
+    lv_obj_set_style_text_font(g_chip_lbl, ui_font_chrome(), 0);
+    lv_obj_set_style_text_color(g_chip_lbl, C_ACCENT, 0);
+    lv_obj_set_style_text_font(g_del_lbl, ui_font_icon_s(), 0);
+    lv_obj_set_style_text_color(g_del_lbl, C_TEXT_DIM, 0);
+    lv_obj_set_style_text_font(g_back_lbl, ui_font_icon_s(), 0);
+    lv_obj_set_style_text_color(g_back_lbl, C_TEXT, 0);
 
     paint();
 }

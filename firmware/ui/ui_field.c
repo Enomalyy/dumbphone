@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "ui_input.h"   /* UI_LONG_PRESS_MS */
+#include "model/settings.h"  /* the phone's keyboard mode (#44) */
 #include "ui_typing.h"  /* the phone's one engine/dictionary seam */
 
 /* NOTHING here may call an LVGL function. The view lives in
@@ -937,7 +938,14 @@ void ui_field_init(ui_field_t *f, t9_t *engine, const t9_dict_t *dict)
     memset(f, 0, sizeof *f);
     f->engine = engine;
     f->dict = dict;
-    f->mode = UI_FIELD_MODE_T9;
+    /* The keyboard mode is the phone's state, not the page's: every field
+     * opens in the saved mode (#44). The dial page (#22) overrides with
+     * UI_FIELD_MODE_NUM right here after init. */
+    const model_settings_t *s = model_settings();
+    uint8_t km = s ? s->keyboard_mode : MODEL_KBM_T9;
+    f->mode = km == MODEL_KBM_ABC ? UI_FIELD_MODE_ABC
+              : km == MODEL_KBM_123 ? UI_FIELD_MODE_123
+              : UI_FIELD_MODE_T9;
     f->mt_key = HAL_KEY__COUNT;
     f->punct_idx = -1;
     f->focused = true;   /* a field that IS the page owns the keys */

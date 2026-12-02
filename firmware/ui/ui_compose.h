@@ -102,3 +102,11 @@ ui_field_t *ui_compose_field(void);
 #ifdef __cplusplus
 }
 #endif
+
+/* #44 — the compose row's new controls. Called by the buttons' handlers
+ * (and by tests); the Delete call drives the field's own deletion path
+ * (ui_field_key's BACK branch), the Back call follows the two-tap rule
+ * documented in ui_compose.c: first tap exits typing (deactivates the
+ * field), second tap leaves the page. */
+void ui_compose_delete_tap(void);
+void ui_compose_back_tap(void);

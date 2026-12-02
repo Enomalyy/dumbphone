@@ -694,10 +694,22 @@ static void show_typing_bar(void)
         lv_obj_remove_flag(sk_t_box[i], LV_OBJ_FLAG_HIDDEN);
     }
 
-    /* Left: the input mode. Right: the language. */
+    /* The mode is the phone's state: the strip tells the model the field's
+     * live mode (T9/ABC/123; NUM is reserved to the dial and never saved).
+     * The setter no-ops when unchanged, so a steady-state strip repaint
+     * never hits storage. */
+    ui_field_mode_t m = ui_field_mode(f);
+    if (m == UI_FIELD_MODE_ABC || m == UI_FIELD_MODE_T9 || m == UI_FIELD_MODE_123) {
+        model_settings_set_keyboard_mode(m == UI_FIELD_MODE_ABC ? MODEL_KBM_ABC
+                                         : m == UI_FIELD_MODE_123 ? MODEL_KBM_123
+                                         : MODEL_KBM_T9);
+    }
+
+    /* Left: the input mode. Right: the language. The Hebrew abbreviation
+     * is "עב" (Eli, 2026-12-02): "עברית/T9" does not fit the strip. */
     const char *mode_txt = ui_field_mode_label(f);
     const char *lang_txt = (model_settings()->keyboard_lang == MODEL_KB_HEBREW)
-                              ? "עברית"
+                              ? "עב"
                               : "En";
     lv_font_t *face = softkey_face();
     lv_label_set_text_static(sk_t_lbl[0], mode_txt ? mode_txt : "T9");

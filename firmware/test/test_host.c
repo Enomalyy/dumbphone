@@ -4886,6 +4886,99 @@ static void test_compose_picker_back_and_send(void)
     ui_shell_show_screen(UI_SCREEN_HOME);
 }
 
+/* Leg 44 (compose row): Back (two-tap), Delete (the field's own path) and
+ * the sticky keyboard-mode indicator. Driven through the real seams —
+ * ui_compose_back_tap()/ui_compose_delete_tap() and the shared field — the
+ * same path the buttons take. */
+static void test_compose_row_44(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+
+    /* (1) The two-tap Back rule — FIRST tap exits typing (the field
+     *     deactivates, the ribbon hides, the draft survives), SECOND tap
+     *     leaves the page. Pre-fix there was no Back button: the shoulder
+     *     deleted a character instead of exiting typing — the rule this
+     *     test pins is the new control's, stated in ui_compose.c. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV, "44: the CONV page is on top");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_t *f = ui_compose_field();
+    ui_field_set_focus(f, true);   /* establish the "typing" premise */
+    CHECK(ui_field_focused(f), "44: the field is focused (typing)");
+    ui_field_insert(f, "hello");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0, "44: a draft is in the field");
+
+    ui_compose_back_tap();
+    CHECK(!ui_field_focused(f), "44: Back #1 deactivates the field");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0, "44: the draft survives tap 1");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "44: Back #1 does NOT leave the page");
+
+    ui_compose_back_tap();
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "44: Back #2 leaves the page");
+
+    /* (2) Delete: the field's own deletion path, and never a page leave. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_set_focus(f, true);
+    ui_field_insert(f, "hello");
+    ui_compose_delete_tap();
+    CHECK(strcmp(ui_field_text(f), "hell") == 0,
+          "44: Delete removes one character via the field's own path");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV, "44: Delete never leaves the page");
+
+    /* An empty field: Delete keeps its no-op shape — nothing is lost,
+     * nothing leaves the page (the field declines the key). */
+    ui_field_clear(f);
+    ui_compose_delete_tap();
+    CHECK(strcmp(ui_field_text(f), "") == 0, "44: empty field stays empty");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "44: Delete on an empty field stays on the page");
+
+    /* (3) The sticky keyboard mode: the mode is the phone's state, not the
+     *     page's — it persists across a page change and a "reboot", and a
+     *     fresh field opens in the saved mode. */
+    ui_field_set_focus(f, true);
+    CHECK(ui_field_mode(f) == UI_FIELD_MODE_T9, "44: factory mode is T9");
+    ui_field_cycle_mode(f);
+    CHECK(ui_field_mode(f) == UI_FIELD_MODE_ABC, "44: mode cycles to ABC");
+
+    ui_shell_show_screen(UI_SCREEN_HOME);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    CHECK(ui_field_mode(ui_compose_field()) == UI_FIELD_MODE_ABC,
+          "44: mode survives a page change");
+
+    model_settings_reset();
+    CHECK(model_settings_load() == 0, "44: settings reload ok");
+    CHECK(model_settings()->keyboard_mode == MODEL_KBM_ABC,
+          "44: the mode persisted to storage and came back");
+
+    /* Fresh field (a new page-opening field) opens in the saved mode. */
+    ui_field_t f2;
+    ui_field_init(&f2, ui_typing_engine(), ui_typing_dict());
+    CHECK(ui_field_mode(&f2) == UI_FIELD_MODE_ABC,
+          "44: a fresh field opens in the saved mode");
+
+    /* (4) Language is persisted too (the sentinel "עב" is its display form). */
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    model_settings_reset();
+    CHECK(model_settings_load() == 0, "44: settings reload ok");
+    CHECK(model_settings()->keyboard_lang == MODEL_KB_HEBREW,
+          "44: the language persisted and came back");
+    CHECK(model_settings()->keyboard_mode == MODEL_KBM_ABC,
+          "44: and the mode came back side by side");
+
+    /* Factory state for the tests that follow */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_show_screen(UI_SCREEN_HOME);
+}
+
 /* Audit 2026-11-30 #13 (a): BACK and MENU belong to an open sidebar. Before
  * the fix BACK popped the page underneath (and on HOME also opened Quick
  * Actions, stranding two overlays) and MENU activated the covered page.
@@ -6944,6 +7037,7 @@ int main(void)
     test_conv_capture_torn_down();
     test_field_view_utf8_and_ribbon();
     test_compose_picker_back_and_send();
+    test_compose_row_44();
     test_shell_back_and_menu_under_sidebar();
     test_shell_held_shortcut_under_sidebar();
     test_shell_quick_dismiss_rearms_wallpaper();

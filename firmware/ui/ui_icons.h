@@ -42,6 +42,12 @@
 #define I_MIC        u8"\uF130"   /* microphone           */
 #define I_MIC_LINES  u8"\uF3C9"   /* microphone-lines (STT) */
 #define I_SEND       u8"\uF1D8"   /* paper-plane (send)   */
+/* The compose row's new furniture (#44): a Back affordance (caret-left, the
+ * page-leave twin of the right shoulder) and a Delete affordance (backspace,
+ * the shoulder's touch twin). Same codepoints the field already uses for
+ * its caret and its backspace — one glyph per role. */
+#define I_BACK       u8"\uF0D9"   /* caret-left (back)    */
+#define I_DELETE     u8"\uF55A"   /* backspace (delete)  */
 /* The quick-actions sheet (#24): the two slider icons, the ringer states and
  * the placeholder tiles the sketch draws. Codepoints are read out of the
  * SHIPPED FA-Solid.ttf, whose table is FA5-era: bell-slash is F1F6 there

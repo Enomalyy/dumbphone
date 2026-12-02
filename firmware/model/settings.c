@@ -29,6 +29,7 @@ static const model_settings_t g_factory = {
     .call_pref  = MODEL_CALL_PREF_WHATSAPP,
     .theme      = MODEL_THEME_DARK,
     .keyboard_lang = MODEL_KB_LATIN,
+    .keyboard_mode = MODEL_KBM_T9,
     .brightness = 100,   /* full duty: the boot state, top of the ladder */
     .sound      = MODEL_SOUND_LOUD,
     .volume     = 70,
@@ -170,6 +171,18 @@ void model_settings_set_keyboard_lang(uint8_t lang)
         return;
     }
     g_settings.keyboard_lang = lang;
+    save();
+}
+
+void model_settings_set_keyboard_mode(uint8_t mode)
+{
+    if (mode >= MODEL_KBM_COUNT) {
+        return;
+    }
+    if (g_settings.keyboard_mode == mode) {
+        return;   /* unchanged: no flash write */
+    }
+    g_settings.keyboard_mode = mode;
     save();
 }
 
@@ -399,6 +412,7 @@ int model_settings_save(void)
     app(buf, sizeof buf, &off, "call_pref=%u\n", s->call_pref);
     app(buf, sizeof buf, &off, "theme=%u\n", s->theme);
     app(buf, sizeof buf, &off, "keyboard_lang=%u\n", s->keyboard_lang);
+    app(buf, sizeof buf, &off, "keyboard_mode=%u\n", s->keyboard_mode);
     app(buf, sizeof buf, &off, "brightness=%u\n", s->brightness);
     app(buf, sizeof buf, &off, "sound=%u\n", s->sound);
     app(buf, sizeof buf, &off, "volume=%u\n", s->volume);
@@ -469,6 +483,9 @@ int model_settings_load(void)
             } else if (strcmp(key, "keyboard_lang") == 0) {
                 v = atoi(val);
                 if (v >= 0 && v < MODEL_KB_COUNT) g_settings.keyboard_lang = (uint8_t)v;
+            } else if (strcmp(key, "keyboard_mode") == 0) {
+                v = atoi(val);
+                if (v >= 0 && v < MODEL_KBM_COUNT) g_settings.keyboard_mode = (uint8_t)v;
             } else if (strcmp(key, "brightness") == 0) {
                 /* Any duty is legal now that the quick-actions slider (#24)
                  * is continuous; the row's ladder cycle treats an off-ladder

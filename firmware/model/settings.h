@@ -44,6 +44,16 @@ typedef enum {
     MODEL_KB_COUNT
 } model_keyboard_lang_t;
 
+/* The keyboard input mode (#43's typing bar): the phone's own state, not
+ * the page's. Mirrors ui_field's T9/ABC/123 states (ui_field_mode_t); NUM
+ * (the dial) is reserved and is never persisted here. */
+typedef enum {
+    MODEL_KBM_T9 = 0,
+    MODEL_KBM_ABC,
+    MODEL_KBM_123,
+    MODEL_KBM_COUNT
+} model_keyboard_mode_t;
+
 typedef enum {
     MODEL_CALL_PREF_WHATSAPP = 0,
     MODEL_CALL_PREF_STANDARD,
@@ -116,6 +126,7 @@ typedef struct {
     uint8_t call_pref;               /* model_call_pref_t  */
     uint8_t theme;                   /* model_theme_t      */
     uint8_t keyboard_lang;           /* model_keyboard_lang_t */
+    uint8_t keyboard_mode;           /* model_keyboard_mode_t */
     uint8_t brightness;              /* backlight percent, 0..100 */
     uint8_t sound;                   /* model_sound_mode_t */
     uint8_t volume;                  /* media/ringer volume percent, 0..100 */
@@ -162,6 +173,9 @@ void model_settings_set_menu_style(uint8_t style);
 void model_settings_set_call_pref(uint8_t pref);
 void model_settings_set_theme(uint8_t theme);
 void model_settings_set_keyboard_lang(uint8_t lang);
+/* Keyboard input mode (0=T9, 1=ABC, 2=123). Out-of-range ignored;
+ * no-ops when unchanged (a save-on-write is a flash write). */
+void model_settings_set_keyboard_mode(uint8_t mode);
 /* The selected wallpaper (0 = NONE ... MODEL_WALLPAPER_COUNT - 1). */
 void model_settings_set_wallpaper(uint8_t type);
 /* Animation on/off (#31): off = the deterministic date-seeded still, no
