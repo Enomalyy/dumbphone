@@ -279,7 +279,8 @@ static const char *part_dir(hal_storage_part_t part)
 {
     static char path[512];
     snprintf(path, sizeof path, "%s/%s", storage_root(),
-             part == HAL_STORAGE_SYSTEM ? "system" : "user");
+             part == HAL_STORAGE_SYSTEM  ? "system" :
+             part == HAL_STORAGE_SD      ? "sd" : "user");
     return path;
 }
 
@@ -301,9 +302,21 @@ static void full_path(hal_storage_part_t part, const char *path, char *out, size
     snprintf(out, out_len, "%s/%s", part_dir(part), path);
 }
 
+/* The device tier a partition belongs to. An ejected SD is absent: every
+ * writer refuses and every reader reports a failure the device itself
+ * returns, so a renderer can never show stale numbers as if the card were
+ * still there. */
+static bool tier_is_sd(hal_storage_part_t part)
+{
+    return part == HAL_STORAGE_SD;
+}
+
 int hal_storage_read_file(hal_storage_part_t part, const char *path,
                           void *buf, size_t buf_len, size_t *out_len)
 {
+    if (tier_is_sd(part) && !storage_device_sd_present()) {
+        return -1;   /* ejected: reads report absence */
+    }
     char fp[512];
     full_path(part, path, fp, sizeof fp);
     FILE *f = fopen(fp, "rb");
@@ -319,7 +332,7 @@ int hal_storage_read_file(hal_storage_part_t part, const char *path,
     }
     size_t n = fread(buf, 1, buf_len, f);
     fclose(f);
-    dp_sim_clock_charge_io(DP_TIER_FLASH, false, n, dp_sim_clock_ui_thread_active());
+    dp_sim_clock_charge_io(tier_is_sd(part) ? DP_TIER_SD : DP_TIER_FLASH, false, n, dp_sim_clock_ui_thread_active());
     if (out_len) {
         *out_len = n;
     }
@@ -329,6 +342,9 @@ int hal_storage_read_file(hal_storage_part_t part, const char *path,
 int hal_storage_read_head(hal_storage_part_t part, const char *path,
                           void *buf, size_t buf_len, size_t *out_len)
 {
+    if (tier_is_sd(part) && !storage_device_sd_present()) {
+        return -1;   /* ejected: reads report absence */
+    }
     char fp[512];
     full_path(part, path, fp, sizeof fp);
     FILE *f = fopen(fp, "rb");
@@ -337,23 +353,34 @@ int hal_storage_read_head(hal_storage_part_t part, const char *path,
     }
     size_t n = fread(buf, 1, buf_len, f);
     fclose(f);
-    dp_sim_clock_charge_io(DP_TIER_FLASH, false, n, dp_sim_clock_ui_thread_active());
+    dp_sim_clock_charge_io(tier_is_sd(part) ? DP_TIER_SD : DP_TIER_FLASH, false, n, dp_sim_clock_ui_thread_active());
     if (out_len) {
         *out_len = n;
     }
     return 0;
 }
 
-int hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes)
+int hal_storage_capacity(hal_storage_part_t part, uint64_t *max_file_bytes)
 {
-    (void)part;
-    uint64_t device_cap = storage_device_total(false);   /* flash; the SD device is not reachable via hal_storage */
-    /* The test seam wins when set; otherwise the device model's cap — so a
-     * capped volume reports what it can hold, and the store refuses cleanly
-     * instead of discovering the ENOSPC at write time. */
+    bool is_sd = tier_is_sd(part);
+    /* An ejected SD is absent, not empty: nothing can be held. */
+    if (is_sd && !storage_device_sd_present()) {
+        if (max_file_bytes) *max_file_bytes = 0;
+        return -1;
+    }
+    /* The test seam wins when set; otherwise the device model's real half-budget:
+     * half of what is free RIGHT NOW — sibling files included — because a
+     * same-size replacement temp must be written beside the live file and
+     * whatever is already there. half of the device cap (the old guess)
+     * claimed room the volume did not have once real files were on it, so a
+     * compaction past 50% ENOSPC'd and wedged the journal. */
     if (max_file_bytes) {
-        *max_file_bytes = s_capacity ? s_capacity
-                         : device_cap / 2;   /* replaceable: a same-size temp must fit beside the live file */
+        if (s_capacity) {
+            *max_file_bytes = s_capacity;
+        } else {
+            uint64_t free_bytes = storage_device_free(is_sd ? 1 : 0);
+            *max_file_bytes = free_bytes / 2;
+        }
     }
     return 0;
 }
@@ -361,6 +388,11 @@ int hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes)
 int hal_storage_write_file(hal_storage_part_t part, const char *path,
                            const void *buf, size_t len)
 {
+    bool is_sd = tier_is_sd(part);
+    /* An ejected card refuses writes with the device's own answer. */
+    if (is_sd && !storage_device_sd_present()) {
+        return -1;
+    }
     char fp[512];
     full_path(part, path, fp, sizeof fp);
     /* An in-place rewrite replaces the file's own bytes: they must not be
@@ -370,13 +402,14 @@ int hal_storage_write_file(hal_storage_part_t part, const char *path,
     if (stat(fp, &st) == 0) {
         existing = (size_t)st.st_size;
     }
-    storage_device_tick_write(false, len);
-    uint64_t used = storage_device_flash_used();
+    storage_device_tick_write(is_sd, len);
+    uint64_t used = is_sd ? storage_device_sd_used()
+                         : storage_device_flash_used();
     if (used > existing) {
         used -= existing;
     }
-    if (storage_device_check_write(false, used, len) != 0) {
-        return -1;   /* ENOSPC on the (capped) flash device */
+    if (storage_device_check_write(is_sd, used, len) != 0) {
+        return -1;   /* ENOSPC on the (capped) device */
     }
     FILE *f = fopen(fp, "wb");
     if (!f) {
@@ -394,6 +427,9 @@ int hal_storage_write_file(hal_storage_part_t part, const char *path,
 
 int hal_storage_remove(hal_storage_part_t part, const char *path)
 {
+    if (tier_is_sd(part) && !storage_device_sd_present()) {
+        return -1;   /* ejected: reads/writes report absence */
+    }
     char fp[512];
     full_path(part, path, fp, sizeof fp);
     return remove(fp) == 0 ? 0 : -1;
@@ -402,10 +438,17 @@ int hal_storage_remove(hal_storage_part_t part, const char *path)
 int hal_storage_append(hal_storage_part_t part, const char *path,
                        const void *buf, size_t len)
 {
+    bool is_sd = tier_is_sd(part);
+    /* An ejected card refuses appends with the device's own answer. */
+    if (is_sd && !storage_device_sd_present()) {
+        return -1;
+    }
     char fp[512];
     full_path(part, path, fp, sizeof fp);
-    storage_device_tick_write(false, len);
-    if (storage_device_check_write(false, storage_device_flash_used(), len) != 0) {
+    storage_device_tick_write(is_sd, len);
+    uint64_t used = is_sd ? storage_device_sd_used()
+                         : storage_device_flash_used();
+    if (storage_device_check_write(is_sd, used, len) != 0) {
         return -1;   /* ENOSPC */
     }
     FILE *f = fopen(fp, "ab");
@@ -425,6 +468,9 @@ int hal_storage_append(hal_storage_part_t part, const char *path,
 int hal_storage_rename(hal_storage_part_t part, const char *from,
                        const char *to)
 {
+    if (tier_is_sd(part) && !storage_device_sd_present()) {
+        return -1;   /* ejected: rename cannot land on a gone card */
+    }
     char a[512], b[512];
     full_path(part, from, a, sizeof a);
     full_path(part, to, b, sizeof b);
@@ -433,6 +479,10 @@ int hal_storage_rename(hal_storage_part_t part, const char *from,
 
 int hal_storage_size(hal_storage_part_t part, const char *path, size_t *out_len)
 {
+    if (tier_is_sd(part) && !storage_device_sd_present()) {
+        if (out_len) *out_len = 0;
+        return -1;   /* ejected: the card is absent, nothing to measure */
+    }
     char fp[512];
     full_path(part, path, fp, sizeof fp);
     struct stat st;
@@ -444,11 +494,17 @@ int hal_storage_size(hal_storage_part_t part, const char *path, size_t *out_len)
     return 0;
 }
 
-int hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_bytes)
+int hal_storage_info(hal_storage_part_t part, uint64_t *free_bytes, uint64_t *total_bytes)
 {
-    (void)part;
-    if (free_bytes)  *free_bytes = (size_t)storage_device_free(0);
-    if (total_bytes) *total_bytes = (size_t)storage_device_total(0);
+    bool is_sd = tier_is_sd(part);
+    /* An ejected card is gone, not empty: zero figures and a failure. */
+    if (is_sd && !storage_device_sd_present()) {
+        if (free_bytes)  *free_bytes = 0;
+        if (total_bytes) *total_bytes = 0;
+        return -1;
+    }
+    if (free_bytes)  *free_bytes = storage_device_free(is_sd ? 1 : 0);
+    if (total_bytes) *total_bytes = storage_device_total(is_sd ? 1 : 0);
     return 0;
 }
 

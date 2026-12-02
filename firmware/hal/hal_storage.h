@@ -16,6 +16,7 @@ extern "C" {
 typedef enum {
     HAL_STORAGE_SYSTEM = 0,  /* read-only-ish system partition */
     HAL_STORAGE_USER,        /* user data, app state */
+    HAL_STORAGE_SD,          /* the SD card (ejected = absent) */
 } hal_storage_part_t;
 
 int  hal_storage_init(void);
@@ -53,8 +54,12 @@ int  hal_storage_rename(hal_storage_part_t part, const char *from,
 int  hal_storage_size(hal_storage_part_t part, const char *path,
                       size_t *out_len);
 
-/* Free/total bytes in the partition. */
-int  hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_bytes);
+/* Free/total bytes in the partition. For HAL_STORAGE_SD an ejected card
+ * reports zeros and returns -1: the card is gone, not empty.
+ *
+ * uint64_t on purpose: the SD tier is 32 GB, and a 32-bit size_t truncates
+ * it on the browser build (the WebAssembly target). */
+int  hal_storage_info(hal_storage_part_t part, uint64_t *free_bytes, uint64_t *total_bytes);
 
 /* Largest file this backend can hold *and replace atomically*, in bytes;
  * 0 means "no known limit" (a real directory filesystem).
@@ -65,10 +70,15 @@ int  hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total
  * new copy have to fit at once. A key-value backend pays for both copies of
  * the same value, which is why NVS reports far less than its capacity.
  *
+ * The budget is computed from what is actually on the device right now —
+ * foreign files included, not just the store's own journal: (capacity - used)
+ * / 2, the half that leaves room for the new copy beside whatever is there.
+ * An ejected SD card reports -1 (nothing to hold).
+ *
  * A caller whose own cap must be honoured by the medium (the journal) lowers
  * its cap to this figure and refuses to start when it is too small to be
  * useful, instead of writing until the backend fails mid-journal. */
-int  hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes);
+int  hal_storage_capacity(hal_storage_part_t part, uint64_t *max_file_bytes);
 
 #ifdef __cplusplus
 }

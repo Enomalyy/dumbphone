@@ -368,18 +368,30 @@ int store_init(void)
      * that is stale in a way the user cannot see. Refusing means the phone
      * runs without a cache until the real filesystem backend exists, which is
      * the honest state, and the caller logs which one it got. */
-    size_t backend_cap = 0;
+    uint64_t backend_cap = 0;
     if (hal_storage_capacity(HAL_STORAGE_USER, &backend_cap) == 0 &&
-        backend_cap != 0 && backend_cap < g_cap) {
+        backend_cap < g_cap) {
         g_cap = backend_cap;
     }
-    if (g_cap < STORE_MIN_BYTES) {
+    if (g_cap > STORE_MAX_BYTES) {
+        g_cap = STORE_MAX_BYTES;   /* g_buf is STORE_MAX_BYTES */
+    }
+
+    /* A live journal is physically on the device; the minimum is a floor
+     * for the EMPTY store, not a reason to drop records that are already
+     * cached. Replay it and let appends refuse honestly instead. The cap is
+     * never allowed past the buffer: an oversize journal is replay'd
+     * partially and normalised right below. */
+    size_t len = 0;
+    hal_storage_size(HAL_STORAGE_USER, g_path, &len);
+    if (len > g_cap) {
+        g_cap = (len > STORE_MAX_BYTES) ? STORE_MAX_BYTES : len;
+    }
+    if (g_cap < STORE_MIN_BYTES && len == 0) {
         g_replaying = false;
         return STORE_INIT_NO_ROOM;
     }
-
-    size_t len = 0;
-    if (hal_storage_size(HAL_STORAGE_USER, g_path, &len) != 0 || len == 0) {
+    if (len == 0) {
         g_replaying = false;
         g_ready = true;
         return 0;            /* fresh device: an empty store, not an error */

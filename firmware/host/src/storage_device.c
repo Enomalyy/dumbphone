@@ -129,6 +129,9 @@ uint64_t storage_device_flash_used(void)
 
 uint64_t storage_device_sd_used(void)
 {
+    /* An ejected card reports nothing: reads must not pretend the volume
+     * is still there. */
+    if (!s_sd_present) return 0;
     char p[512];
     volume_dir("sd", p, sizeof p);
     return dir_bytes_recursive(p);

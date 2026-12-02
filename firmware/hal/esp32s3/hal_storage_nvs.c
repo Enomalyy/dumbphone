@@ -262,7 +262,7 @@ int hal_storage_size(hal_storage_part_t part, const char *path, size_t *out_len)
     return 0;
 }
 
-int hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_bytes)
+int hal_storage_info(hal_storage_part_t part, uint64_t *free_bytes, uint64_t *total_bytes)
 {
     const esp_partition_t *part_nvs =
         esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, NULL);
@@ -280,7 +280,7 @@ int hal_storage_info(hal_storage_part_t part, size_t *free_bytes, size_t *total_
  * erased pages as its working room, so the honest figure is half the value
  * cap. 64 KB partition -> ~30 KB, i.e. below model/store.c's minimum, which is
  * exactly the answer that keeps the journal off this backend. */
-int hal_storage_capacity(hal_storage_part_t part, size_t *max_file_bytes)
+int hal_storage_capacity(hal_storage_part_t part, uint64_t *max_file_bytes)
 {
     (void)part;
     const esp_partition_t *p =

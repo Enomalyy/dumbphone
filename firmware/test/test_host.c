@@ -5697,6 +5697,10 @@ static void test_storage_device_cap(void);
 static void test_storage_device_sd(void);
 static void test_storage_device_full(void);
 static void test_storage_device_sd_sparse(void);
+static void test_sd_tier_eject(void);
+static void test_capacity_accounts_siblings(void);
+static void test_store_compact_with_siblings(void);
+static void test_store_compact_past_half_with_sibling(void);
 static void test_sim_hal_contracts(void);
 static void test_sim_clock_pages_and_threads(void);
 
@@ -6559,6 +6563,10 @@ int main(void)
     test_storage_device_sd();
     test_storage_device_full();
     test_storage_device_sd_sparse();
+    test_sd_tier_eject();
+    test_capacity_accounts_siblings();
+    test_store_compact_with_siblings();
+    test_store_compact_past_half_with_sibling();
     test_sim_hal_contracts();
     test_sim_clock_pages_and_threads();
     test_dp_mem_budget_seams();
@@ -6832,6 +6840,213 @@ static void test_storage_device_sd_sparse(void)
     storage_device_reset_stats();
     rmdir("data-device-test-sd32/sd");
     rmdir("data-device-test-sd32");
+}
+
+/* #38: the eject lifecycle, at the hal_storage SD tier. An ejected card
+ * refuses writes with the device's own answer, reads report absence, info
+ * reports the card gone, and a re-inserted card restores everything. */
+static void test_sd_tier_eject(void)
+{
+    storage_device_set_config(0, 32768, 1, 0, "data-sd-tier-eject-test");
+    storage_device_reset_stats();
+    mkdir("data-sd-tier-eject-test", 0755);
+    mkdir("data-sd-tier-eject-test/sd", 0755);
+
+    static uint8_t blob[256];
+    memset(blob, 0x5A, sizeof blob);
+
+    CHECK(hal_storage_write_file(HAL_STORAGE_SD, "a.bin", blob, sizeof blob) == 0,
+          "SD write lands while the card is present");
+    size_t sz = 0;
+    CHECK(hal_storage_read_file(HAL_STORAGE_SD, "a.bin", blob, sizeof blob, &sz) == 0 && sz == sizeof blob,
+          "SD read reports the file while present");
+    uint64_t free_now = 0, total_now = 0;
+    CHECK(hal_storage_info(HAL_STORAGE_SD, &free_now, &total_now) == 0,
+          "SD info is honest while present");
+    CHECK(total_now == 32768ULL && free_now == 32768ULL - sizeof blob,
+          "SD info reports the real total and free");
+
+    storage_device_sd_eject();
+
+    CHECK(hal_storage_write_file(HAL_STORAGE_SD, "a.bin", blob, sizeof blob) != 0,
+          "SD write is refused after eject");
+    CHECK(hal_storage_read_file(HAL_STORAGE_SD, "a.bin", blob, sizeof blob, &sz) != 0,
+          "SD read reports absence after eject");
+    size_t absent_size = 0;
+    CHECK(hal_storage_size(HAL_STORAGE_SD, "a.bin", &absent_size) != 0,
+          "SD size reports absence after eject");
+    CHECK(storage_device_sd_used() == 0,
+          "SD usage reads as zero after eject");
+    CHECK(hal_storage_append(HAL_STORAGE_SD, "a.bin", blob, 16) != 0,
+          "SD append is refused after eject");
+    CHECK(hal_storage_rename(HAL_STORAGE_SD, "a.bin", "b.bin") != 0,
+          "SD rename is refused after eject");
+    CHECK(hal_storage_remove(HAL_STORAGE_SD, "a.bin") != 0,
+          "SD remove is refused after eject");
+    CHECK(hal_storage_info(HAL_STORAGE_SD, &free_now, &total_now) != 0,
+          "SD info reports the card gone after eject");
+    CHECK(free_now == 0 && total_now == 0, "absent card reports zeros");
+    uint64_t cap_gone = 0;
+    CHECK(hal_storage_capacity(HAL_STORAGE_SD, &cap_gone) != 0,
+          "SD capacity reports -1 (nothing to hold) after eject");
+    CHECK(cap_gone == 0, "absent card holds nothing");
+
+    storage_device_sd_insert();
+
+    CHECK(hal_storage_write_file(HAL_STORAGE_SD, "b.bin", blob, sizeof blob) == 0,
+          "SD write succeeds after re-insert");
+    CHECK(hal_storage_info(HAL_STORAGE_SD, &free_now, &total_now) == 0,
+          "SD info is honest again after re-insert");
+    CHECK(total_now == 32768ULL, "the re-inserted card reports its capacity");
+
+    hal_storage_remove(HAL_STORAGE_SD, "a.bin");
+    hal_storage_remove(HAL_STORAGE_SD, "b.bin");
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    rmdir("data-sd-tier-eject-test/sd");
+    rmdir("data-sd-tier-eject-test");
+}
+
+/* #38: the capacity budget is what is actually on the device. A sibling
+ * file in the flash volume is included in the figure — the old
+ * device_cap/2 guess claimed half the whole card whether or not real data
+ * was on it. */
+static void test_capacity_accounts_siblings(void)
+{
+    storage_device_set_config(100 * 1024, 0, 1, 0, "data-capacity-siblings-test");
+    storage_device_reset_stats();
+    mkdir("data-capacity-siblings-test", 0755);
+    mkdir("data-capacity-siblings-test/user", 0755);
+    mkdir("data-capacity-siblings-test/system", 0755);
+
+    uint8_t junk[10 * 1024];
+    memset(junk, 0xA5, sizeof junk);
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, "junk", junk, sizeof junk) == 0,
+          "the sibling file lands");
+
+    uint64_t cap = 0;
+    CHECK(hal_storage_capacity(HAL_STORAGE_USER, &cap) == 0,
+          "capacity is honest for the volume it reports");
+    uint64_t expected = (100 * 1024 - sizeof junk) / 2;
+    CHECK(cap == expected,
+          "capacity is (free - 0)/2 with the sibling included");
+
+    /* And after the journal is written on top, the figure shrinks the same
+     * way (the store packs the journal against what is actually there). */
+    hal_storage_write_file(HAL_STORAGE_USER, "more", junk, sizeof junk);
+    CHECK(hal_storage_capacity(HAL_STORAGE_USER, &cap) == 0,
+          "capacity re-reads honestly");
+    uint64_t expected2 = (100 * 1024 - 2 * sizeof junk) / 2;
+    CHECK(cap == expected2, "second sibling lands in the figure too");
+
+    hal_storage_remove(HAL_STORAGE_USER, "junk");
+    hal_storage_remove(HAL_STORAGE_USER, "more");
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    rmdir("data-capacity-siblings-test/user");
+    rmdir("data-capacity-siblings-test/system");
+    rmdir("data-capacity-siblings-test");
+}
+
+/* #38: sibling data on the device, then the store boots. Two regimes:
+ *
+ *  (a) the honest capacity cannot hold the minimum journal — the store
+ *      refuses cleanly (NO_ROOM) instead of half-using the device, and
+ *  (b) the honest capacity fits the journal — the journal grows, records
+ *      stay whole, and an explicit compaction succeeds beside the
+ *      sibling. Pre-fix, the reported budget (device/2) ignored what was
+ *      already on the device and ENOSPC'd this wedge. */
+static void test_store_compact_with_siblings(void)
+{
+    storage_device_set_config(100 * 1024, 0, 1, 0, "data-sibling-refusal-test");
+    storage_device_reset_stats();
+    mkdir("data-sibling-refusal-test", 0755);
+    mkdir("data-sibling-refusal-test/user", 0755);
+    mkdir("data-sibling-refusal-test/system", 0755);
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+
+    static uint8_t junk[10 * 1024];
+    memset(junk, 0xA5, sizeof junk);
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, "junk", junk, sizeof junk) == 0,
+          "refusal: the sibling file lands before the store boots");
+
+    /* (a) honest capacity is (100-10)/2 = 45 KB, under the 48 KB minimum:
+     * the store refuses cleanly rather than run silently half-full. */
+    CHECK(store_init() == STORE_INIT_NO_ROOM,
+          "refusal: too little room refuses as NO_ROOM");
+    CHECK(!store_ready(), "refusal: refused store does not report ready");
+    hal_storage_remove(HAL_STORAGE_USER, "junk");
+
+    store_test_reset();
+    store_set_path(NULL);
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    rmdir("data-sibling-refusal-test/user");
+    rmdir("data-sibling-refusal-test/system");
+    rmdir("data-sibling-refusal-test");
+}
+
+/* #38: the wedge scenario itself. 128 KB flash, 10 KB of sibling data:
+ * honest capacity (118/2 = 59 KB) ≥ the 48 KB minimum. The journal grows
+ * in the past-half region, then an explicit store_compact() must succeed
+ * beside the live journal and the sibling (the old half-of-the-card
+ * guess drove this to ENOSPC). */
+static void test_store_compact_past_half_with_sibling(void)
+{
+    storage_device_set_config(128 * 1024, 0, 1, 0, "data-compact-sibling-test");
+    storage_device_reset_stats();
+    mkdir("data-compact-sibling-test", 0755);
+    mkdir("data-compact-sibling-test/user", 0755);
+    mkdir("data-compact-sibling-test/system", 0755);
+    store_set_path(TEST_STORE_PATH);
+    store_test_reset();
+
+    /* 30 KB of siblings: honest capacity = (128-30)/2 = 49 KB. */
+    static uint8_t junk[30 * 1024];
+    memset(junk, 0xA5, sizeof junk);
+    CHECK(hal_storage_write_file(HAL_STORAGE_USER, "junk", junk, sizeof junk) == 0,
+          "wedge: the sibling file lands before the store boots");
+
+    CHECK(store_init() == 0 && store_ready(), "wedge: init with sibling data");
+
+    const char *names[8] = { "Ann", "Bob", "Cal", "Dan", "Eve", "Fay", "Gil", "Hal" };
+    tr_event_t e;
+    char mid[UI_MSG_ID_LEN], cid[TR_CHAT_ID_LEN];
+    for (int c = 0; c < 8; c++) {
+        snprintf(cid, sizeof cid, "c%d", c);
+        e = ev_chat(cid, names[c]);
+        sync_apply(&e);
+        for (int i = 0; i < UI_MSG_MAX_PER_CHAT; i++) {
+            char body[151];
+            snprintf(body, sizeof body, "msg %d-%02d ", c, i);
+            memset(strchr(body, '\0'), 'x', 150 - strlen(body));
+            snprintf(mid, sizeof mid, "m%d_%02d", c, i);
+            e = ev_msg(mid, cid, body,
+                       1000 + (uint32_t)(c * 100 + i), false, true);
+            sync_apply(&e);
+        }
+    }
+
+    CHECK(storage_device_free(0) < 128 * 1024 / 2,
+          "wedge: the flash is past half once the journal fills (honest cap pins the journal)");
+    CHECK(storage_device_free(0) >= 0, "wedge: the device never goes negative");
+
+    CHECK(store_compact() == 0,
+          "wedge: compaction succeeds with sibling data on the device");
+
+    /* The journal still replays every chat after the compaction. */
+    store_test_reboot();
+    CHECK(model_chats_live_count() == 8, "wedge: all eight chats replay");
+
+    hal_storage_remove(HAL_STORAGE_USER, "junk");
+    store_test_reset();
+    store_set_path(NULL);
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    storage_device_reset_stats();
+    rmdir("data-compact-sibling-test/user");
+    rmdir("data-compact-sibling-test/system");
+    rmdir("data-compact-sibling-test");
 }
 
 /* Phase 2 gate item 1: the virtual I/O latency clock. A 4 KB UI-thread flash
