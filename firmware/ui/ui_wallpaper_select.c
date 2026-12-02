@@ -52,6 +52,7 @@
 static lv_obj_t *g_overlay;    /* transparent sheet inside HOME's root      */
 static lv_obj_t *g_name;       /* the design's name, top centre             */
 static lv_obj_t *g_arrow[2];   /* [0] LEFT · [1] RIGHT chips                */
+static lv_obj_t *g_arrow_lbl[2]; /* [0] LEFT · [1] RIGHT glyphs              */
 
 static int g_candidate = UI_WP_NONE;   /* previewed, not yet stored        */
 static int g_original = UI_WP_NONE;    /* stored when the page opened      */
@@ -101,6 +102,9 @@ static lv_obj_t *arrow_chip(lv_obj_t *parent, bool is_right)
     lv_obj_set_style_text_color(lbl, C_TEXT, 0);
     lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_center(lbl);
+    /* Remember the glyph: restyle re-binds it (chips are furniture, not
+     * text-bearing content, but they wear faces like everything else). */
+    g_arrow_lbl[is_right ? 1 : 0] = lbl;
     return box;
 }
 
@@ -136,6 +140,35 @@ static lv_obj_t *name_plate(lv_obj_t *parent)
     lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, UI_WPSEL_OVERLAY_Y);
     return lbl;
+}
+
+/* Appearance pass: the overlay's name plate and arrow chips re-wear the
+ * current palette and faces. The plate owns the only role-face binding on
+ * this page (ui_font_title() on the name) — a missed re-bind is the
+ * heap-use-after-free audit B1 caught: re-entering Wallpaper after a font
+ * shuffle re-reads a freed face. */
+static void wallpaper_restyle(void)
+{
+    if (!g_overlay) {
+        return;
+    }
+    if (g_name) {
+        lv_obj_set_style_text_font(g_name, ui_font_title(), 0);
+        lv_obj_set_style_text_color(g_name, C_TEXT, 0);
+        lv_obj_set_style_bg_color(g_name, C_GROUND, 0);
+        lv_obj_set_style_border_color(g_name, C_BORDER, 0);
+    }
+    for (int i = 0; i < 2; i++) {
+        if (!g_arrow[i]) {
+            continue;
+        }
+        lv_obj_set_style_bg_color(g_arrow[i], C_GROUND, 0);
+        lv_obj_set_style_border_color(g_arrow[i], C_BORDER, 0);
+        if (g_arrow_lbl[i]) {
+            lv_obj_set_style_text_font(g_arrow_lbl[i], ui_font_icon(), 0);
+            lv_obj_set_style_text_color(g_arrow_lbl[i], C_TEXT, 0);
+        }
+    }
 }
 
 /* Re-wear the preview: pin the candidate, retitle the plate and let HOME's
@@ -291,4 +324,5 @@ const ui_page_t ui_page_wallpaper = {
     .options   = ui_opts_wallpaper,
     .on_show   = ui_wallpaper_select_on_show,
     .on_hide   = ui_wallpaper_select_on_hide,
+    .restyle   = wallpaper_restyle,
 };

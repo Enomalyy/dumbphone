@@ -5749,6 +5749,35 @@ static void test_font_eviction_restyle(void)
     model_settings_reset();
     hal_storage_remove(HAL_STORAGE_USER, "settings");
 
+    /* Audit m2-R2 (B1/B2): the lazy pages must build against a heap subtext
+       face — the shipped factory subtext face is the baked Pixelify 16
+       descriptor (static memory, never evicted), so binding caps/ind to it
+       would never prove anything. Boot the subtext role as a heap TTF
+       (VT323 18, the face the audit used) before the pages build. */
+    model_settings_set_font(UI_FONT_SUBTEXT, UI_FACE_VT323, 18);
+    ui_appearance_apply();
+    ui_shell_run_iteration();
+
+    /* Build the lazy pages while the factory faces are live and bound —
+       the wallpaper overlay (name plate + chips) and the compose page's
+       field (picker caps + page indicator + candidate ribbon). This is the
+       lazy-build path a plain boot never walks. */
+    ui_shell_request_screen(UI_SCREEN_WALLPAPER);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_WALLPAPER,
+          "m2-R2: the wallpaper page builds lazily");
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    ui_shell_request_screen(UI_SCREEN_CONV);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "m2-R2: the conversation page builds lazily");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    CHECK(ui_compose_field() != NULL, "m2-R2: compose field built");
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+
     /* One px per role: distinct (face, px) pairs pile past the 8-slot LRU,
      * so font_cache_evict() genuinely runs under ASan (the cache is keyed
      * by face+px, not by role). Count evictions across the sweep: the test
@@ -5777,6 +5806,55 @@ static void test_font_eviction_restyle(void)
     model_settings_reset();
     hal_storage_remove(HAL_STORAGE_USER, "settings");
     ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+
+    /* Audit m2-R2 (B1): re-enter the wallpaper overlay and preview a design.
+       show_candidate() re-texts the name plate — reading a stale role face
+       here aborts under ASan unless the page re-binds on restyle. */
+    ui_shell_request_screen(UI_SCREEN_WALLPAPER);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_WALLPAPER,
+          "m2-R2: the wallpaper page re-opens after the sweep");
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);   /* show_candidate: plate re-text */
+    ui_shell_run_iteration();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+
+    /* Audit m2-R2 (B2): re-enter the compose page and exercise the paths
+       that bind role faces without a restyle — candidate typing/paging and
+       the punctuation picker. All under the restored factory theme; the
+       sweep above is what evicted the factory faces the overlay/field
+       built on. */
+    ui_shell_request_screen(UI_SCREEN_CONV);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "m2-R2: the conversation page re-opens after the sweep");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_t *f = ui_compose_field();
+    CHECK(f != NULL, "m2-R2: compose field is live");
+    if (f) {
+        uint32_t now = 1000;
+        for (const char *p = "46637"; *p; p++) {
+            ui_compose_key((hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), 0, now);
+            now += 100;
+        }
+        for (int i = 0; i < 8; i++) {
+            ui_compose_key(HAL_KEY_RIGHT, 0, now);
+            now += 100;
+        }
+        /* The picker: paint_picker() re-reads every cap label's face. */
+        ui_compose_key(HAL_KEY_DIGIT_1, 0, now);
+        CHECK(ui_field_picker_open(f),
+              "m2-R2: the punctuation picker opens after the sweep");
+        ui_shell_run_iteration();
+    }
+
+    /* Leave the shell clean for the tests that follow: drop the draft,
+       close the picker and return to HOME — anything left on the stack
+       would leak into the editor-back path downstream. */
+    ui_compose_clear();
     ui_shell_request_screen(UI_SCREEN_HOME);
     ui_shell_run_iteration();
 }

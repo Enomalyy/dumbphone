@@ -788,6 +788,17 @@ void ui_field_restyle(ui_field_t *f)
     for (int i = 0; i < UI_FIELD_PILLS; i++) {
         lv_obj_set_style_text_font(f->pill_lbl[i], ui_font_body_m(), 0);
     }
+    /* Audit B2: the picker caps and the page indicator strip also bind the
+       SUBTEXT face — re-bind them too, or the picker/ind reads a freed face
+       after the role is cycled past the LRU. */
+    for (int i = 0; i < UI_FIELD_PUNCT_N; i++) {
+        if (f->cap_lbl[i]) {
+            lv_obj_set_style_text_font(f->cap_lbl[i], ui_font_body_m(), 0);
+        }
+    }
+    if (f->ind) {
+        lv_obj_set_style_text_font(f->ind, ui_font_body_m(), 0);
+    }
     field_sync(f);
 }
 
