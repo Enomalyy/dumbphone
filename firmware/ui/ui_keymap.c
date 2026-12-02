@@ -48,6 +48,7 @@ const char *ui_keymap_label(action_t a)
     case ACT_ACTIVATE:     return "OPEN";
     case ACT_OPEN_OPTIONS: return "OPTIONS";
     case ACT_GO_BACK:      return "BACK";
+    case ACT_DELETE:       return "DELETE";
     case ACT_GOTO_HOME:    return "HOME";
     case ACT_CALL_APP:     return "CALLS";
     case ACT_CALL:         return "CALL";

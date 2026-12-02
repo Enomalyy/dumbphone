@@ -2,10 +2,12 @@
  * ui_compose.c — the compose row of the conversation screen (see ui_compose.h).
  *
  * Shape (Eli's sketch, 28/11): the compose bar at the bottom — the shared T9
- * field with Whisper STT and send on its right — and, while the field is
- * empty, the voice-note button centred under it. The mic disappears as soon
- * as there is text (a voice-note mode only makes sense in an empty field),
- * and the T9 ribbon takes its place.
+ * field with Whisper STT on its right — and, below the row, the softkey
+ * strip: DELETE / centre / BACK (#45). The centre cap IS the send/voice-note
+ * control (its look and hit area are the default three-cap path, exactly
+ * like the menu's): while the field is empty it is the voice note (hold to
+ * record, swipe-up to lock, tap to stop); once text is typed it is Send.
+ * Below the row sits the softkey strip: DELETE / centre / BACK (#45).
  *
  * Three input paths feed one editor, exactly as issue #25 requires: the
  * hardware keys (ui_compose_key_down / ui_compose_key, called by the shell's
@@ -29,12 +31,15 @@
 #include "ui_field.h"
 #include "ui_icons.h"
 #include "ui_input.h"   /* UI_LONG_PRESS_MS: the "held" threshold */
+#include "ui_quick.h"
+#include "ui_sidebar.h"
 #include "ui_text.h"
 #include "ui_theme.h"
 #include "model/settings.h"
 #include "ui_shell.h"   /* ui_shell_go_back: the page-leave seam */
 #include "ui_typing.h"
 
+#define C_GROUND      ui_color(UI_ROLE_GROUND)
 #define C_SURFACE     ui_color(UI_ROLE_SURFACE)
 #define C_BORDER      ui_color(UI_ROLE_BORDER)
 #define C_TEXT        ui_color(UI_ROLE_TEXT)
@@ -44,28 +49,18 @@
 #define C_ON_HL       ui_color(UI_ROLE_ON_HIGHLIGHT)
 
 /* Metrics. The bar is the field plus the Whisper STT tile against the right
- * edge, with a small mode chip between the field and the STT tile; under
- * the bar sits one short row that is the mic (empty field) or the send
- * tile (text in the field), with the Delete button at the left-hand end and
- * the Back button at the right-hand end. The Send state shrinks to 104 px
- * (a third of the 320-px row, for a five-letter word); the Voice-note state is
- * unchanged (176 x 34, the hold gesture's hit area) and keeps the same y.
+ * edge. The DELETE / centre / BACK caps live in the softkey strip below —
+ * the strip's centre cap IS the send/voice-note control (#45), grown over
+ * time to match the menu's three-cap path.
  *
  * Measured layout (320 px panel, 8 px insets, 4 px gaps):
- *   field line: [field 196] [chip 56] [STT 44]             = 304
- *   bottom row: [Delete 40] [Send/mic] [Back 40]           = 304
- *     Delete:  x=8..48 · Back: x=272..312 · Send: 108..212 · Mic: 72..248
- * The field never dips below 196 px, so the T9 ribbon keeps ~49 px pills. */
+ *   field line: [field 252] [STT 44]                      = 304
+ * The field keeps its full width (no chip), so the T9 ribbon keeps ~52 px
+ * pills. The strip's centre cap is the voice note (empty field) / Send
+ * (text) control. */
 #define CMP_INSET_X   8
 #define CMP_BTN       44
 #define CMP_BTN_GAP   4
-#define CMP_MIC_H     34
-#define CMP_MIC_W     176
-#define CMP_SEND_W    104
-#define CMP_MIC_GAP   6
-#define CMP_DEL_W     40
-#define CMP_BACK_W    40
-#define CMP_CHIP_W    56
 #define CMP_LOCK_LIFT 24   /* a swipe this far up locks the touch capture */
 #define CMP_LOCK_BOUNCE_PX 6   /* the lock's "lift a little" (#42)       */
 #define CMP_LOCK_LIFT_MS   90  /* ...and how long the lift takes          */
@@ -73,22 +68,20 @@
 
 static lv_obj_t *g_root;
 static lv_obj_t *g_stt_btn, *g_stt_lbl;
-static lv_obj_t *g_send_btn, *g_send_lbl, *g_send_word;
-static lv_obj_t *g_mic_btn, *g_mic_icon, *g_mic_lbl;
-static lv_obj_t *g_del_btn, *g_back_btn;
-static lv_obj_t *g_del_lbl, *g_back_lbl;
-static lv_obj_t *g_chip_lbl;
-static char g_chip_buf[24];
 
 static ui_field_t  g_field;
 static ui_capture_t g_mic_cap, g_stt_cap;
 static int  g_chat = -1;
-static int  g_width;
 static int  g_field_w;
 static int  g_anchor_y = 0;
 static int  g_last_h = 0;
 static bool g_mic_ok;    /* the OK press in flight is the voice note */
 static int  g_mic_press_y;
+/* The strip's centre cap (the send/voice-note control, #45): the shell
+ * owns the element; this module owns the label and the gestures. */
+static lv_obj_t *g_cap;
+static lv_obj_t *g_cap_lbl;
+static bool g_cap_wired;
 
 static bool g_painting = false;   /* paint() is re-entered via the field's change hook */
 static void (*g_on_change)(void);   /* height moved: re-lay out the page */
@@ -104,25 +97,24 @@ static bool field_empty(void)
     return g_field.text[0] == '\0' && g_field.word[0] == '\0';
 }
 
-/* The mic row belongs to an EMPTY field (Eli: it disappears once text is
- * typed) — except while a capture it owns is still running: hiding the stop
- * control of a live recording would trap it. */
-static bool mic_row_shown(void)
+/* True while the conversation page is visible and owns the strip's centre
+ * cap (not hidden behind another screen or a modal overlay). The cap lives
+ * on the shared softkey bar, so every handler and paint path touching it
+ * must check this first. */
+static bool compose_active(void)
 {
-    return g_root && (field_empty() || ui_capture_running(&g_mic_cap));
+    return g_root && lv_obj_is_visible(g_root) &&
+           !ui_sidebar_is_open() && !ui_quick_is_open();
 }
 
-/* The bottom row is one slot with two tenants: while the field is empty it
- * is the voice note; once there is text it is Send (the touch twin of the
- * green key, and the mic has nothing to record over typed text). */
-static bool send_row_shown(void)
+/* The centre cap is the voice note while the field is empty (and while a
+ * note is live), Send otherwise — the touch twin of the green key, and the
+ * mic has nothing to record over typed text. A live note always stays the
+ * capture control (#41 B4: hiding the stop control of a running recording
+ * would trap it). */
+static bool voice_mode(void)
 {
-    return g_root && !mic_row_shown() && !field_empty();
-}
-
-static int row_y(void)
-{
-    return ui_field_height(&g_field) + CMP_MIC_GAP;
+    return field_empty() || ui_capture_running(&g_mic_cap);
 }
 
 int ui_compose_root_y(void)
@@ -138,7 +130,7 @@ int ui_compose_height(void)
     if (!g_root) {
         return 0;
     }
-    return ui_field_height(&g_field) + CMP_MIC_GAP + CMP_MIC_H;
+    return ui_field_height(&g_field);
 }
 
 ui_field_t *ui_compose_field(void)
@@ -181,16 +173,17 @@ static lv_obj_t *mk_icon(lv_obj_t *parent, const char *glyph)
     return l;
 }
 
-/* The mic row's word: the gesture it is currently in. */
-static const char *mic_word(void)
+/* The centre cap's word: the gesture it is currently in. Short, the cap's
+ * width cannot hold the mic button's long forms. */
+static const char *voice_word(void)
 {
     if (ui_capture_locked(&g_mic_cap)) {
-        return "Locked";
+        return "Lock";
     }
     if (ui_capture_running(&g_mic_cap)) {
-        return "Recording";
+        return "REC";
     }
-    return "Voice note";
+    return "VOICE";
 }
 
 /* Label text is set only when it actually changes: lv_label_set_text
@@ -205,7 +198,7 @@ static void set_label_if_changed(lv_obj_t * lbl, const char * text)
     if (cur && strcmp(cur, text) == 0) {
         return;
     }
-    lv_label_set_text(lbl, text);
+    lv_label_set_text_static(lbl, text);
 }
 
 static void paint(void);
@@ -224,31 +217,8 @@ static void on_field_change(ui_field_t *f, void *user)
     paint();
 }
 
-/* Buttons and mic row follow the editor and the capture states. */
-
-/* The mode indicator in the field line: "<lang>/<mode>" — the phone's own
- * state (language and mode persist across pages and reboots, #44). Hebrew
- * is abbreviated to "עב" (Eli, 2026-12-02); the mode suffix stays. */
-static void update_chip(void)
-{
-    if (!g_chip_lbl) {
-        return;
-    }
-    /* The field's live mode is the phone's mode: persist it (the setter
-     * no-ops when unchanged). */
-    ui_field_mode_t m = ui_field_mode(&g_field);
-    if (m == UI_FIELD_MODE_ABC || m == UI_FIELD_MODE_T9 || m == UI_FIELD_MODE_123) {
-        model_settings_set_keyboard_mode(m == UI_FIELD_MODE_ABC ? MODEL_KBM_ABC
-                                         : m == UI_FIELD_MODE_123 ? MODEL_KBM_123
-                                         : MODEL_KBM_T9);
-    }
-    const char *lang = (model_settings()->keyboard_lang == MODEL_KB_HEBREW)
-                           ? "עב" : "En";
-    snprintf(g_chip_buf, sizeof g_chip_buf, "%s/%s", lang,
-             ui_field_mode_label(&g_field));
-    set_label_if_changed(g_chip_lbl, g_chip_buf);
-}
-
+/* The field follows the editor state; the centre cap follows the capture
+ * states. */
 static void paint(void)
 {
     if (!g_root) {
@@ -257,49 +227,24 @@ static void paint(void)
     g_painting = true;
 
     ui_field_refresh(&g_field);
-    update_chip();
 
-    /* The chip's x tracks the field width (it sits between field and STT). */
-    if (g_chip_lbl) {
-        lv_obj_set_pos(g_chip_lbl, CMP_INSET_X + g_field_w + CMP_BTN_GAP, 0);
-    }
-
-    /* Delete and Back pin to the row's ends; y follows the field height. */
-    if (g_del_btn) {
-        lv_obj_set_pos(g_del_btn, CMP_INSET_X, row_y());
-    }
-    if (g_back_btn) {
-        lv_obj_set_pos(g_back_btn, g_width - CMP_INSET_X - CMP_BACK_W, row_y());
-    }
-
-    /* The mic row exists only in an empty field (Eli's rule: the mic
-     * disappears once text is typed) — and while a capture it owns runs. */
-    if (mic_row_shown()) {
-        lv_obj_remove_flag(g_mic_btn, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_pos(g_mic_btn, (g_width - CMP_MIC_W) / 2, row_y());
+    /* The centre cap (the strip's middle cap) is the voice note while the
+     * field is empty, Send otherwise. Its look is the standard three-cap
+     * path — ground face, border, text; the live note wears the accent
+     * highlight like the old mic button did. */
+    if (g_cap && g_cap_lbl && compose_active()) {
+        bool voice = voice_mode();
         bool live = ui_capture_running(&g_mic_cap);
-        lv_obj_set_style_bg_color(g_mic_btn, live ? C_HIGHLIGHT : C_SURFACE, 0);
-        lv_obj_set_style_border_color(g_mic_btn,
-                                      ui_capture_locked(&g_mic_cap)
-                                          ? C_ACCENT : C_BORDER, 0);
-        set_label_if_changed(g_mic_lbl, mic_word());
-        lv_obj_set_style_text_color(g_mic_lbl, live ? C_ON_HL : C_TEXT, 0);
-        lv_obj_set_style_text_color(g_mic_icon, live ? C_ON_HL : C_ACCENT, 0);
-    } else {
-        lv_obj_add_flag(g_mic_btn, LV_OBJ_FLAG_HIDDEN);
-    }
-
-    /* The bottom row's other tenant: Send, once there is something to send.
-     * Send is shrunk to a third of the row (104 px) for a five-letter word;
-     * the mic keeps 176 px (its hit area is the hold gesture's). The y and
-     * the height are identical across states — the bounce animation and the
-     * press-hold depend on them. */
-    if (send_row_shown()) {
-        lv_obj_remove_flag(g_send_btn, LV_OBJ_FLAG_HIDDEN);
-        lv_obj_set_size(g_send_btn, CMP_SEND_W, CMP_MIC_H);
-        lv_obj_set_pos(g_send_btn, (g_width - CMP_SEND_W) / 2, row_y());
-    } else {
-        lv_obj_add_flag(g_send_btn, LV_OBJ_FLAG_HIDDEN);
+        set_label_if_changed(g_cap_lbl, voice ? voice_word() : "SEND");
+        if (live) {
+            lv_obj_set_style_bg_color(g_cap, C_HIGHLIGHT, 0);
+            lv_obj_set_style_border_color(g_cap, C_HIGHLIGHT, 0);
+            lv_obj_set_style_text_color(g_cap_lbl, C_ON_HL, 0);
+        } else {
+            lv_obj_set_style_bg_color(g_cap, C_GROUND, 0);
+            lv_obj_set_style_border_color(g_cap, C_BORDER, 0);
+            lv_obj_set_style_text_color(g_cap_lbl, C_TEXT, 0);
+        }
     }
 
     /* The STT tile: highlighted while dictating; its glyph is dim when no
@@ -397,11 +342,17 @@ static int pointer_y(void)
     return p.y;
 }
 
-static void on_mic_pressed(lv_event_t *e)
+static void on_cap_pressed(lv_event_t *e)
 {
     (void)e;
+    if (!compose_active()) {
+        return;
+    }
     uint32_t now = lv_tick_get();
     g_mic_press_y = pointer_y();
+    if (!voice_mode()) {
+        return;   /* Send is a tap; nothing starts on press */
+    }
     /* A press while LOCKED stops the note: that press IS the delivery
      * (#41 B4 — ignoring the return here threw every locked note away). */
     if (ui_capture_down(&g_mic_cap, now)) {
@@ -448,10 +399,13 @@ static void pressing_lock(ui_capture_t *cap, lv_obj_t *btn)
     }
 }
 
-static void on_mic_pressing(lv_event_t *e)
+static void on_cap_pressing(lv_event_t *e)
 {
     (void)e;
-    pressing_lock(&g_mic_cap, g_mic_btn);
+    if (!compose_active() || !voice_mode()) {
+        return;   /* the lock gesture belongs to the voice note */
+    }
+    pressing_lock(&g_mic_cap, g_cap);
 }
 
 /* The press was taken away while the finger is still down (LVGL re-searched
@@ -460,21 +414,34 @@ static void on_mic_pressing(lv_event_t *e)
  * finger left the tile (#42 item 3). PRESS_LOCK keeps the tile's press for
  * the whole drag, so this is a safety net; when it does fire the slide is a
  * lock attempt, never a stop. */
-static void on_mic_press_lost(lv_event_t *e)
+static void on_cap_press_lost(lv_event_t *e)
 {
     (void)e;
-    if (!ui_capture_running(&g_mic_cap)) {
+    if (!compose_active() || !ui_capture_running(&g_mic_cap)) {
         return;
     }
     ui_capture_lock(&g_mic_cap);
     paint();
-    lock_bounce(g_mic_btn);
+    lock_bounce(g_cap);
 }
 
-static void on_mic_released(lv_event_t *e)
+static void on_cap_released(lv_event_t *e)
 {
-    (void)e;
+    if (!compose_active()) {
+        return;
+    }
     uint32_t now = lv_tick_get();
+    if (!voice_mode()) {
+        /* Send: the strip's middle cap — the drag guard applies here, a
+         * release is not a send while the finger moved. */
+        if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
+            return;   /* a drag across the cap is not a tap */
+        }
+        ui_compose_send(now);
+        return;
+    }
+    /* Voice note: lifting the finger stops the note (the swipe-up lock
+     * leaves the capture running, swallow_up handles the release). */
     if (ui_capture_lift(&g_mic_cap, now)) {
         deliver_mic(now);
     } else {
@@ -522,16 +489,8 @@ static void on_stt_released(lv_event_t *e)
     }
 }
 
-static void on_send_tap(lv_event_t *e)
-{
-    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
-        return;   /* a drag across the tile is not a tap */
-    }
-    ui_compose_send(lv_tick_get());
-}
-
-/* Delete: the left-hand end of the compose row, the touch twin of the
- * backspace shoulder (SHOULDER-L). It drives the field's own deletion path
+/* Delete: the strip's DELETE cap (the same funnel the backspace shoulder —
+ * SHOULDER-L — takes). It drives the field's own deletion path
  * (ui_field_key's BACK branch) — no new deletion mechanism. On an empty
  * field the field declines the key, which is a harmless no-op: Delete never
  * leaves the page. */
@@ -544,18 +503,11 @@ void ui_compose_delete_tap(void)
     paint();
 }
 
-static void on_delete_tap(lv_event_t *e)
-{
-    (void)e;
-    ui_compose_delete_tap();
-}
-
-/* Back: the right-hand end of the compose row, beside Send. The two-tap
- * rule (Eli, 2026-12-02): the FIRST tap leaves typing/selection — it
- * deactivates the field (the ribbon and caret hide) and keeps the draft;
+/* Back: the strip's BACK cap (the same funnel the right shoulder takes).
+ * The two-tap rule (Eli, 2026-12-02): the FIRST tap leaves typing/selection —
+ * it deactivates the field (the ribbon and caret hide) and keeps the draft;
  * the SECOND tap leaves the page (ui_shell_go_back, the same funnel the
- * right shoulder / BACK key takes). This is the NEW control's rule, NOT the
- * existing shoulder's (which deletes while there is text). */
+ * right shoulder / BACK key takes). The rule is the PAGE's, not the shoulder's. */
 void ui_compose_back_tap(void)
 {
     if (!g_root) {
@@ -568,32 +520,6 @@ void ui_compose_back_tap(void)
     } else {
         ui_shell_go_back();
     }
-}
-
-static void on_back_tap(lv_event_t *e)
-{
-    (void)e;
-    ui_compose_back_tap();
-}
-
-/* The mode chip: tapping cycles T9 -> ABC -> 123 -> T9 (the field's own
- * mode path, the same one the # key and the strip's mode half take). */
-static void on_chip_tap(lv_event_t *e)
-{
-    if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
-        return;   /* a drag is not a tap */
-    }
-    if (!ui_field_focused(&g_field)) {
-        /* Leave the field's deactivated state by re-focusing it first: the
-         * strip and this chip are the field's faces, not the page's. */
-        ui_field_set_focus(&g_field, true);
-        ui_field_refresh(&g_field);
-        paint();
-        return;
-    }
-    ui_field_cycle_mode(&g_field);
-    ui_field_refresh(&g_field);
-    paint();
 }
 
 /* ------------------------------------------------------------------ */
@@ -651,6 +577,21 @@ bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
     if (!g_root) {
         return false;
     }
+
+    /* A voice-note press that ui_compose_key_down() started owns its release
+     * regardless of field focus (e.g. after Back #1 deactivated the field).
+     * Rejecting the release here would leave g_mic_cap stuck in RECORDING,
+     * so the next press would lock it instead of starting a new note. */
+    if (key == HAL_KEY_OK && g_mic_ok) {
+        g_mic_ok = false;
+        if (ui_capture_up(&g_mic_cap, now_ms)) {
+            deliver_mic(now_ms);
+        } else {
+            paint();
+        }
+        return true;
+    }
+
     /* The Back button's deactivation (#44) is a real state, not a cosmetic
      * one: a typing key is the keypad's way back in — it re-focuses the
      * field and falls through. Anything else hands back to the shell, so
@@ -662,16 +603,6 @@ bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
         ui_field_set_focus(&g_field, true);
         ui_field_refresh(&g_field);
         paint();
-    }
-
-    if (key == HAL_KEY_OK && g_mic_ok) {
-        g_mic_ok = false;
-        if (ui_capture_up(&g_mic_cap, now_ms)) {
-            deliver_mic(now_ms);
-        } else {
-            paint();
-        }
-        return true;
     }
 
     if (key == HAL_KEY_STAR) {
@@ -756,6 +687,7 @@ void ui_compose_set_chat(int chat_idx)
     }
     g_chat = chat_idx;
     ui_field_clear(&g_field);
+    ui_field_set_focus(&g_field, true);
     ui_capture_reset(&g_mic_cap);
     ui_capture_reset(&g_stt_cap);
     g_mic_ok = false;
@@ -768,6 +700,7 @@ void ui_compose_clear(void)
         return;
     }
     ui_field_clear(&g_field);
+    ui_field_set_focus(&g_field, true);
     ui_capture_reset(&g_mic_cap);
     ui_capture_reset(&g_stt_cap);
     g_mic_ok = false;
@@ -791,7 +724,6 @@ void ui_compose_build(lv_obj_t *parent, int w)
     if (!parent || g_root) {
         return;
     }
-    g_width = w;
 
     g_root = lv_obj_create(parent);
     lv_obj_remove_style_all(g_root);
@@ -804,9 +736,10 @@ void ui_compose_build(lv_obj_t *parent, int w)
     ui_field_set_placeholder(&g_field, "Type a message");
     ui_field_set_picker_enabled(&g_field, true);   /* #48 picker in the bar */
 
-    /* The mode chip sits between the field and the STT tile: the mode
-     * indicator is the face of the phone's typing state on this screen. */
-    int field_w = w - 2 * CMP_INSET_X - CMP_CHIP_W - CMP_BTN - 2 * CMP_BTN_GAP;
+    /* The field keeps its full width (no chip); the STT tile stays against
+     * the bar's edge. The mode readout is the status bar's, not a third
+     * control in the row. */
+    int field_w = w - 2 * CMP_INSET_X - CMP_BTN - CMP_BTN_GAP;
     if (field_w < 60) {
         field_w = 60;
     }
@@ -831,81 +764,22 @@ void ui_compose_build(lv_obj_t *parent, int w)
     lv_obj_add_event_cb(g_stt_btn, on_stt_released, LV_EVENT_RELEASED, NULL);
     lv_obj_add_event_cb(g_stt_btn, on_stt_press_lost, LV_EVENT_PRESS_LOST, NULL);
 
-    /* The mode chip (the mode indicator, #44): "<lang>/<mode>" in the field
-     * line, next to the field. Tap cycles the mode (the same path the # key
-     * and the strip's mode half take). */
-    int chip_x = CMP_INSET_X + field_w + CMP_BTN_GAP;
-    g_chip_lbl = lv_label_create(g_root);
-    lv_obj_set_style_pad_all(g_chip_lbl, 0, 0);
-    lv_obj_set_size(g_chip_lbl, CMP_CHIP_W, CMP_BTN);
-    lv_obj_set_pos(g_chip_lbl, chip_x, 0);
-    lv_obj_set_style_radius(g_chip_lbl, 0, 0);
-    lv_obj_set_style_bg_opa(g_chip_lbl, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(g_chip_lbl, C_SURFACE, 0);
-    lv_obj_set_style_border_width(g_chip_lbl, 2, 0);
-    lv_obj_set_style_border_color(g_chip_lbl, C_BORDER, 0);
-    lv_obj_set_style_text_align(g_chip_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_text_static(g_chip_lbl, "En/T9");
-    lv_obj_add_flag(g_chip_lbl, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(g_chip_lbl, on_chip_tap, LV_EVENT_RELEASED, NULL);
-
-    /* The Delete button: the left-hand end of the bottom row, the touch twin
-     * of the backspace shoulder. */
-    g_del_btn = mk_button(g_root, CMP_INSET_X, CMP_BTN + CMP_MIC_GAP,
-                          CMP_DEL_W, CMP_MIC_H);
-    g_del_lbl = lv_label_create(g_del_btn);
-    lv_obj_remove_flag(g_del_lbl, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_pad_all(g_del_lbl, 0, 0);
-    lv_label_set_text(g_del_lbl, I_DELETE);
-    lv_obj_center(g_del_lbl);
-    lv_obj_add_event_cb(g_del_btn, on_delete_tap, LV_EVENT_RELEASED, NULL);
-
-    /* The Back button: the right-hand end of the bottom row, beside Send.
-     * Two taps: exit typing first, then leave the page (see the seam). */
-    g_back_btn = mk_button(g_root, w - CMP_INSET_X - CMP_BACK_W,
-                           CMP_BTN + CMP_MIC_GAP, CMP_BACK_W, CMP_MIC_H);
-    g_back_lbl = lv_label_create(g_back_btn);
-    lv_obj_remove_flag(g_back_lbl, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_pad_all(g_back_lbl, 0, 0);
-    lv_label_set_text(g_back_lbl, I_BACK);
-    lv_obj_center(g_back_lbl);
-    lv_obj_add_event_cb(g_back_btn, on_back_tap, LV_EVENT_RELEASED, NULL);
-
-    /* Send: the bottom row's other tenant (green key's touch twin). */
-    g_send_btn = mk_button(g_root, (w - CMP_SEND_W) / 2, CMP_BTN + CMP_MIC_GAP,
-                           CMP_SEND_W, CMP_MIC_H);
-    g_send_lbl = lv_label_create(g_send_btn);
-    lv_obj_remove_flag(g_send_lbl, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_pad_all(g_send_lbl, 0, 0);
-    lv_label_set_text(g_send_lbl, I_SEND);
-    lv_obj_align(g_send_lbl, LV_ALIGN_LEFT_MID, 14, 0);
-    g_send_word = lv_label_create(g_send_btn);
-    lv_obj_remove_flag(g_send_word, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_pad_all(g_send_word, 0, 0);
-    lv_label_set_text(g_send_word, "Send");
-    lv_obj_align(g_send_word, LV_ALIGN_LEFT_MID, 30, 0);
-    lv_obj_add_event_cb(g_send_btn, on_send_tap, LV_EVENT_RELEASED, NULL);
-
-    /* The voice-note button, centred under the bar (empty field only). */
-    g_mic_btn = mk_button(g_root, (w - CMP_MIC_W) / 2, CMP_BTN + CMP_MIC_GAP,
-                          CMP_MIC_W, CMP_MIC_H);
-    g_mic_icon = lv_label_create(g_mic_btn);
-    lv_obj_remove_flag(g_mic_icon, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_pad_all(g_mic_icon, 0, 0);
-    lv_label_set_text(g_mic_icon, I_MIC);
-    lv_obj_align(g_mic_icon, LV_ALIGN_LEFT_MID, 12, 0);
-
-    g_mic_lbl = lv_label_create(g_mic_btn);
-    lv_obj_remove_flag(g_mic_lbl, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_pad_all(g_mic_lbl, 0, 0);
-    lv_label_set_text(g_mic_lbl, "Voice note");
-    lv_obj_align(g_mic_lbl, LV_ALIGN_LEFT_MID, 38, 0);
-
-    lv_obj_add_event_cb(g_mic_btn, on_mic_pressed, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(g_mic_btn, on_mic_pressing, LV_EVENT_PRESSING, NULL);
-    lv_obj_add_flag(g_mic_btn, LV_OBJ_FLAG_PRESS_LOCK);   /* #42 - see above */
-    lv_obj_add_event_cb(g_mic_btn, on_mic_released, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(g_mic_btn, on_mic_press_lost, LV_EVENT_PRESS_LOST, NULL);
+    /* The centre cap of the softkey strip IS the send/voice-note control
+     * (#45) — the standard three-cap path's middle cap. The shell owns the
+     * element; this module owns the label and the gestures. #42's PRESS_LOCK
+     * keeps the cap's press for the whole drag, or a slide hands the press to
+     * whatever is behind the strip (the bounce can never fire, and a
+     * PRESS_LOST ends the capture at the slide's edge). */
+    g_cap = ui_shell_centre_cap();
+    g_cap_lbl = ui_shell_centre_cap_label();
+    if (g_cap && !g_cap_wired) {
+        lv_obj_add_event_cb(g_cap, on_cap_pressed, LV_EVENT_PRESSED, NULL);
+        lv_obj_add_event_cb(g_cap, on_cap_pressing, LV_EVENT_PRESSING, NULL);
+        lv_obj_add_flag(g_cap, LV_OBJ_FLAG_PRESS_LOCK);
+        lv_obj_add_event_cb(g_cap, on_cap_released, LV_EVENT_RELEASED, NULL);
+        lv_obj_add_event_cb(g_cap, on_cap_press_lost, LV_EVENT_PRESS_LOST, NULL);
+        g_cap_wired = true;
+    }
 
     ui_capture_reset(&g_mic_cap);
     ui_capture_reset(&g_stt_cap);
@@ -927,22 +801,6 @@ void ui_compose_restyle(void)
     ui_field_restyle(&g_field);
 
     lv_obj_set_style_text_font(g_stt_lbl, ui_font_icon(), 0);
-    lv_obj_set_style_text_font(g_send_lbl, ui_font_icon_s(), 0);
-    lv_obj_set_style_text_font(g_send_word, ui_font_body_m(), 0);
-    lv_obj_set_style_text_font(g_mic_icon, ui_font_icon_s(), 0);
-    lv_obj_set_style_text_font(g_mic_lbl, ui_font_body_m(), 0);
-    lv_obj_set_style_text_color(g_send_word, C_TEXT, 0);
-    lv_obj_set_style_text_color(g_send_lbl, C_ACCENT, 0);
-
-    /* The #44 furniture: chip (the mode/language indicator), Delete and
-     * Back. Fonts: chrome for the chip (it must fit 56 px), the standard
-     * icons for Delete and Back. */
-    lv_obj_set_style_text_font(g_chip_lbl, ui_font_chrome(), 0);
-    lv_obj_set_style_text_color(g_chip_lbl, C_ACCENT, 0);
-    lv_obj_set_style_text_font(g_del_lbl, ui_font_icon_s(), 0);
-    lv_obj_set_style_text_color(g_del_lbl, C_TEXT_DIM, 0);
-    lv_obj_set_style_text_font(g_back_lbl, ui_font_icon_s(), 0);
-    lv_obj_set_style_text_color(g_back_lbl, C_TEXT, 0);
 
     paint();
 }

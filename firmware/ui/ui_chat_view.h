@@ -43,8 +43,9 @@ bool ui_chatview_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms);
 bool ui_chatview_repeatable(hal_key_t key);
 
 /* The page's touch back: the header band (caret + name) taps back to the chat
- * list. With the softkey strip replaced by the compose row there is no cap to
- * press, and navigation belongs to the shell, so it hands the callback in. */
+ * list. The strip keeps the BACK cap (#45), but the header band stays a free
+ * touch route for it, and navigation belongs to the shell, so it hands the
+ * callback in. */
 void ui_chatview_set_back_cb(void (*cb)(void));
 
 /* Open chat `chat_idx`'s conversation: load its messages from the model,

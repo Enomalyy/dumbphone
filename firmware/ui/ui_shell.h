@@ -148,6 +148,19 @@ void ui_shell_test_softkey_tap(hal_key_t key);
  * Never called on the device. */
 void ui_shell_test_font_fail(bool fail);
 
+/* #45 — the mode readout's current text (the status-bar label). Test-only,
+ * NULL before build. */
+const char *ui_shell_test_mode_readout(void);
+
+/* The takeover strip's centre cap — the conversation page wires its
+ * send/voice-note gestures onto it. Both NULL before the bar is built.
+ * Not test-only: the conversation page reads them at build time. */
+lv_obj_t *ui_shell_centre_cap(void);
+lv_obj_t *ui_shell_centre_cap_label(void);
+
+/* Test-only — the centre cap's current text (NULL when hidden). */
+const char *ui_shell_test_centre_cap(void);
+
 #ifdef __cplusplus
 }
 #endif

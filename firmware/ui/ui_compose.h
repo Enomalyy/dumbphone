@@ -2,10 +2,10 @@
  * ui_compose.h — the compose row of the conversation screen (issue #25).
  *
  * The bottom block of a conversation: the shared T9 field (ui_field) with the
- * Whisper STT button and the send button on its right, and — while the field
- * is EMPTY — the voice-note button centred under it. The softkey strip is
- * replaced on this screen (Eli's sketch, 28/11): the compose/T9 row is the
- * bottom furniture here, so the page is a full-height one (ui_pages.h).
+ * Whisper STT button on its right. The compose row sits ABOVE the shared
+ * softkey strip (#45): the strip's DELETE/BACK caps and its centre cap — the
+ * send/voice-note control — are the page's bottom furniture (see the page's
+ * key hook), not a bespoke second row of buttons.
  *
  * Input contract (issue #25's key-map comments are authoritative):
  *
@@ -53,7 +53,7 @@ void ui_compose_set_chat(int chat_idx);
 /* Bottom-anchor the block inside a page `page_h` tall. */
 void ui_compose_anchor(int page_h);
 
-/* The height the block wants right now (field line + ribbon + mic row). */
+/* The height the block wants right now (field line + ribbon). */
 int ui_compose_height(void);
 
 /* The vertical position of the row in its parent — the exact value the
@@ -103,10 +103,10 @@ ui_field_t *ui_compose_field(void);
 }
 #endif
 
-/* #44 — the compose row's new controls. Called by the buttons' handlers
- * (and by tests); the Delete call drives the field's own deletion path
- * (ui_field_key's BACK branch), the Back call follows the two-tap rule
- * documented in ui_compose.c: first tap exits typing (deactivates the
- * field), second tap leaves the page. */
+/* The strip's DELETE cap (SHOULDER-L) and BACK cap (SHOULDER-R) — the
+ * actions the page's key hook calls. The Delete call drives the field's own
+ * deletion path (ui_field_key's BACK branch); the Back call follows the
+ * two-tap rule: first tap deactivates the field (draft kept), second tap
+ * leaves the page. */
 void ui_compose_delete_tap(void);
 void ui_compose_back_tap(void);

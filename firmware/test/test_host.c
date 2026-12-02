@@ -45,6 +45,7 @@
 #include "model/t9_dict.h"
 #include "ui/ui_capture.h"
 #include "ui/ui_chat_view.h"
+#include "ui/ui_keymap.h"
 #include "ui/ui_compose.h"
 #include "ui/ui_shell.h"
 #include "ui/ui_home.h"
@@ -4886,6 +4887,174 @@ static void test_compose_picker_back_and_send(void)
     ui_shell_show_screen(UI_SCREEN_HOME);
 }
 
+/* Leg 45: the mode readout in the status bar (every page, readout only),
+ * the DELETE/BACK softkey caps on the conversation page, and the centre
+ * mode cell. Driven through the real seams — the funnel for the caps, the
+ * cell's own tap/hold paths, the model's mutators for the readout, and the
+ * shared status-bar formatter — the same paths the screens take. */
+static void test_mode_readout_45(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_load();
+    ui_shell_push_screen(UI_SCREEN_HOME);
+
+    /* (1) The readout, all six lang/mode combinations, changing the instant
+     *     the model setting changes — one poll, no event plumbing. */
+    static const struct { uint8_t lang, mode; const char *expected; } combos[] = {
+        { MODEL_KB_LATIN,  MODEL_KBM_T9,  "En/T9"  },
+        { MODEL_KB_LATIN,  MODEL_KBM_ABC, "En/ABC" },
+        { MODEL_KB_LATIN,  MODEL_KBM_123, "En/123" },
+        { MODEL_KB_HEBREW, MODEL_KBM_T9,  "עב/T9"  },
+        { MODEL_KB_HEBREW, MODEL_KBM_ABC, "עב/ABC" },
+        { MODEL_KB_HEBREW, MODEL_KBM_123, "עב/123" },
+    };
+    for (size_t i = 0; i < sizeof(combos) / sizeof(combos[0]); i++) {
+        model_settings_set_keyboard_lang(combos[i].lang);
+        model_settings_set_keyboard_mode(combos[i].mode);
+        ui_shell_run_iteration();
+        const char *text = ui_shell_test_mode_readout();
+        CHECK(text && strcmp(text, combos[i].expected) == 0,
+              "45: status-bar readout shows <lang>/<mode>");
+        /* The centre cap on HOME is the home page's own action — never the
+         * conversation page's send/voice-note words (the page owns the cap
+         * only while it is on top). */
+        const char *cap = ui_shell_test_centre_cap();
+        CHECK(cap && strcmp(cap, "SEND") != 0 && strcmp(cap, "VOICE") != 0 &&
+              strcmp(cap, "REC") != 0 && strcmp(cap, "LOCK") != 0,
+              "45: the centre cap on HOME is not the conversation control");
+    }
+
+    /* (2) The CONV page's keymap: shoulder_l -> ACT_DELETE, shoulder_r ->
+     *     ACT_GO_BACK; the caps read DELETE and BACK. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    const keymap_t *km = ui_chatview_keymap();
+    CHECK(km && km->shoulder_l == ACT_DELETE,
+          "45: keymap shoulder_l binds ACT_DELETE");
+    CHECK(km && km->shoulder_r == ACT_GO_BACK,
+          "45: keymap shoulder_r binds ACT_GO_BACK");
+    CHECK(km && ui_keymap_label(km->shoulder_l) &&
+          strcmp(ui_keymap_label(km->shoulder_l), "DELETE") == 0,
+          "45: DELETE cap reads DELETE");
+    CHECK(km && ui_keymap_label(km->shoulder_r) &&
+          strcmp(ui_keymap_label(km->shoulder_r), "BACK") == 0,
+          "45: BACK cap reads BACK");
+
+    /* (3) The two-tap BACK rule through the caps — the funnel. First tap
+     *     exits typing and keeps the draft; second tap leaves the page. */
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_t *f = ui_compose_field();
+    ui_field_set_focus(f, true);
+    ui_field_insert(f, "hello");
+    ui_shell_test_softkey_tap(HAL_KEY_SHOULDER_R);   /* the BACK cap */
+    CHECK(!ui_field_focused(f), "45: BACK cap #1 deactivates the field");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0,
+          "45: the draft survives the first tap");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "45: BACK cap #1 stays on the page");
+    ui_shell_test_softkey_tap(HAL_KEY_SHOULDER_R);   /* the BACK cap again */
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "45: BACK cap #2 leaves the page");
+
+    /* (4) The DELETE cap: the field's own deletion path, via the funnel. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_set_focus(f, true);
+    ui_field_insert(f, "hello");
+    ui_shell_test_softkey_tap(HAL_KEY_SHOULDER_L);   /* the DELETE cap */
+    CHECK(strcmp(ui_field_text(f), "hell") == 0,
+          "45: DELETE cap removes one character via the field's own path");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "45: DELETE cap never leaves the page");
+
+    /* (5) The centre cap: the takeover strip's middle cap — the send/voice-
+     *     note control, exactly the default three-cap path's middle cap.
+     *     VOICE while the field is empty, SEND once there is text, REC while
+     *     a note runs; the status bar keeps the mode/language readout. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_set_mode(f, UI_FIELD_MODE_T9);
+    ui_field_set_focus(f, true);
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_shell_typing_sync(ui_compose_field());   /* the production on_show path */
+
+    const char *cap = ui_shell_test_centre_cap();
+    CHECK(cap && strcmp(cap, "VOICE") == 0,
+          "45: the centre cap shows VOICE on an empty field");
+
+    /* Text in the field: the cap becomes Send — repainted through the same
+     * production relayout path the page takes. Tapping the cap through the
+     * generic funnel must NOT send — the page owns the cap (regression check). */
+    ui_field_insert(f, "hello");
+    ui_compose_relayout();   /* the page's repaint path, fired by the field change */
+    CHECK(strcmp(ui_shell_test_centre_cap(), "SEND") == 0,
+          "45: the centre cap shows SEND once text is typed");
+    ui_shell_test_softkey_tap(HAL_KEY_OK);   /* the generic funnel is guarded */
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "45: the generic OK tap does not leave the page");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0,
+          "45: the draft survives the guarded tap");
+
+    /* A live note turns the cap back to the capture control (#41 B4). */
+    ui_compose_clear();   /* drop the draft: the field is empty again */
+    ui_compose_key_down(HAL_KEY_OK, 0x100);   /* hold OK: the voice note starts */
+    CHECK(strcmp(ui_shell_test_centre_cap(), "REC") == 0,
+          "45: the centre cap shows REC while a note runs");
+
+    /* The release ends the note here (the double-press window keeps the
+     * deliver deferred); the tick delivers it and the cap returns to VOICE. */
+    ui_compose_key(HAL_KEY_OK, 0, 0x400);
+    ui_compose_tick(0x1000);   /* the deferred window closes: deliver + reset */
+    CHECK(strcmp(ui_shell_test_centre_cap(), "VOICE") == 0,
+          "45: the centre cap returns to VOICE once the note ends");
+
+    /* The status bar keeps the mode/language readout the caps never show. */
+    ui_shell_run_iteration();
+    CHECK(strcmp(ui_shell_test_mode_readout(), "En/T9") == 0,
+          "45: the status bar keeps the mode/language readout");
+
+    /* Regression: hardware OK hold-release must finish even when the field
+     * was deactivated (Back #1), instead of leaving the capture stuck in
+     * RECORDING so a later press locks it. */
+    ui_compose_back_tap();   /* Back #1: unfocus the field */
+    CHECK(!ui_field_focused(f), "45: Back #1 unfocuses the field");
+    CHECK(ui_compose_key_down(HAL_KEY_OK, 0x2000),
+          "45: hardware OK starts recording while field unfocused");
+    CHECK(strcmp(ui_shell_test_centre_cap(), "REC") == 0,
+          "45: centre cap shows REC while unfocused hold runs");
+    CHECK(ui_compose_key(HAL_KEY_OK, 500, 0x2500),
+          "45: hardware OK release is consumed while field unfocused");
+    CHECK(strcmp(ui_shell_test_centre_cap(), "VOICE") == 0,
+          "45: centre cap returns to VOICE on release (not stuck in REC)");
+    ui_compose_tick(0x3000);   /* window closes cleanly */
+
+    /* Back #2 leaves CONV; on HOME the shared centre cap's compose touch
+     * handlers must stay inert and never overwrite OPEN with REC/VOICE. */
+    ui_compose_back_tap();
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "45: Back #2 leaves CONV for HOME");
+    CHECK(strcmp(ui_shell_test_centre_cap(), "OPEN") == 0,
+          "45: HOME centre cap is OPEN after leaving CONV");
+    lv_obj_t *centre = ui_shell_centre_cap();
+    lv_obj_send_event(centre, LV_EVENT_PRESSED, NULL);
+    CHECK(strcmp(ui_shell_test_centre_cap(), "OPEN") == 0,
+          "45: pressing centre cap on HOME does not change it to REC/VOICE");
+    /* Re-entering CONV restores field focus (identical to a fresh boot). */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    CHECK(ui_field_focused(ui_compose_field()),
+          "45: re-entering CONV restores field focus");
+
+    /* back to factory state for the tests that follow */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_push_screen(UI_SCREEN_HOME);
+}
+
 /* Leg 44 (compose row): Back (two-tap), Delete (the field's own path) and
  * the sticky keyboard-mode indicator. Driven through the real seams —
  * ui_compose_back_tap()/ui_compose_delete_tap() and the shared field — the
@@ -7038,6 +7207,7 @@ int main(void)
     test_field_view_utf8_and_ribbon();
     test_compose_picker_back_and_send();
     test_compose_row_44();
+    test_mode_readout_45();
     test_shell_back_and_menu_under_sidebar();
     test_shell_held_shortcut_under_sidebar();
     test_shell_quick_dismiss_rearms_wallpaper();

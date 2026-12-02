@@ -173,20 +173,41 @@ static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_font_t *font,
     return lbl;
 }
 
+/* The mode readout's text: "<lang>/<mode>" of the phone's typing state,
+ * read straight off the model — never off a field, which no page has to
+ * be open to. */
+static void mode_readout_str(char *buf, size_t n)
+{
+    const model_settings_t *s = model_settings();
+    const char *lang = (s && s->keyboard_lang == MODEL_KB_HEBREW) ? "עב" : "En";
+    const char *mode = (s && s->keyboard_mode == MODEL_KBM_ABC) ? "ABC"
+                       : (s && s->keyboard_mode == MODEL_KBM_123) ? "123"
+                                                                   : "T9";
+    snprintf(buf, n, "%s/%s", lang, mode);
+}
+
 /* ------------------------------------------------------------------ */
 /* Status bar (pinned top)                                             */
 /* ------------------------------------------------------------------ */
 
 /* Every label the frame paints, so the appearance pass can restyle it.
- * SB_LABELS_MAX is the worst case: signal, "4G", transport, battery icon,
- * battery value, clock (issue #35 item 4 — the array was 5 with 6 writes). */
-#define SB_LABELS_MAX 7
+ * SB_LABELS_MAX is the worst case: signal, "4G", transport, mode readout,
+ * battery icon, battery value, ringer glyph, clock (issue #35 item 4 — the
+ * array was 5 with 6 writes; #45 adds the mode readout). */
+#define SB_LABELS_MAX 8
 static lv_obj_t *sb_lbl[SB_LABELS_MAX];
 static int       sb_n;
 /* The ringer glyph (#24): its text follows the model's sound mode, polled
  * once per iteration (the sheet is not the status bar's owner). */
 static lv_obj_t *lbl_sound;
 static uint8_t   sb_sound = 0xFF;   /* last painted mode (0xFF: none yet) */
+
+/* The mode readout (#45): the phone's "<lang>/<mode>" in the status bar.
+ * The source of truth is the MODEL — no page has to be open for it to be
+ * right. */
+static char sb_mode_buf[24];
+static lv_obj_t *lbl_mode;
+static void mode_readout_str(char *buf, size_t n);
 
 /* Status-bar geometry, derived from the panel width (issue #35 item 6: the
  * x positions were 320-px literals). The right cluster is laid out from the
@@ -207,6 +228,13 @@ static uint8_t   sb_sound = 0xFF;   /* last painted mode (0xFF: none yet) */
  * sheet. The slot is reserved at every mode so nothing shifts. */
 #define SB_SOUND_W    18
 #define SB_SOUND_X    (SB_ICON_X - 6 - SB_SOUND_W)
+/* #45 mode readout: its right edge (SB_TRANSPORT_X + 34 + 54 = 146 at 320 px)
+ * must stay left of the ringer glyph's slot. Geometry is a runtime value, so
+ * the static pin is against the documented 320-px baseline identity
+ * (SB_SOUND_X = 320 - 6 - 60 - 4 - 40 - 2 - 22 - 6 - 18 = 162; 16 px of
+ * headroom). The runtime build_status_bar check warns on narrower panels. */
+_Static_assert(SB_TRANSPORT_X + 34 + 54 < 162,
+               "mode readout: right edge must stay left of the ringer glyph (SB_SOUND_X = 162 at 320 px)");
 
 /* The live transport's short name ("" draws nothing — the fixture leaves
  * every golden frame untouched). */
@@ -230,6 +258,22 @@ static void build_status_bar(lv_obj_t *parent)
         sb_lbl[sb_n++] = make_label(parent, g_transport, f_chrome, C_TEXT,
                                     SB_TRANSPORT_X, 5, 30);
     }
+    /* The mode readout (#45): "<lang>/<mode>" of the phone's typing state,
+     * readout only, pinned to the free gap right of the transport slot.
+     * Headroom at 320 px: x = SB_TRANSPORT_X + 34 (92) + 54 = 146 < the
+     * ringer glyph's slot (SB_SOUND_X = 162) — 16 px. Nothing else moves:
+     * signal, 4G, transport, ringer, battery, battery % and clock all keep
+     * their shipped x. Geometry is a runtime value (§15), so the 200–240 px
+     * small geometries are warned at build and fit by the clip, not resized. */
+    mode_readout_str(sb_mode_buf, sizeof sb_mode_buf);
+    lbl_mode = make_label(parent, sb_mode_buf, f_chrome, C_TEXT,
+                          SB_TRANSPORT_X + 34, 5, 54);
+    if (SB_TRANSPORT_X + 34 + 54 >= SB_SOUND_X - 2) {
+        fprintf(stderr,
+                "ui_shell: status bar too narrow for the mode readout (%d px used of %d)\n",
+                SB_TRANSPORT_X + 34 + 54, SB_SOUND_X);
+    }
+    sb_lbl[sb_n++] = lbl_mode;
 
     sb_lbl[sb_n++] = make_label(parent, I_BATTERY, f_icon, C_TEXT,
                                 SB_ICON_X, 4, SB_ICON_W);
@@ -535,6 +579,8 @@ static void do_action(action_t a, hal_key_t key)
     }
 }
 
+static bool strip_takeover(void);
+
 /* ONE entry point for a key that ends at the shell: the quick-actions
  * sheet and an open sidebar own the pad first, then a page that owns a live
  * text field sees the raw key (P1b, #34) — through the page's own key hook,
@@ -567,7 +613,15 @@ static void on_softkey_tap(lv_event_t *e)
     if (ui_input_drag_moved() || lv_indev_get_press_moved(lv_event_get_indev(e))) {
         return;   /* it was a drag, not a tap (same rule as list rows) */
     }
-    funnel_key_tap((hal_key_t)(intptr_t)lv_event_get_user_data(e), 0);
+    hal_key_t key = (hal_key_t)(intptr_t)lv_event_get_user_data(e);
+    /* Takeover: the page owns the centre cap (its send/voice-note gestures) —
+     * the generic funnel must not double-fire it, unless an overlay owns the
+     * strip right now. */
+    if (strip_takeover() && key == HAL_KEY_OK &&
+        !ui_sidebar_is_open() && !ui_quick_is_open()) {
+        return;
+    }
+    funnel_key_tap(key, 0);
 }
 
 /* Contextual softkey legend (spec §12.2): three caps, one per mirrored
@@ -614,6 +668,33 @@ static void update_softkeys(const keymap_t *km)
             lv_obj_add_flag(sk_cap[i], LV_OBJ_FLAG_HIDDEN);
         }
     }
+}
+
+/* ── The takeover strip (#45) ─────────────────────────────────────────
+ *
+ * A page whose keymap binds DELETE/GO_BACK owns the strip: it keeps the
+ * standard caps (DELETE / BACK) and puts the page's own centre control in
+ * the middle cap — the conversation page's send/voice-note control. The
+ * keyboard mode and language are the top bar's readout; mode changes come
+ * from the # key, not from the strip.
+ */
+static const keymap_t *strip_page_keymap(void)
+{
+    /* The page's keymap, with the same home fallback page_keymap uses —
+     * a page with no keymap hook is never takeover-shaped, so the fallback
+     * cannot accidentally bind DELETE/GO_BACK. */
+    const ui_page_t *pg = ui_page_for_screen(screen_stack[stack_top]);
+    return (pg && pg->keymap) ? pg->keymap() : ui_home_keymap();
+}
+
+/* The takeover condition: the page's keymap binds shoulder_l = ACT_DELETE
+ * and shoulder_r = ACT_GO_BACK. Every other page keeps #43's typing halves
+ * exactly as they are today. */
+static bool strip_takeover(void)
+{
+    const keymap_t *km = strip_page_keymap();
+    return km && km->shoulder_l == ACT_DELETE
+              && km->shoulder_r == ACT_GO_BACK;
 }
 
 /* HEADERS face at the cap's own size (defined with the font accessors). */
@@ -686,7 +767,7 @@ static void show_typing_bar(void)
         return;
     }
 
-    /* Caps stay hidden — the field replaces the legend. */
+    /* The caps stay hidden — the #43 typing halves own the bar. */
     for (int i = 0; i < 3; i++) {
         lv_obj_add_flag(sk_cap[i], LV_OBJ_FLAG_HIDDEN);
     }
@@ -722,15 +803,65 @@ static void show_typing_bar(void)
     lv_obj_center(sk_t_lbl[1]);
 }
 
+/* The strip's takeover face (#45): the page's own caps, DELETE / BACK, in
+ * the standard three-cap layout — the centre cap is LEFT VISIBLE for the
+ * page's own centre control (the conversation page's send/voice-note
+ * control), whose label the page sets on its own. The keyboard mode and
+ * language are the status bar's readout; mode changes come from the # key. */
+static void show_chat_strip(void)
+{
+    /* #43's typing halves stay hidden — the caps own the bar. */
+    for (int i = 0; i < 2; i++) {
+        lv_obj_add_flag(sk_t_box[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    const keymap_t *km = strip_page_keymap();
+    const char *left_txt  = km ? ui_keymap_label(km->shoulder_l) : NULL;
+    const char *right_txt = km ? ui_keymap_label(km->shoulder_r) : NULL;
+    if (left_txt) {
+        lv_obj_clear_flag(sk_cap[0], LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text_static(sk_lbl[0], left_txt);
+    } else {
+        lv_obj_add_flag(sk_cap[0], LV_OBJ_FLAG_HIDDEN);
+    }
+    /* The centre cap is the page's control (unlabelled here — the page sets
+     * its own text); its look is the standard cap, exactly like the menu. */
+    lv_obj_clear_flag(sk_cap[1], LV_OBJ_FLAG_HIDDEN);
+    if (right_txt) {
+        lv_obj_clear_flag(sk_cap[2], LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text_static(sk_lbl[2], right_txt);
+    } else {
+        lv_obj_add_flag(sk_cap[2], LV_OBJ_FLAG_HIDDEN);
+    }
+
+    /* The field's live mode is the phone's mode: persist it, the same call
+     * #43's strip makes (the setter no-ops when unchanged). */
+    if (g_typing_field) {
+        ui_field_mode_t m = ui_field_mode(g_typing_field);
+        if (m == UI_FIELD_MODE_ABC || m == UI_FIELD_MODE_T9 || m == UI_FIELD_MODE_123) {
+            model_settings_set_keyboard_mode(m == UI_FIELD_MODE_ABC ? MODEL_KBM_ABC
+                                             : m == UI_FIELD_MODE_123 ? MODEL_KBM_123
+                                             : MODEL_KBM_T9);
+        }
+    }
+}
+
 /* The strip's whole content, as one call: the typing bar if a field is
  * focused, else the caps. All callers go through here so the two faces can
  * never disagree. */
 static void sync_strip(void)
 {
+    /* The takeover (#45): a page whose keymap binds DELETE/GO_BACK owns the
+     * strip's caps and puts its own centre control in the middle cap — never
+     * the #43 typing halves, even with a focused field. Every other page
+     * keeps #43 untouched. */
+    if (strip_takeover()) {
+        show_chat_strip();
+        return;
+    }
     if (g_typing_field) {
         show_typing_bar();
     } else {
-        update_softkeys(page_keymap());
+        update_softkeys(strip_page_keymap());
     }
 }
 
@@ -800,6 +931,7 @@ static void build_softkey_bar(lv_obj_t *parent)
         lv_obj_center(sk_t_lbl[i]);
         lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
     }
+
 }
 
 
@@ -929,9 +1061,10 @@ const ui_page_t *ui_pages[UI_PAGE_COUNT] = {
     [UI_SCREEN_CONTACTS]      = &ui_page_contacts,
     [UI_SCREEN_STUB]          = &ui_page_stub,
     [UI_SCREEN_LOCK]          = &ui_page_lock,
-    /* The conversation page (#25) replaces the softkey strip with the compose
-     * row: full height, its own key hooks, and the backspace shoulder is the
-     * one repeatable key on it. */
+    /* The conversation page (#25/#45): the compose row sits above the
+     * standard softkey strip (DELETE/BACK caps + the page's own centre
+     * control), its own key hooks, and the backspace shoulder is the one
+     * repeatable key on it. */
     [UI_SCREEN_CONV]          = &ui_page_conv,
     [UI_SCREEN_FIELD]         = &ui_page_field,
     /* The dial screen (#22): the shared editor in NUM mode as the number
@@ -1194,11 +1327,12 @@ static void sidebar_on_key(hal_key_t key)
 /* Screen manager (minimal stack)                                     */
 /* ------------------------------------------------------------------ */
 
-/* The content area is shared by every page, but a full-height page (#25's
- * conversation screen, which replaces the softkey strip with the compose
- * row) owns the strip's height. Both the screen switch and the settings
- * relayout pass come through here, so the two can never disagree about
- * whether the bar is drawn. */
+/* The content area is shared by every page, but a full-height page owns the
+ * strip's height (no page is full-height since #45 — the conversation page
+ * is a strip-sharing editor: the compose row sits ABOVE the standard
+ * DELETE/BACK/mode caps). Both the screen switch and the settings relayout
+ * pass come through here, so the two can never disagree about whether the
+ * bar is drawn. */
 static void fit_frame_to(const ui_page_t *pg)
 {
     bool full = pg && pg->full_height;
@@ -2160,7 +2294,16 @@ void ui_shell_run_iteration(void)
      * tomorrow a long press or a profile. */
     if (lbl_sound && sb_sound != model_settings()->sound) {
         sb_sound = model_settings()->sound;
-        lv_label_set_text(lbl_sound, ui_quick_ringer_icon());
+        lv_label_set_text_static(lbl_sound, ui_quick_ringer_icon());
+    }
+
+    /* The mode readout (#45) follows the model, like the ringer glyph: the
+     * bar must not know who changed it — the field, the # key, a restore at
+     * boot. Compare and set only on change (leg 35's rule: no steady-state
+     * allocation). */
+    mode_readout_str(sb_mode_buf, sizeof sb_mode_buf);
+    if (lbl_mode && strcmp(lv_label_get_text(lbl_mode), sb_mode_buf) != 0) {
+        lv_label_set_text_static(lbl_mode, sb_mode_buf);
     }
 
     /* Drain the transport seam (spec §9): events land in a queue the
@@ -2255,4 +2398,32 @@ void ui_shell_test_pull_down(void)
 void ui_shell_test_font_fail(bool fail)
 {
     g_test_font_fail = fail;
+}
+
+/* #45 — the mode readout's current text, as the status-bar label holds it. */
+const char *ui_shell_test_mode_readout(void)
+{
+    return lbl_mode ? lv_label_get_text(lbl_mode) : NULL;
+}
+
+/* The centre cap of the takeover strip (NULL before the bar is built):
+ * the conversation page wires its send/voice-note gestures here. */
+lv_obj_t *ui_shell_centre_cap(void)
+{
+    return sk_cap[1];
+}
+
+/* The centre cap's label, which the conversation page drives. */
+lv_obj_t *ui_shell_centre_cap_label(void)
+{
+    return sk_lbl[1];
+}
+
+/* Test-only — the centre cap's current text (NULL when hidden). */
+const char *ui_shell_test_centre_cap(void)
+{
+    if (!sk_lbl[1] || lv_obj_has_flag(sk_cap[1], LV_OBJ_FLAG_HIDDEN)) {
+        return NULL;
+    }
+    return lv_label_get_text(sk_lbl[1]);
 }

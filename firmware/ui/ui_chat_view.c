@@ -86,20 +86,25 @@ static bool g_sms   = false;   /* non-WhatsApp chat: no WA treatment    */
 static int  g_idx   = -1;             /* the open chat's model index    */
 static char g_chat_name[UI_CHAT_NAME_LEN];
 
-/* The header doubles as the page's touch back: with the softkey strip
- * replaced by the compose row (#25) there is no cap to press, so the caret +
- * name band goes back (the key path is the right shoulder, BACK again (#46)). The page
+/* The header doubles as the page's touch back: the strip's BACK cap is
+ * tappable, but the header band stays a free touch route for it. The page
  * does not navigate itself — the shell hands the callback in. */
 static void (*g_back_cb)(void);
 static lv_obj_t *g_hdr_tap;
 
 /* The page's contextual keymap (spec §4). The compose row (#25) owns the
  * keys it needs through the page's raw-key hooks, so the keymap only keeps
- * the navigation the row declines: END goes home, and a BACK that the empty
- * editor did not take pops the page. SHOULDER-L is backspace (consumed by
- * ui_compose); SHOULDER-R is BACK (#46 — Whisper STT moved to `*`). */
+ * the caps the strip paints: SHOULDER-L DELETE and SHOULDER-R BACK. the
+ * row also owns the editor (the key hook), so the cap labels are display-
+ * only — the real behaviour stays in ui_compose.c's key hook and the two
+ * tap paths. END goes home. */
 static const keymap_t km_conv = {
-    .shoulder_l = ACT_NOOP,
+    /* #45: shoulder_l binds ACT_DELETE (the softkey strip's left cap) and
+     * shoulder_r ACT_GO_BACK (the right cap) — the strip's caps are the
+     * DELETE/BACK buttons that used to be buttons in the compose row.
+     * The core compose vocabulary (the focus-guarded delete path, the
+     * send, the two-tap Back rule) stays in ui_compose.c's key hook. */
+    .shoulder_l = ACT_DELETE,
     .shoulder_r = ACT_GO_BACK,
     .center     = ACT_NOOP,
     .call       = ACT_NOOP,
@@ -121,10 +126,12 @@ void ui_chatview_set_back_cb(void (*cb)(void))
     g_back_cb = cb;
 }
 
-/* The page is FULL height (#25): it owns the softkey strip's space. */
+/* The page shares the softkey strip (#45): the compose row sits ABOVE the
+ * strip's DELETE/BACK caps and the centre send/voice-note control, on the same content
+ * height every other page uses. */
 static int conv_page_h(void)
 {
-    return UI_CONTENT_FULL_H;
+    return UI_CONTENT_H;
 }
 
 lv_obj_t *ui_chatview_root(void)
@@ -614,7 +621,26 @@ bool ui_chatview_key_down(hal_key_t key, uint32_t now_ms)
 
 bool ui_chatview_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
 {
-    return ui_compose_key(key, held_ms, now_ms);
+    /* The strip's DELETE cap (SHOULDER-L) and BACK cap (SHOULDER-R) are
+     * tapped through the physical-key funnel — the actions are the page's
+     * own entry points, not the raw field path (the #44 rule: a two-tap
+     * Back that deactivates and keeps the draft). */
+    if (key == HAL_KEY_SHOULDER_L) {
+        ui_compose_delete_tap();
+        return true;
+    }
+    if (key == HAL_KEY_SHOULDER_R) {
+        ui_compose_back_tap();
+        return true;
+    }
+    bool consumed = ui_compose_key(key, held_ms, now_ms);
+    if (consumed) {
+        /* The field may have cycled its mode under the shell's feet (the
+         * # key): the strip must reflect it and the model must persist it —
+         * the same call the #43 strip makes after a consumed key. */
+        ui_shell_typing_sync(ui_compose_field());
+    }
+    return consumed;
 }
 
 bool ui_chatview_repeatable(hal_key_t key)
@@ -631,8 +657,8 @@ lv_obj_t *ui_chatview_build(lv_obj_t *parent)
     lv_obj_clear_flag(g_root, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(g_root, LV_OBJ_FLAG_HIDDEN);
 
-    /* The header doubles as the touch back (#25): the strip that carried the
-     * back cap is replaced by the compose row on this screen. */
+    /* The header doubles as the touch back: the strip keeps the BACK cap,
+     * and the header band stays a free touch route for it. */
     g_hdr_tap = lv_obj_create(g_root);
     lv_obj_remove_style_all(g_hdr_tap);
     lv_obj_set_size(g_hdr_tap, UI_PANEL_W, UI_CONV_HDR_H);
@@ -811,6 +837,15 @@ static void chatview_on_hide(void)
     ui_compose_clear();
 }
 
+static void chatview_on_show(void)
+{
+    /* The strip takes over for this page: the DELETE/BACK caps and the
+     * centre send/voice-note control. The focus is the field's face, so the
+     * shell is told which field the strip tracks — the standard
+     * typing-sync call. */
+    ui_shell_typing_sync(ui_compose_field());
+}
+
 const ui_page_t ui_page_conv = {
     .name      = "conv",
     .screen    = UI_SCREEN_CONV,
@@ -819,9 +854,10 @@ const ui_page_t ui_page_conv = {
     .keymap    = ui_chatview_keymap,
     .options   = ui_opts_conv,
     .on_hide   = chatview_on_hide,
+    .on_show   = chatview_on_show,
     .key       = ui_chatview_key,
     .key_down  = ui_chatview_key_down,
     .repeatable = ui_chatview_repeatable,
-    .full_height = true,
+    .full_height = false,
     .relayout  = ui_chatview_relayout,
 };

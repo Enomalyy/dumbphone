@@ -113,8 +113,9 @@ conv-sms              panel --screen chat --data fixtures/chats.sample.json --ke
 # These scenes pin fixtures/chats.compose.json, whose messages are all dated
 # YESTERDAY: a message sent during the run is then always the newest, whatever
 # hour the frame is shot at (the day-0 sample times are evening times).
-# The softkey strip is replaced on this screen by the compose/T9 row, so the
-# thread owns the full panel height.
+# The conversation page SHARES the softkey strip with every other page (#45):
+# the thread shrinks to the content area above it, which carries the
+# DELETE / mode cell / BACK softkey caps (the #44 furniture was removed).
 compose-empty           panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok
 compose-typing          panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --key digit-4 --key digit-6 --key digit-6 --key digit-3
 # Green key = send: the bubble lands at the bottom, pending (one rotating bar
@@ -152,13 +153,13 @@ compose-voice-stopped   panel --screen chat --data fixtures/chats.compose.json -
 compose-locked          panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --key ok --key ok --settle 20
 # Touch and keys are equal citizens: a tap on the on-screen Voice note button
 # is the same capture.
-compose-tap-voice       panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --tap 160 462
+compose-tap-voice       panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --tap 160 427
 # The touch LOCK (#42): press the Voice note button and slide up past the
 # threshold — the tile lifts and settles back (the anim has finished by the
 # time the frame is taken) and stays highlighted until a tap stops it. The
 # swipe starts on the tile and ends above it, so the whole gesture is the
 # one the panel sees.
-compose-voice-touchlocked panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --swipe up 60 465
+compose-voice-touchlocked panel --screen chat --data fixtures/chats.compose.json --key down 1 --key ok --swipe up 60 427
 # ---- the dial screen (#22) ------------------------------------------------
 # The number line is the SAME field (#34 P1b) in NUM mode: digits stay
 # digits, no ribbon, `*`/`#` reserved. Rows are the ranked matches from

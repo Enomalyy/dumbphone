@@ -25,6 +25,7 @@ typedef enum {
     ACT_ACTIVATE,        /* CENTER: open / choose                 */
     ACT_OPEN_OPTIONS,    /* SHOULDER-L default                    */
     ACT_GO_BACK,         /* SHOULDER-R default: pop the page      */
+    ACT_DELETE,          /* the conversation page's delete path   */
     ACT_CYCLE_CAT_PREV,  /* D-PAD LEFT: previous category         */
     ACT_CYCLE_CAT_NEXT,  /* D-PAD RIGHT: next category            */
     ACT_MOVE_SEL_UP,
