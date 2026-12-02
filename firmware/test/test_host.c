@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -5697,6 +5698,7 @@ static void test_storage_device_sd(void);
 static void test_storage_device_full(void);
 static void test_storage_device_sd_sparse(void);
 static void test_sim_hal_contracts(void);
+static void test_sim_clock_pages_and_threads(void);
 
 #if !__has_feature(address_sanitizer)
 /* Phase 0 gate (roadmap §4, Work Item 7/Gate + audit M5): cycle all 23 screens
@@ -6558,6 +6560,7 @@ int main(void)
     test_storage_device_full();
     test_storage_device_sd_sparse();
     test_sim_hal_contracts();
+    test_sim_clock_pages_and_threads();
     test_dp_mem_budget_seams();
     test_dp_mem_realloc_semantics();
 
@@ -7113,6 +7116,118 @@ static void test_sim_hal_contracts(void)
     rmdir("data-sim-clock-test/user");
     rmdir("data-sim-clock-test/system");
     rmdir("data-sim-clock-test");
+}
+
+static void *sim_clock_worker_fn(void *arg)
+{
+    (void)arg;
+    /* The worker reads the same global, but its own per-thread flag is
+     * never true: the charge lands in the worker accumulator. */
+    dp_sim_clock_charge_io(DP_TIER_FLASH, false, 1024,
+                           dp_sim_clock_ui_thread_active());
+    return NULL;
+}
+
+/* M3-R3: the clock charges erase spikes per accumulated 4 KB page (not per
+ * call), attributes I/O to the thread that did it (_Thread_local), restores
+ * a nested UI flag, and the WASM pump runs the same per-frame clock. */
+static void test_sim_clock_pages_and_threads(void)
+{
+    /* --- 1. spike cadence: per 4 KB page, carried across calls -------- */
+    dp_sim_clock_reset_for_test();
+    dp_sim_clock_set_ui_thread(false);
+    dp_sim_clock_begin_frame();
+    dp_sim_clock_charge_io(DP_TIER_FLASH, true, 512ULL * 1024ULL, false);
+    CHECK(dp_sim_clock_frame_worker_us() == 128ULL * 2200ULL + 8ULL * 40000ULL,
+          "512 KB write: 128 pages -> 281,600 base + 8 spikes x 40,000 = 601,600 us");
+
+    /* Sixteen 4 KB writes in any grouping: identical totals. */
+    dp_sim_clock_reset_for_test();
+    dp_sim_clock_set_ui_thread(false);
+    dp_sim_clock_begin_frame();
+    for (int i = 0; i < 16; i++) {
+        dp_sim_clock_charge_io(DP_TIER_FLASH, true, 4096, false);
+    }
+    CHECK(dp_sim_clock_frame_worker_us() == 16ULL * 2200ULL + 40000ULL,
+          "16 x 4 KB in sixteen calls: 16 pages -> one 40,000 us spike");
+
+    dp_sim_clock_reset_for_test();
+    dp_sim_clock_set_ui_thread(false);
+    dp_sim_clock_begin_frame();
+    dp_sim_clock_charge_io(DP_TIER_FLASH, true, 16ULL * 4096ULL, false);
+    CHECK(dp_sim_clock_frame_worker_us() == 16ULL * 2200ULL + 40000ULL,
+          "16 x 4 KB in one call: identical total (same 16 pages, one spike)");
+
+    /* 15 writes stay spike-free; exactly the 16th page fires one. */
+    dp_sim_clock_reset_for_test();
+    dp_sim_clock_set_ui_thread(false);
+    dp_sim_clock_begin_frame();
+    for (int i = 0; i < 15; i++) {
+        dp_sim_clock_charge_io(DP_TIER_FLASH, true, 1, false);
+    }
+    CHECK(dp_sim_clock_frame_worker_us() == 15ULL * 2200ULL,
+          "15 x 1-byte writes: 15 pages, no spike");
+    dp_sim_clock_charge_io(DP_TIER_FLASH, true, 1, false);
+    CHECK(dp_sim_clock_frame_worker_us() == 16ULL * 2200ULL + 40000ULL,
+          "the 16th page (16th 1-byte write) fires exactly one spike");
+
+    /* --- 2. thread attribution ---------------------------------------- */
+    dp_sim_clock_reset_for_test();
+    dp_sim_clock_set_ui_thread(true);
+    dp_sim_clock_begin_frame();
+    pthread_t worker;
+    CHECK(pthread_create(&worker, NULL, sim_clock_worker_fn, NULL) == 0,
+          "worker thread spawns");
+    CHECK(pthread_join(worker, NULL) == 0, "worker thread joins");
+    CHECK(dp_sim_clock_frame_ui_stall_us() == 0,
+          "worker I/O is never booked as a UI stall");
+    CHECK(dp_sim_clock_frame_worker_us() > 0,
+          "worker I/O lands in the worker accumulator");
+    dp_sim_clock_set_ui_thread(false);
+
+    /* --- 3. nested set_ui_thread() restores --------------------------- */
+    dp_sim_clock_reset_for_test();
+    dp_sim_clock_set_ui_thread(true);     /* outer */
+    dp_sim_clock_begin_frame();
+    dp_sim_clock_set_ui_thread(true);     /* nested */
+    dp_sim_clock_set_ui_thread(false);    /* nested close */
+    CHECK(dp_sim_clock_ui_thread_active() == true,
+          "nested set_ui_thread() pair restores the outer value");
+    /* the audit's exact scenario: a 32 KB UI read after the nested pair */
+    dp_sim_clock_charge_io(DP_TIER_FLASH, false, 32 * 4096,
+                           dp_sim_clock_ui_thread_active());
+    CHECK(dp_sim_clock_frame_ui_stall_us() >= 1240,
+          "32 KB UI read after a nested pair still lands in the UI accumulator");
+    CHECK(dp_sim_clock_assert_frame_budget() != 0,
+          "the same read trips the 1000 us budget");
+    dp_sim_clock_set_ui_thread(false);    /* outer close */
+    CHECK(dp_sim_clock_ui_thread_active() == false,
+          "the outer close clears the flag");
+
+    /* --- 4. WASM pump begins a frame ---------------------------------- */
+    /* web_hooks.c is web-only (emscripten), so the wiring is checked at
+     * the source seam, plus the behavioural contract the pump relies on: */
+    FILE *f = fopen("host/src/web_hooks.c", "r");
+    CHECK(f != NULL, "web_hooks.c is readable");
+    char wsrc[16384];
+    size_t len = 0;
+    if (f) {
+        len = fread(wsrc, 1, sizeof(wsrc) - 1, f);
+        wsrc[len] = 0;
+        fclose(f);
+    }
+    CHECK(strstr(wsrc, "dp_sim_clock_begin_frame(") != NULL,
+          "web_frame_pump() begins a frame");
+    CHECK(strstr(wsrc, "dp_sim_clock_set_ui_thread(") != NULL,
+          "web_frame_pump() marks the pumping thread UI");
+    dp_sim_clock_reset_for_test();
+    uint64_t frames_before = dp_sim_clock_frame_count();
+    dp_sim_clock_begin_frame();
+    CHECK(dp_sim_clock_frame_count() == frames_before + 1,
+          "begin_frame() advances the frame counter (what the pump drives)");
+
+    dp_sim_clock_set_ui_thread(false);
+    dp_sim_clock_reset_for_test();
 }
 
 static void test_storage_device_sd(void)

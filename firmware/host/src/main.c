@@ -108,6 +108,7 @@
  * fails the gate.
  */
 static bool steady_armed;
+static uint64_t g_sim_clock_over_budget_frames = 0;
 /* The --screen name of this render (set in main, read by the self-test seam). */
 static const char *g_shot_screen;
 static uint32_t g_steady_allocs;        /* allocs in steady ticks */
@@ -194,6 +195,14 @@ static void steady_report(void)
             (unsigned)g_steady_alloc_ticks, (unsigned)g_first_visit_ticks,
             (unsigned)g_steady_app_allocs,
             (unsigned)g_steady_render_allocs);
+    /* sim-clock telemetry: report-only, visible to golden.sh. A frame
+     * over the UI budget increments the counter; nothing is failed here. */
+    fprintf(stderr, "[sim-clock] peak_ui_stall_us=%llu budget_us=%llu violations=%llu over_budget_frames=%llu frame_count=%llu\n",
+            (unsigned long long)dp_sim_clock_peak_ui_stall_us(),
+            (unsigned long long)DP_SIM_CLOCK_UI_BUDGET_US,
+            (unsigned long long)dp_sim_clock_ui_stall_violations(),
+            (unsigned long long)g_sim_clock_over_budget_frames,
+            (unsigned long long)dp_sim_clock_frame_count());
 }
 
 static void sleep_ms(long ms)
@@ -217,6 +226,11 @@ static void *ui_thread(void *arg)
     while (!ui_shell_quit_requested()) {
         dp_sim_clock_begin_frame();   /* previous frame settles here */
         steady_monitor_tick();   /* drain HAL input queue + lv_timer_handler */
+        /* Report-only: the clock counts, it never fails the run. The
+         * counter is visible in the [sim-clock] line at the end. */
+        if (dp_sim_clock_assert_frame_budget() != 0) {
+            g_sim_clock_over_budget_frames++;
+        }
         sleep_ms(5);
     }
     dp_sim_clock_set_ui_thread(false);

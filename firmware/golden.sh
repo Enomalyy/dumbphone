@@ -269,6 +269,22 @@ for ((i = 0; i < n; i++)); do
     fi
 done
 
+# sim-clock telemetry: the [sim-clock] line every render prints (peak UI
+# stall, budget violations, over-budget frames) is surfaced per scene.
+# Report-only — a scene can never fail because the clock is over budget;
+# the counter must only be visible in the gate log.
+sim_clock_seen=0
+for ((i = 0; i < n; i++)); do
+    if [ -f "$tmp/err-$i" ]; then
+        line=$(sed -n 's/.*\[sim-clock\] \(.*\)$/\1/p' "$tmp/err-$i" 2>/dev/null | head -1)
+        if [ -n "$line" ]; then
+            sim_clock_seen=$((sim_clock_seen + 1))
+            echo "sim-clock ${frames[$i]}: [sim-clock] $line"
+        fi
+    fi
+done
+echo "sim-clock: $sim_clock_seen of $n scenes reported a line"
+
 # Coverage: every committed frame must have a recipe (or be excluded).
 if [ "$mode" = check ]; then
     for png in "$SHOTS"/*.png; do

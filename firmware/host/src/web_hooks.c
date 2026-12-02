@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "bezel.h"
+#include "dp_sim_clock.h"
 #include "hal/hal_display.h"
 #include "hal_sdl_host.h"   /* hal_input_inject_key() */
 #include "host/include/transport_ops.h"
@@ -94,10 +95,19 @@ int web_frame_count(void)
 EMSCRIPTEN_KEEPALIVE
 int web_frame_pump(void)
 {
+    /* The page's rAF loop runs the same per-frame clock the desktop UI
+     * thread does: the UI thread is the pumping thread, so begin the frame
+     * (closes the previous frame's peak/violation) before any work lands. */
+    dp_sim_clock_set_ui_thread(true);
+    dp_sim_clock_begin_frame();
     web_note_frame();
     tr_relay_pump(SDL_GetTicks());
     hal_display_pump();
     ui_shell_run_iteration();
+    /* Report-only: the budget counter must exist in the WASM build too,
+     * but nothing fails a frame here. */
+    (void)dp_sim_clock_assert_frame_budget();
+    dp_sim_clock_set_ui_thread(false);
     return !(ui_shell_quit_requested() || hal_display_quit_requested());
 }
 

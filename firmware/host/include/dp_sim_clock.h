@@ -65,3 +65,7 @@ uint64_t dp_sim_clock_frame_count(void);
 /* Fail-fast gate: returns 0 when the current frame's ui stall is within the
  * 1000 µs budget, 1 otherwise. Never exits the process. */
 int dp_sim_clock_assert_frame_budget(void);
+
+/* Test seam: zero every global and the per-thread UI stack. Not for
+ * production runs — the shot/golden paths never call it. */
+void dp_sim_clock_reset_for_test(void);
