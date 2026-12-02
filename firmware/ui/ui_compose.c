@@ -165,6 +165,21 @@ static const char *mic_word(void)
     return "Voice note";
 }
 
+/* Label text is set only when it actually changes: lv_label_set_text
+ * reallocates the text buffer every call, so a steady-tick paint() that
+ * re-sets an unchanged label is a steady-state app alloc (leg 35). */
+static void set_label_if_changed(lv_obj_t * lbl, const char * text)
+{
+    if (!lbl || !text) {
+        return;
+    }
+    const char * cur = lv_label_get_text(lbl);
+    if (cur && strcmp(cur, text) == 0) {
+        return;
+    }
+    lv_label_set_text(lbl, text);
+}
+
 /* Buttons and mic row follow the editor and the capture states. */
 static void paint(void)
 {
@@ -184,7 +199,7 @@ static void paint(void)
         lv_obj_set_style_border_color(g_mic_btn,
                                       ui_capture_locked(&g_mic_cap)
                                           ? C_ACCENT : C_BORDER, 0);
-        lv_label_set_text(g_mic_lbl, mic_word());
+        set_label_if_changed(g_mic_lbl, mic_word());
         lv_obj_set_style_text_color(g_mic_lbl, live ? C_ON_HL : C_TEXT, 0);
         lv_obj_set_style_text_color(g_mic_icon, live ? C_ON_HL : C_ACCENT, 0);
     } else {

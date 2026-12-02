@@ -85,9 +85,10 @@
  * Any ui_shell_run_iteration() tick that does not build a first-visit lazy
  * page is a steady-state tick and must allocate zero on the app side
  * (dp_mem_frame_allocs_app() flat across the tick). Allocation inside the
- * LVGL render call (lv_timer_handler, bracketed by dp_mem_enter_render/
- * exit_render) is LVGL's own draw allocation — measured, reported, and
- * judged against the per-scene ceiling; it is NOT exempt from measurement.
+ * bracketed render window (the display refresh in ui_shell.c, wrapped in
+ * dp_mem_enter_render/exit_render) is LVGL's own draw allocation —
+ * measured, reported, and judged against the per-scene ceiling; it is NOT
+ * exempt from measurement.
  * A lazy build is visible as a rise in ui_shell_built_page_count() across
  * the tick; only that tick is excluded — the tick after a build is measured,
  * never grace-exempted. Everything else allocating on the app side is a

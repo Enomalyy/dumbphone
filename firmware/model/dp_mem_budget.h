@@ -78,10 +78,10 @@ uint32_t dp_mem_total_peak_bytes(void);
  * per-scene ceiling is the TOTAL while the app-side gate is the per-tick
  * count outside the render call:
  *
- *   app    — any tracked allocation outside the render call
- *            (dp_mem_enter_render / dp_mem_exit_render, wrapped around the
- *            lv_timer_handler tick in ui/ui_shell.c). Steady-state app
- *            mutations must be ZERO. This is the gate the audit demanded.
+ *   app    — any tracked allocation outside the bracketed render window
+ *            (dp_mem_enter_render / dp_mem_exit_render wrapping the display
+ *            refresh in ui/ui_shell.c). Steady-state app mutations must be
+ *            ZERO. This is the gate the audit demanded.
  *   render — any tracked allocation made inside the render call, including
  *            LVGL's own widget bookkeeping made under the local LVGL patch
  *            set in vendor/local-patches (label text-set, style prop-array
@@ -96,9 +96,7 @@ uint32_t dp_mem_frame_allocs(void);
 uint32_t dp_mem_total_frame_allocs(void);
 uint32_t dp_mem_frame_allocs_app(void);
 uint32_t dp_mem_frame_allocs_render(void);
-void dp_mem_enter_render(void);
 void dp_mem_app_trace_arm(int on);
-void dp_mem_exit_render(void);
 
 
 #ifdef __cplusplus

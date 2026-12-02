@@ -10,6 +10,7 @@
  */
 
 #include <stddef.h>
+#include <string.h>
 
 #include "lvgl.h"
 
@@ -174,10 +175,16 @@ lv_obj_t *ui_leaf_lock_root(void)
 void ui_leaf_set_lock_time(const char *hhmm, const char *date)
 {
     if (lock_clock_lbl && hhmm) {
-        lv_label_set_text(lock_clock_lbl, hhmm);
+        const char * cur = lv_label_get_text(lock_clock_lbl);
+        if (!cur || strcmp(cur, hhmm) != 0) {
+            lv_label_set_text(lock_clock_lbl, hhmm);
+        }
     }
     if (lock_date_lbl && date) {
-        lv_label_set_text(lock_date_lbl, date);
+        const char * cur = lv_label_get_text(lock_date_lbl);
+        if (!cur || strcmp(cur, date) != 0) {
+            lv_label_set_text(lock_date_lbl, date);
+        }
     }
 }
 

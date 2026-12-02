@@ -16,6 +16,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 
 #include "lvgl.h"
 
@@ -259,7 +260,11 @@ const keymap_t *ui_home_keymap(void)
 
 void ui_home_set_date(const char *date)
 {
-    if (g_date_val) {
+    if (g_date_val && date) {
+        const char * cur = lv_label_get_text(g_date_val);
+        if (cur && strcmp(cur, date) == 0) {
+            return;
+        }
         lv_label_set_text(g_date_val, date);
     }
 }
@@ -271,6 +276,12 @@ void ui_home_set_unread(int n)
     }
     char buf[16];
     snprintf(buf, sizeof buf, "%d", n < 0 ? 0 : n);
+    /* Leg 35: only re-set the label when the value actually changed —
+     * lv_label_set_text reallocates its buffer every call. */
+    const char * cur = lv_label_get_text(g_unread_val);
+    if (cur && strcmp(cur, buf) == 0) {
+        return;
+    }
     lv_label_set_text(g_unread_val, buf);
 }
 

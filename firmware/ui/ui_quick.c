@@ -89,6 +89,9 @@ static bool q_open;
 /* Painting                                                            */
 /* ------------------------------------------------------------------ */
 
+/* Defined below this block; forward-declared so the painting helpers can use it. */
+static void set_label_if_changed(lv_obj_t *label, const char *txt);
+
 static void paint_slider(int i)
 {
     if (!q_fill[i]) {
@@ -97,7 +100,7 @@ static void paint_slider(int i)
     lv_coord_t w = (lv_coord_t)((int)UI_QUICK_TRACK_W * q_pct[i] / 100);
     lv_obj_set_width(q_fill[i], w);
     snprintf(q_val_txt[i], sizeof q_val_txt[i], "%d%%", q_pct[i]);
-    lv_label_set_text(q_val[i], q_val_txt[i]);
+    set_label_if_changed(q_val[i], q_val_txt[i]);
 }
 
 static const char *sound_label(uint8_t mode)
@@ -137,8 +140,8 @@ static void paint_ringer_tile(void)
         if (!q_tile_defs[t].live) {
             continue;
         }
-        lv_label_set_text(q_tile_icon[t], ui_quick_ringer_icon());
-        lv_label_set_text(q_tile_lbl[t], sound_label(model_settings()->sound));
+        set_label_if_changed(q_tile_icon[t], ui_quick_ringer_icon());
+        set_label_if_changed(q_tile_lbl[t], sound_label(model_settings()->sound));
     }
 }
 

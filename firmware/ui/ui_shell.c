@@ -27,7 +27,7 @@
 
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
-#include "model/dp_mem_budget.h"  /* frame-alloc telemetry (the gate) */
+#include "model/dp_mem_render_window.h"  /* the render window (the gate) */
 #include "model/contacts.h"   /* a shortcut that calls reads the book (#23)    */
 #include "model/call_log.h"    /* the call history (#46)                             */
 #include "model/messages.h"   /* ui_msg_set_clock: a frozen run stamps the seed */
@@ -266,7 +266,12 @@ static void clock_tick_cb(lv_timer_t *timer)
     ui_port_now(&tm_now);      /* the port owns the wall clock (ui_port.h) */
     char buf[8];
     strftime(buf, sizeof buf, "%H:%M", &tm_now);
-    lv_label_set_text(lbl_clock, buf);
+    /* Leg 35: only re-set the clock when the text changes — lv_label_set_text
+     * reallocates its buffer every call. */
+    const char * cur = lv_label_get_text(lbl_clock);
+    if (!cur || strcmp(cur, buf) != 0) {
+        lv_label_set_text(lbl_clock, buf);
+    }
     /* The lock screen and HOME share the live date (ui_leaf.c / ui_home.c
      * own their labels). */
     char dbuf[16];
@@ -1764,6 +1769,17 @@ lv_font_t *ui_font_icon(void)     { return f_icon; }
 lv_font_t *ui_font_icon_l(void)   { return f_icon_l; }
 lv_font_t *ui_font_icon_s(void)   { return f_icon_s; }
 
+/* The one refresh window per frame: LVGL's own display refresh timer,
+ * re-pointed here (see ui_shell_init). The timer fires per its original
+ * period (and self-pauses like the stock callback); the window opens and
+ * closes around exactly the draw. Input and timer dispatch never enter it. */
+static void ui_shell_refr_cb(lv_timer_t *t)
+{
+    dp_mem_enter_render();
+    lv_display_refr_timer(t);
+    dp_mem_exit_render();
+}
+
 int ui_shell_init(void)
 {
     /* The port owns lv_init, the tick source, the display and its draw buffer
@@ -1778,6 +1794,15 @@ int ui_shell_init(void)
         printf("ui_shell: panel %ux%u, expected %dx%d\n", info.width, info.height,
                PANEL_W, PANEL_H);
     }
+
+    /* Re-point the display's own refresh timer at the bracketed driver:
+     * the timer's period and self-pause/resume rhythm are untouched, only
+     * the callback running the actual draw is wrapped in the render window.
+     * Everything else in the frame loop — indev read timer, app periodic
+     * timers, touch/input callbacks — still dispatches unbracketed and
+     * counts as app. */
+    lv_timer_set_cb(lv_display_get_refr_timer(ui_port_display()),
+                    ui_shell_refr_cb);
 
     ui_input_attach_indev();
     /* ui_input.c owns the event queue and the gesture state; this file owns
@@ -2124,12 +2149,14 @@ void ui_shell_run_iteration(void)
         }
     }
 
-    /* The render call is bracketed so the frame-alloc gate can separate
-     * app/widget mutations (must be zero in steady state) from LVGL's own
-     * render-time draw allocations (the measured, per-scene exception). */
-    dp_mem_enter_render();
+    /* All dispatch — the indev read timer, app periodic timers and every
+     * touch/input callback — runs OUTSIDE the render window: LVGL v9
+     * dispatches both indev pointer callbacks and every lv_timer_create()
+     * callback inside lv_timer_handler(), so bracketing it wholesale would
+     * book all app-side churn as render. The draw itself is bracketed by
+     * ui_shell_refr_cb (the display's refr timer), so each frame contains
+     * exactly one bracketed render window — no more, no less. */
     lv_timer_handler();
-    dp_mem_exit_render();
 }
 
 int ui_shell_battery_pct(void)

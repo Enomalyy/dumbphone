@@ -72,10 +72,10 @@ static uint32_t frame_allocs_app;
 static uint32_t frame_allocs_render;
 static uint32_t blocks_live;
 
-/* >0 while a call is inside the LVGL render call (lv_timer_handler). Set
- * on the same thread that allocates; track_alloc is mutex-protected, so a
- * plain int is fine. */
-static int g_render_depth;
+/* >0 while a call is inside the LVGL render window (the display refresh
+ * bracketed in ui/ui_shell.c). Set on the same thread that allocates;
+ * _Thread_local so a worker thread cannot inherit the render flag. */
+static _Thread_local int g_render_depth;
 /* ALWAYSINTERNAL=256: untagged <= 256 B is internal SRAM, larger is PSRAM. */
 #define UNTAGGED_INTERNAL_SRAM_THRESHOLD 256u
 
