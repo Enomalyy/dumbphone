@@ -78,12 +78,37 @@ int model_groups_add(const char *name);
 
 /* The group a chat belongs to, or -1. The chat's identity is `id` when it has
  * one (a live-store chat), else its display name — the same rule the strip
- * uses; both are tried so an id-keyed row still answers a name lookup. */
+ * uses; both are tried so an id-keyed row still answers a name lookup.
+ *
+ * A chat may be a member of ONE OR MORE groups (the mask API); this is the
+ * SINGLE-group view, kept for the strip: it returns the LOWEST-indexed group
+ * whose bit is set, or -1 for an empty mask. The mask (model_group_mask) is
+ * the authoritative truth; the two views always agree for a single-bit mask. */
 int model_group_of(const char *id, const char *name);
 
 /* Assign the chat to group `g`; -1 clears the assignment. False when the
- * index is out of range or the assignment table is full. */
+ * index is out of range or the assignment table is full.
+ *
+ * Assigning REPLACES the mask with a single bit (1 << g) — the stage 4a
+ * single-group contract. Clearing (g < 0) removes the row. */
 bool model_group_assign(const char *id, const char *name, int g);
+
+/* The membership mask: bit N (0..5) set = the chat is a member of group N.
+ * 0 = no group (an unset chat answers 0).
+ *
+ * set_mask stores EXACTLY the given bits (masked to 6 bits); it accepts a
+ * chat with no assignment yet and never touches another chat. A mask of 0
+ * clears the row. Returns 0 on success, <0 when the key is empty or the
+ * table is full (and the chat is new). */
+int model_group_set_mask(const char *chat_id, uint8_t mask);
+uint8_t model_group_mask(const char *chat_id);
+
+/* Replace the names table with the given names (indices 0..5; extras and
+ * out-of-range slots are ignored, empty names are stored as "").
+ * Assignments are retained — a mask is a set of bits, not a name. The
+ * indices of the names are the indices the server means, so a chat's mask
+ * always points at the same group after a hello arrives. */
+void model_groups_seed_names(const char **names, int n);
 
 /* The group of chat `idx` of `list`. `live_index` says the list IS the live
  * store's snapshot, so an index is also its live index and model_chat_id()
@@ -114,8 +139,10 @@ bool model_strip_cell_has(const model_strip_cell_t *cell, int group_of_chat);
 #define MODEL_GROUPS_STORE_FILE "chat_groups"
 
 /* The group table is stored as one small text file in the user partition
- * (`chat_groups`): a version line, one `group=<name>` per group in order,
- * one `assign=<group>:<chat key>` per assignment.
+ * (`chat_groups`): a version line ("1" single-group, "2" 6-bit mask), one
+ * `group=<i>:<name>` per slot (v1: `group=<name>` in order), one
+ * `assign=<mask>:<chat key>` per assignment (v1: `assign=<group>:<chat key>`).
+ * Version-1 files still load (as single-bit masks).
  *
  * The mutators above are IN MEMORY ONLY: model_groups_save() is what makes
  * the current set durable. A data source that supplies its own chats (the

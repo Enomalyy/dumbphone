@@ -657,6 +657,112 @@ static void test_chat_groups(void)
           "strip: the empty cell is honest");
 }
 
+/* Stage 4b mask API: set/get/round-trip + a sync-fed TR_EV_CHAT carrying
+ * a mask. Synthetic JIDs only. */
+static void test_group_mask_seam(void)
+{
+    model_groups_reset();
+    sync_reset();
+    model_chats_live_reset();
+    model_messages_reset();
+
+    /* The round-trip: set, read back. */
+    CHECK(model_group_set_mask("1@c.us", 3) == 0, "mask: set 0x3 -> 0");
+    CHECK(model_group_mask("1@c.us") == 3, "mask: read back 0x3");
+
+    /* Unknown chats answer 0; an empty key refuses honestly. */
+    CHECK(model_group_mask("444@c.us") == 0, "mask: unknown chat is 0");
+    CHECK(model_group_set_mask("", 3) < 0, "mask: empty key refused");
+    CHECK(model_group_set_mask(NULL, 3) < 0, "mask: NULL key refused");
+
+    /* A second chat is unaffected. */
+    CHECK(model_group_set_mask("444@c.us", 5) == 0, "mask: second chat set");
+    CHECK(model_group_mask("1@c.us") == 3, "mask: the first chat is unaffected");
+    CHECK(model_group_mask("444@c.us") == 5, "mask: the second chat reads back");
+
+    /* Full table (all 6 bits) and full clear. */
+    CHECK(model_group_set_mask("1@c.us", 0x3F) == 0, "mask: set full");
+    CHECK(model_group_mask("1@c.us") == 0x3F, "mask: read back full");
+    CHECK(model_group_set_mask("1@c.us", 0) == 0, "mask: clear -> 0");
+    CHECK(model_group_mask("1@c.us") == 0, "mask: read back cleared");
+
+    /* Bits past the 6-bit cap are dropped, not stored. */
+    CHECK(model_group_set_mask("9@g.us", 0xFF) == 0, "mask: set 0xFF");
+    CHECK(model_group_mask("9@g.us") == 0x3F, "mask: capped to 6 bits");
+
+    /* The single-group API stays consistent: low-set-bit, and replace. */
+    CHECK(model_groups_add("G0") == 0, "mask: seed group 0");
+    CHECK(model_groups_add("G1") == 1, "mask: seed group 1");
+    CHECK(model_groups_add("G2") == 2, "mask: seed group 2");
+    CHECK(model_group_assign("9@g.us", NULL, 2), "mask: single-group assign");
+    CHECK(model_group_of("9@g.us", NULL) == 2, "mask: single-group view");
+    CHECK(model_group_mask("9@g.us") == 0x04, "mask: assign replaced the mask");
+
+    /* A TR_EV_CHAT carrying a mask applies through sync. */
+    sync_reset();
+    model_chats_live_reset();
+    model_messages_reset();
+    model_groups_reset();
+    tr_event_t ev;
+    memset(&ev, 0, sizeof ev);
+    ev.kind = TR_EV_CHAT;
+    snprintf(ev.chat_id, sizeof ev.chat_id, "444@c.us");
+    snprintf(ev.name, sizeof ev.name, "Sam");
+    ev.gm = 3;
+    sync_apply(&ev);
+    CHECK(model_group_mask("444@c.us") == 3, "mask: sync applies ev->gm");
+
+    /* Unset (gm=-1) must not apply anything. */
+    model_groups_reset();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ev.gm = -1;
+    ev.name[0] = '\0';
+    ev.last[0] = '\0';
+    ev.time[0] = '\0';
+    sync_apply(&ev);
+    CHECK(model_group_mask("444@c.us") == 0, "mask: gm=-1 leaves the mask alone");
+
+    /* A mask-only event (the server's group confirmation) applies the mask
+     * for a chat ALREADY in the list — and is skipped for an unknown one. */
+    model_groups_reset();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    tr_event_t m;
+    memset(&m, 0, sizeof m);
+    m.kind = TR_EV_CHAT;
+    snprintf(m.chat_id, sizeof m.chat_id, "123@c.us");
+    m.gm = 1;
+    sync_apply(&m);
+    CHECK(model_group_mask("123@c.us") == 0,
+          "mask: mask-only event for an unknown chat is skipped");
+    /* Put the chat in the list with its own snapshot, then re-apply. */
+    tr_event_t snap;
+    memset(&snap, 0, sizeof snap);
+    snap.kind = TR_EV_CHAT;
+    snprintf(snap.chat_id, sizeof snap.chat_id, "123@c.us");
+    snprintf(snap.name, sizeof snap.name, "Sam");
+    snap.gm = -1;
+    sync_apply(&snap);
+    CHECK(model_group_mask("123@c.us") == 0, "mask: snapshot with gm=-1 adds nothing");
+    (void)sync_take_dirty();   /* consume the snapshot's dirty */
+    sync_apply(&m);
+    CHECK(model_group_mask("123@c.us") == 1, "mask: mask-only event applies to a known chat");
+    CHECK(sync_take_dirty(), "mask: mask-only event marks dirty");
+    /* And the row itself was not rewritten by the mask-only event. */
+    ui_chat_list_t list;
+    CHECK(model_chats_snapshot(&list) == 0 && list.count == 1 &&
+          strcmp(list.chats[0].name, "Sam") == 0,
+          "mask: mask-only event leaves the row alone");
+
+    model_groups_reset();
+    sync_reset();
+    model_chats_live_reset();
+    model_messages_reset();
+}
+
 static void test_model_chats(void)
 {
     ui_chat_list_t list = {
@@ -6345,6 +6451,7 @@ static void test_waha_norm_jid(void)
 
 static void test_relay_web_transport(void);
 static void test_relay_client_frames(void);
+static void test_relay_group_frames(void);
 static void test_hal_ws_posix_loopback(void);
 
 static void test_storage_device_cap(void);
@@ -7294,6 +7401,7 @@ int main(void)
     test_key_repeat();
     test_model_chats();
     test_chat_groups();
+    test_group_mask_seam();
     test_search();
     test_field_rows_cap();
     test_field_caret_insert();
@@ -7395,6 +7503,7 @@ int main(void)
     test_waha_norm_jid();
     test_relay_web_transport();
     test_relay_client_frames();
+    test_relay_group_frames();
     test_hal_ws_posix_loopback();
     test_storage_device_cap();
     test_storage_device_sd();
@@ -7585,6 +7694,90 @@ static void test_relay_web_transport(void)
         while (r_poll(&ev, 1) > 0) { }
     }
     CHECK(r_backoff_ms == 30000, "relay: backoff pins at the cap");
+}
+
+/* --------------------------------------------------------------------- */
+/* transport_relay — the Stage 4b seam: gm parsing, group_set command,   */
+/* hello group seeding. Synthetic JIDs only.                             */
+/* --------------------------------------------------------------------- */
+static void test_relay_group_frames(void)
+{
+    hal_storage_remove(HAL_STORAGE_USER, "relay_cursor.bin");
+    rj_start_test();
+
+    /* Drain the connecting status. */
+    char tmp[TR_RELAY_FRAME_CAP];
+    tr_event_t ev;
+    while (tr_relay_take_command(tmp, sizeof tmp) != NULL) { }
+    while (r_poll(&ev, 4) > 0) { }
+
+    /* The hello frame carries the server's group names -> seeded. */
+    const char *hello = "{\"s\":1,\"hello\":{\"v\":1,\"t\":1800000000,\"groups\":[\"Family\",\"Work\"]}}";
+    CHECK(tr_relay_feed(hello, strlen(hello)) == 0,
+          "relay: hello with groups accepted");
+    CHECK(model_groups_count() == 2, "relay: hello seeds the names table");
+    CHECK(strcmp(model_group_name(0), "Family") == 0 &&
+          strcmp(model_group_name(1), "Work") == 0,
+          "relay: seeded names land at their indices");
+
+    /* A chat frame with gm -> TR_EV_CHAT.gm = 3. */
+    const char *with_gm = "{\"s\":2,\"chat\":{\"c\":\"123@c.us\",\"n\":\"Sam\",\"g\":0,\"gm\":3}}";
+    CHECK(tr_relay_feed(with_gm, strlen(with_gm)) == 0,
+          "relay: chat with gm accepted");
+    CHECK(r_poll(&ev, 1) == 1, "relay: chat event queued");
+    CHECK(ev.kind == TR_EV_CHAT && ev.gm == 3,
+          "relay: chat frame with gm carries gm=3");
+
+    /* A chat frame WITHOUT gm -> .gm is -1 (unset). */
+    const char *no_gm = "{\"s\":3,\"chat\":{\"c\":\"123@c.us\",\"n\":\"Sam\",\"g\":0}}";
+    CHECK(tr_relay_feed(no_gm, strlen(no_gm)) == 0,
+          "relay: chat without gm accepted");
+    CHECK(r_poll(&ev, 1) == 1, "relay: chat event queued");
+    CHECK(ev.kind == TR_EV_CHAT && ev.gm == -1,
+          "relay: chat frame without gm reads -1 (unset)");
+
+    /* A group-confirmation frame -> a mask-only TR_EV_CHAT event. */
+    const char *confirm = "{\"s\":4,\"group\":{\"c\":\"123@c.us\",\"gm\":3}}";
+    CHECK(tr_relay_feed(confirm, strlen(confirm)) == 0,
+          "relay: group confirmation accepted");
+    CHECK(r_poll(&ev, 1) == 1, "relay: group confirmation emits an event");
+    CHECK(ev.kind == TR_EV_CHAT && ev.gm == 3 &&
+          strcmp(ev.chat_id, "123@c.us") == 0 &&
+          ev.name[0] == '\0' && ev.last[0] == '\0' && ev.unread == 0 &&
+          !ev.mine && !ev.family && !ev.favorite && !ev.group && !ev.sms,
+          "relay: group confirmation is a mask-only CHAT event");
+
+    /* tr_group_set enqueues a group_set frame with the chat and mask. */
+    CHECK(r_group_set("123@c.us", 3) == 0, "relay: group_set queues");
+    const char *cmd = tr_relay_take_command(tmp, sizeof tmp);
+    CHECK(cmd != NULL && strstr(cmd, "\"group_set\"") != NULL &&
+          strstr(cmd, "123@c.us") != NULL && strstr(cmd, "\"gm\":3") != NULL,
+          "relay: take_command yields the group_set frame");
+    CHECK(tr_relay_take_command(tmp, sizeof tmp) == NULL,
+          "relay: the ring drains after the pull");
+
+    /* Bad args refuse honestly. */
+    CHECK(r_group_set("", 3) < 0, "relay: empty chat refused");
+    CHECK(r_group_set(NULL, 3) < 0, "relay: NULL chat refused");
+
+    /* The mask is capped at 6 bits. */
+    CHECK(r_group_set("123@c.us", 0xFF) == 0, "relay: set 0xFF queues");
+    const char *cmd2 = tr_relay_take_command(tmp, sizeof tmp);
+    CHECK(cmd2 != NULL && strstr(cmd2, "\"gm\":63") != NULL,
+          "relay: the mask is capped to 6 bits");
+
+    /* The group-confirmation event, pushed through sync on a chat already
+     * present, applies the mask (the full path check is in test_sync). */
+    static int drain_calls = 0;
+    (void)drain_calls;
+    while (r_poll(&ev, 4) > 0) { }
+
+    r_stop();
+    hal_storage_remove(HAL_STORAGE_USER, "relay_cursor.bin");
+    model_groups_reset();
+    sync_reset();
+    model_chats_live_reset();
+    model_messages_reset();
 }
 
 /* --------------------------------------------------------------------- */

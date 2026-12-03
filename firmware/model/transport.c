@@ -57,6 +57,14 @@ int tr_mark_read(const char *chat_id)
     return g_ops->mark_read(chat_id);
 }
 
+int tr_group_set(const char *chat_id, uint8_t mask)
+{
+    if (!g_ops || !g_ops->group_set) {
+        return -1;
+    }
+    return g_ops->group_set(chat_id, mask);
+}
+
 const char *tr_status(void)
 {
     if (g_ops && g_ops->status) {

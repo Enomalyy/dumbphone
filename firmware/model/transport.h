@@ -106,6 +106,10 @@ typedef struct {
                  char *out_id, size_t n);        /* async; writes the id   */
     int  (*mark_read)(const char *chat_id);      /* fire-and-forget        */
     const char *(*status)(void);
+    /* Fire-and-forget: set the given chat's group mask (bits 0..5 = the
+     * chat_groups cap) and ask the backend to persist it. NULL-safe: an
+     * implementation without the pointer refuses (-1). */
+    int  (*group_set)(const char *chat_id, uint8_t mask);
 } tr_ops_t;
 
 /* Select the implementation (before tr_start). NULL restores "none". */
@@ -132,6 +136,12 @@ int tr_send(const char *chat_id, const char *text, char *out_id, size_t n);
 
 /* Mark a chat read on the backend (fire-and-forget; <0 = not queued). */
 int tr_mark_read(const char *chat_id);
+
+/* Tell the backend that `chat_id` is a member of the groups in `mask`
+ * (bit N set = group N; 0 = no group). Fire-and-forget; the backend answers
+ * with a `group` frame carrying the authoritative mask. <0 = not queued
+ * (bad args, queue full, no transport). */
+int tr_group_set(const char *chat_id, uint8_t mask);
 
 /* One-line status for the bench/status: "fixture", "waha: live", ... */
 const char *tr_status(void);

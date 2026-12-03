@@ -12,6 +12,7 @@
 #include "hal/hal_mem.h"     /* DP_BIG_BSS: the store lives in PSRAM on the chip */
 #include "model/sync.h"
 #include "model/chat_model.h"
+#include "model/chat_groups.h"
 #include "model/messages.h"
 #include "model/store.h"
 
@@ -91,6 +92,22 @@ void sync_apply(const tr_event_t *ev)
     switch (ev->kind) {
     case TR_EV_CHAT: {
         claim_store();
+        bool has_row_state = ev->name[0] != '\0' || ev->last[0] != '\0' ||
+                             ev->time[0] != '\0' || ev->unread != 0 ||
+                             ev->mine || ev->family || ev->favorite ||
+                             ev->group || ev->sms;
+        if (!has_row_state && ev->gm >= 0) {
+            /* Mask-only event (the server's group confirmation): the chat
+             * row is untouched; apply the mask for a chat already in the
+             * list, and let the carousel redraw. A chat that is NOT in the
+             * list is skipped — the mask is applied when the CHAT event
+             * that carries it arrives. */
+            if (model_chat_index_by_id(ev->chat_id) >= 0) {
+                model_group_set_mask(ev->chat_id, (uint8_t)ev->gm);
+                g_dirty = true;
+            }
+            break;
+        }
         /* The event carries the row's full state as the backend knows it:
          * name, kind and curation flags plus snippet/time/unread. */
         int idx = model_chat_upsert(ev->chat_id, ev->name, ev->group);
@@ -98,9 +115,12 @@ void sync_apply(const tr_event_t *ev)
             model_chat_set_sms(idx, ev->sms);
             model_chat_set_row(idx, ev->last, ev->time, ev->unread,
                                ev->mine, ev->family, ev->favorite);
-            /* TODO(Phase 3 Stage 4b): apply ev->gm (the chat's group bitmask).
-             * chat_groups has no mask setter yet (model_group_assign takes a
-             * single group index), so the mask is intentionally NOT applied. */
+            /* The chat's group bitmask (bits 0..5 = groups 0..5). Unset
+             * (-1) leaves the existing assignments alone; otherwise the
+             * mask REPLACES the chat's membership. */
+            if (ev->gm >= 0) {
+                model_group_set_mask(ev->chat_id, (uint8_t)ev->gm);
+            }
             g_dirty = true;
             /* Durable after the model took it, never before: the journal is
              * a record of applied state (model/store.c). */

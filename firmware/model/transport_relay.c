@@ -54,6 +54,7 @@
 #include <string.h>
 
 #include "model/transport.h"
+#include "model/chat_groups.h"
 #include "hal/hal_ws.h"
 #include "hal/hal_storage.h"
 
@@ -84,6 +85,7 @@ enum {
     RR_CMD_NONE = 0,
     RR_CMD_SEND = 1,
     RR_CMD_READ = 2,
+    RR_CMD_GROUP = 3,
 };
 
 static tr_event_t r_q[TR_RELAY_Q_MAX];
@@ -106,10 +108,11 @@ static bool       r_media_logged = false;
  * queued across socket drops and restarts; only tr_stop() discards them.
  * The struct lives in file-static storage so no caller frame pays for it. */
 typedef struct {
-    int  kind;                    /* RR_CMD_SEND / RR_CMD_READ */
+    int  kind;                    /* RR_CMD_SEND / RR_CMD_READ / RR_CMD_GROUP */
     char chat[TR_CHAT_ID_LEN];
     char body[UI_MSG_BODY_LEN];   /* SEND only */
     char ci[TR_MSG_ID_LEN];       /* SEND only: the local id ("relay-<seq>") */
+    uint8_t gm;                   /* GROUP only: the membership mask */
 } r_cmd_t;
 static r_cmd_t r_cmd_q[TR_RELAY_CMD_MAX];
 static int     r_cmd_head = 0;
@@ -486,6 +489,7 @@ enum {
     RR_RK_PRES,
     RR_RK_MEDIA,
     RR_RK_SENT,
+    RR_RK_GROUP,
     RR_RK_OTHER,
 };
 
@@ -506,6 +510,16 @@ typedef struct {
     uint8_t fresh, mine, ack;
     char ci[TR_MSG_ID_LEN];       /* SENT only: our local id ("relay-<seq>") */
     char text[TR_STATUS_LEN];
+    /* CHAT: the group mask if the frame carried "gm", else gm_set=false.
+     * GROUP: the confirmation's authoritative mask + the chat id. */
+    uint8_t gm;
+    bool    gm_set;
+    /* HELLO: the server's group names (indices 0..5). groups_seen tracks
+     * whether the frame carried "groups" at all, so an empty array still
+     * resets the device's table while a nameless hello leaves it alone. */
+    char    groups[MODEL_GROUPS_MAX][MODEL_GROUP_NAME_LEN + 1];
+    bool    groups_seen;
+    int     n_groups;
 } rj_frame;
 
 static bool rj_parse_chat(rj_js *j, rj_frame *f)
@@ -551,6 +565,95 @@ static bool rj_parse_chat(rj_js *j, rj_frame *f)
             int v;
             if (!rj_bool_or_num(j, &v)) { return false; }
             f->last_mine = v;
+        } else if (strcmp(of.key, "gm") == 0) {
+            long long v;
+            if (!rj_number(j, &v)) { return false; }
+            /* The mask is 6 bits (bits 0..5 = groups 0..5); clamp rather
+             * than refuse — a corrupt frame must not kill the whole chat. */
+            f->gm_set = true;
+            f->gm = (uint8_t)(v < 0 ? 0 : (v > 0x3F ? 0x3F : v));
+        } else {
+            if (!rj_skip_value(j, 1)) { return false; }
+        }
+    }
+}
+
+/* The hello frame's "groups" array: up to 6 short names, indices 0..5. */
+static bool rj_parse_hello(rj_js *j, rj_frame *f)
+{
+    rj_objf of = { true, "" };
+    for (;;) {
+        int r = rj_obj_next(&of, j);
+        if (r == 0) {
+            return true;
+        }
+        if (r < 0) {
+            return false;
+        }
+        if (strcmp(of.key, "groups") == 0) {
+            rj_skip_ws(j);
+            if (!rj_eat_char(j, '[')) {
+                return false;
+            }
+            f->groups_seen = true;
+            int n = 0;
+            for (;;) {
+                rj_skip_ws(j);
+                if (j->cur < j->end && *j->cur == ']') {
+                    j->cur++;
+                    break;
+                }
+                if (n >= MODEL_GROUPS_MAX) {
+                    /* Extras are ignored: keep walking the array so the
+                     * frame still parses. */
+                    char tmp[2];
+                    if (!rj_string(j, tmp, sizeof tmp)) { return false; }
+                    rj_skip_ws(j);
+                    if (j->cur < j->end && *j->cur == ',') { j->cur++; continue; }
+                    if (j->cur < j->end && *j->cur == ']') { break; }
+                    return false;
+                }
+                if (!rj_string(j, f->groups[n], sizeof f->groups[n])) {
+                    return false;
+                }
+                n++;
+                rj_skip_ws(j);
+                if (j->cur < j->end && *j->cur == ',') {
+                    j->cur++;
+                    continue;
+                }
+                if (j->cur < j->end && *j->cur == ']') {
+                    j->cur++;
+                    break;
+                }
+                return false;
+            }
+            f->n_groups = n;
+        } else {
+            if (!rj_skip_value(j, 1)) { return false; }
+        }
+    }
+}
+
+/* The group-confirmation frame: {"group":{"c":"<chat>","gm":<mask>}}. */
+static bool rj_parse_group(rj_js *j, rj_frame *f)
+{
+    rj_objf of = { true, "" };
+    for (;;) {
+        int r = rj_obj_next(&of, j);
+        if (r == 0) {
+            return true;
+        }
+        if (r < 0) {
+            return false;
+        }
+        if (strcmp(of.key, "c") == 0) {
+            if (!rj_string(j, f->c, sizeof f->c)) { return false; }
+        } else if (strcmp(of.key, "gm") == 0) {
+            long long v;
+            if (!rj_number(j, &v)) { return false; }
+            f->gm_set = true;
+            f->gm = (uint8_t)(v < 0 ? 0 : (v > 0x3F ? 0x3F : v));
         } else {
             if (!rj_skip_value(j, 1)) { return false; }
         }
@@ -682,11 +785,18 @@ static bool rj_parse_nested(rj_js *j, int kind, rj_frame *f)
     if (kind == RR_RK_SENT) {
         return rj_parse_sent(j, f);
     }
+    if (kind == RR_RK_GROUP) {
+        return rj_parse_group(j, f);
+    }
     /* status/err/reset: text */
     if (kind == RR_RK_STATUS || kind == RR_RK_ERR || kind == RR_RK_RESET) {
         return rj_parse_text(j, f->text, sizeof f->text);
     }
-    /* hello/pres/media: ignore the whole object (v1 renders none of it) */
+    /* hello: parse the "groups" names array (v1 renders none of it) */
+    if (kind == RR_RK_HELLO) {
+        return rj_parse_hello(j, f);
+    }
+    /* pres/media: ignore the whole object (v1 renders none of it) */
     rj_skip_ws(j);
     if (j->cur < j->end && *j->cur == '}') {
         j->cur++;
@@ -793,6 +903,11 @@ static int rj_parse(const char *raw, size_t len, rj_frame *f)
         } else if (strcmp(of.key, "sent") == 0) {
             f->kind = RR_RK_SENT;
             if (!rj_parse_nested(&j, RR_RK_SENT, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "group") == 0) {
+            f->kind = RR_RK_GROUP;
+            if (!rj_parse_nested(&j, RR_RK_GROUP, f)) {
                 return -1;
             }
         } else if (strcmp(of.key, "auth") == 0 ||
@@ -908,6 +1023,11 @@ static const char *tr_relay_peek_command(char *out, size_t cap)
                          "{\"send\":{\"c\":\"%s\",\"t\":\"%s\",\"ci\":\"%s\"}}",
                          c->chat, esc, c->ci);
         n = (w < 0 || (size_t)w >= cap) ? cap - 1 : (size_t)w;
+    } else if (c->kind == RR_CMD_GROUP) {
+        int w = snprintf(out, cap,
+                         "{\"group_set\":{\"c\":\"%s\",\"gm\":%u}}",
+                         c->chat, (unsigned)c->gm);
+        n = (w < 0 || (size_t)w >= cap) ? cap - 1 : (size_t)w;
     } else {
         int w = snprintf(out, cap, "{\"read\":{\"c\":\"%s\"}}",
                          c->chat);
@@ -964,6 +1084,16 @@ int tr_relay_feed(const char *frame, size_t len)
         r_state = RR_ST_LIVE;
         r_backoff_ms = TR_RELAY_BACKOFF_MS;
         r_set_status("relay: live");
+        /* Seed the group names table so the device knows what the masks
+         * mean. Only a frame that CARRIES a names array re-seeds; a
+         * nameless hello leaves the table alone. */
+        if (f.groups_seen) {
+            const char *names[MODEL_GROUPS_MAX];
+            for (int i = 0; i < f.n_groups; i++) {
+                names[i] = f.groups[i][0] ? f.groups[i] : NULL;
+            }
+            model_groups_seed_names(names, f.n_groups);
+        }
         return 0;
     }
     if (f.kind == RR_RK_PRES || f.kind == RR_RK_MEDIA) {
@@ -995,6 +1125,7 @@ int tr_relay_feed(const char *frame, size_t len)
         tr_event_t ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = TR_EV_CHAT;
+        ev.gm = -1;
         snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
         snprintf(ev.name, sizeof ev.name, "%s", f.n);
         snprintf(ev.last, sizeof ev.last, "%s", f.last);
@@ -1005,6 +1136,26 @@ int tr_relay_feed(const char *frame, size_t len)
         ev.favorite = f.favorite != 0;
         ev.group = f.group != 0;
         ev.sms = f.sms != 0;
+        /* The mask: present only when the frame carried "gm"; unset (-1)
+         * leaves sync to apply nothing. */
+        ev.gm = f.gm_set ? (int8_t)f.gm : -1;
+        r_q_push(&ev);
+        break;
+    }
+    case RR_RK_GROUP: {
+        /* The server's group confirmation: the authoritative membership
+         * mask for one chat. Emitted as a mask-only CHAT event — the row is
+         * untouched (sync applies the mask without creating or rewriting a
+         * row). A frame that arrived without "gm" carries no mask; it is
+         * dropped rather than mis-read as a clear. */
+        if (!f.gm_set) {
+            break;
+        }
+        tr_event_t ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = TR_EV_CHAT;
+        snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
+        ev.gm = (int8_t)f.gm;
         r_q_push(&ev);
         break;
     }
@@ -1012,6 +1163,7 @@ int tr_relay_feed(const char *frame, size_t len)
         tr_event_t ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = TR_EV_MESSAGE;
+        ev.gm = -1;
         snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
         snprintf(ev.msg_id, sizeof ev.msg_id, "%s", f.msg_id);
         snprintf(ev.name, sizeof ev.name, "%s", f.n);
@@ -1028,6 +1180,7 @@ int tr_relay_feed(const char *frame, size_t len)
         tr_event_t ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = TR_EV_ACK;
+        ev.gm = -1;
         snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
         snprintf(ev.msg_id, sizeof ev.msg_id, "%s", f.msg_id);
         ev.ack = f.ack;
@@ -1040,6 +1193,7 @@ int tr_relay_feed(const char *frame, size_t len)
         tr_event_t ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = TR_EV_SENT_ID;
+        ev.gm = -1;
         snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
         snprintf(ev.msg_id, sizeof ev.msg_id, "%s", f.ci);
         snprintf(ev.server_id, sizeof ev.server_id, "%s", f.msg_id);
@@ -1052,6 +1206,7 @@ int tr_relay_feed(const char *frame, size_t len)
         tr_event_t ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = TR_EV_RESET;
+        ev.gm = -1;
         snprintf(ev.status, sizeof ev.status, "%s", f.text);
         r_q_push(&ev);
         break;
@@ -1065,6 +1220,7 @@ int tr_relay_feed(const char *frame, size_t len)
         tr_event_t ev;
         memset(&ev, 0, sizeof ev);
         ev.kind = TR_EV_ERROR;
+        ev.gm = -1;
         snprintf(ev.status, sizeof ev.status, "%s", f.text);
         r_q_push(&ev);
         r_set_status(f.text);
@@ -1226,6 +1382,28 @@ static int r_mark_read(const char *chat_id)
     return 0;
 }
 
+static int r_group_set(const char *chat_id, uint8_t mask)
+{
+    if (!chat_id || !chat_id[0]) {
+        return -1;
+    }
+    if (r_state == RR_ST_IDLE) {
+        return -1;
+    }
+    if (r_cmd_n >= (int)TR_RELAY_CMD_MAX) {
+        return -1;
+    }
+    r_cmd_t *c = &r_cmd_q[r_cmd_tail];
+    c->kind = RR_CMD_GROUP;
+    snprintf(c->chat, sizeof c->chat, "%s", chat_id);
+    c->body[0] = '\0';
+    c->ci[0] = '\0';
+    c->gm = (uint8_t)(mask & 0x3F);
+    r_cmd_tail = (r_cmd_tail + 1) % (int)TR_RELAY_CMD_MAX;
+    r_cmd_n++;
+    return 0;
+}
+
 static const char *r_status_fn(void)
 {
     return r_status;
@@ -1239,6 +1417,7 @@ const tr_ops_t tr_relay_ops = {
     .send      = r_send,
     .mark_read = r_mark_read,
     .status    = r_status_fn,
+    .group_set = r_group_set,
 };
 
 /* ---------------------------------------------------------------- */
@@ -1358,6 +1537,11 @@ static int r_host_mark_read(const char *chat_id)
     return r_mark_read(chat_id);
 }
 
+static int r_host_group_set(const char *chat_id, uint8_t mask)
+{
+    return r_group_set(chat_id, mask);
+}
+
 static const char *r_host_status(void)
 {
     return r_status_fn();
@@ -1371,5 +1555,6 @@ const tr_ops_t tr_relay_host_ops = {
     .send      = r_host_send,
     .mark_read = r_host_mark_read,
     .status    = r_host_status,
+    .group_set = r_host_group_set,
 };
 #endif
