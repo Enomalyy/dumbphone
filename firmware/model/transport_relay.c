@@ -1,18 +1,22 @@
 /*
- * transport_relay_web.c — the relay transport (issue #51): the device half
+ * transport_relay.c — the relay transport (issue #51): the device half
  * of the WSS protocol in dumbphone/docs/relay-protocol.md.
  *
- * No threads and no sockets on the UI path — this file is pure logic:
- *   - tr_relay_pump(now_ms) is called once per rAF iteration (web_hooks.c):
- *     it advances the reconnect deadline and emits the right status events.
- *   - the JS adapter (web/index.html — not shipped here) feeds server frames
- *     in with tr_relay_feed(frame, len) and pulls device->server frames
- *     with tr_relay_take_command() / tr_relay_auth_frame(). In the browser
- *     the WebSocket itself lives in the page, which is exactly how a static
- *     GitHub Pages site can talk to a relay at all; in tests the same calls
- *     are driven from C.
- *   - inbound frames land in a bounded static ring, drained by tr_poll() —
- *     the same shape the fixture uses, and no-op-shaped for ui_shell.
+ * No threads on the UI path — this file is pure logic over a socket HAL:
+ *   - Host (desktop): the tr_relay_host_ops desktop ops below drive the
+ *     POSIX hal_ws client (hal/hal_ws.h, host/src/hal_ws_posix.c) directly:
+ *     r_host_start() connects, r_host_poll() advances the handshake/frames,
+ *     flushes device->server commands to the socket and feeds inbound frames
+ *     into the parser. r_host_stop() closes the socket.
+ *   - Web (WASM): the full logic above is compiled in; the page's own
+ *     WebSocket is the transport (a static site cannot open one from C), so
+ *     the page feeds server frames in with tr_relay_feed() and pulls
+ *     device->server frames with tr_relay_take_command() / tr_relay_auth_frame()
+ *     via web_hooks.c. tr_relay_pump(now_ms) is called once per rAF
+ *     iteration (web_hooks.c) to advance the reconnect deadline and emit
+ *     the right status events.
+ *   - ESP32-S3: the same logic compiles in; main/main.c wires no transport
+ *     on the device yet (Phase 3/4), so nothing selects these ops there.
  *
  * Auth (§4/§7): the first frame on a fresh connection is
  *   {"auth":{"v":1,"k":"<token>","l":"<cursor>"}}
@@ -24,7 +28,8 @@
  * Reconnect (§10): tr_relay_note_drop() is called when the WebSocket drops.
  * The backoff starts at 1 s and doubles to a 30 s cap, then the pump
  * transitions CONNECTING/LIVE -> CONNECTING emitting a status event; the
- * page is responsible for actually re-opening the socket.
+ * caller is responsible for actually re-opening the socket (the desktop ops
+ * do it in r_host_poll(); the page does it in web_hooks.c).
  *
  * Bounded parsing: frames are hard-capped at 4 KiB, all fields live in
  * bounded structs (the spec's §5 caps), the token/next-id frames are filled
@@ -32,12 +37,6 @@
  *
  * Presence/media: ignored in v1 (the protocol defines them; the panel does
  * not render them yet). They are counted and logged once, never applied.
- *
- * Desktop: sockets exist on the host (transport_waha.c does the same from
- * C++/C), but wiring a WSS relay client into the desktop build is deliberately
- * NOT done here — that path is an honest stub: tr_relay_host_ops refuses to
- * start and reports TR_ERR_NOT_SUPPORTED. The full logic above is compiled
- * into every build and is what the unit tests drive via the feed seam.
  */
 
 #include <stdbool.h>
@@ -45,10 +44,13 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <time.h>
 
 #include "model/transport.h"
-#include "host/include/transport_ops.h"
+#include "hal/hal_ws.h"
+
+#if !defined(__EMSCRIPTEN__) && !defined(ESP_PLATFORM)
+#include <time.h>
+#endif
 
 /* ---------------------------------------------------------------- */
 /* Bounded state                                                     */
@@ -1078,51 +1080,121 @@ const tr_ops_t tr_relay_ops = {
 };
 
 /* ---------------------------------------------------------------- */
-/* Desktop stub — the host path is deliberately not wired yet.       */
+/* Desktop — the host path, driven over hal/hal_ws.h (POSIX backend). */
+/*                                                                   */
+/* The pure logic above stays unchanged and is shared with the tests  */
+/* and the WASM feed seam; these ops add the socket on top of it:     */
+/*                                                                   */
+/*   r_host_start  -> r_start() (reset + misconfigured check), then  */
+/*                    hal_ws_connect() (real TCP handshake).         */
+/*   r_host_poll   -> drives the HAL (advances CONNECTING, drains    */
+/*                    inbound frames, flushes outbound commands).    */
+/*   r_host_stop   -> hal_ws_close() + r_stop().                     */
+/*   send / mark_read reuse r_send / r_mark_read untouched.           */
+/*                                                                   */
+/* Host-only: the WASM build keeps the page-driven feed seam (the    */
+/* WebSocket lives in the browser) and the ESP32-S3 build wires no    */
+/* transport yet, so this block is compiled only for the desktop.    */
 /* ---------------------------------------------------------------- */
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(ESP_PLATFORM)
+
+/* Monotonic milliseconds (the same CLOCK_MONOTONIC the host UI thread
+ * uses for its clock source). */
+static uint32_t r_host_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)(ts.tv_sec * 1000u + (uint32_t)(ts.tv_nsec / 1000000u));
+}
+
+/* Static RX scratch for the socket layer (never on the stack). */
+static char r_host_rx[TR_RELAY_FRAME_CAP + 1u];
+
 static void r_host_start(const tr_config_t *cfg)
 {
-    (void)cfg;
-    r_state = RR_ST_IDLE;
-    r_set_status("relay: unsupported on desktop");
+    r_start(cfg);
+    if (r_state == RR_ST_CONNECTING) {
+        (void)hal_ws_connect(r_url);
+    }
 }
 
 static void r_host_stop(void)
 {
-    r_head = r_tail = r_n = 0;
-    r_state = RR_ST_IDLE;
-    r_set_status("relay: stopped");
+    hal_ws_close();
+    r_stop();
 }
 
 static int r_host_poll(tr_event_t *out, int max)
 {
-    (void)out;
-    (void)max;
-    return TR_ERR_NOT_SUPPORTED;
+    if (r_state == RR_ST_IDLE) {
+        return 0;
+    }
+    uint32_t now = r_host_now_ms();
+
+    /* Note a socket drop honestly BEFORE the pump: a closed/errored HAL
+     * against a live relay state is an outage (§10). */
+    if (r_state == RR_ST_LIVE || r_state == RR_ST_CONNECTING) {
+        hal_ws_state_t st = hal_ws_state();
+        if (st == HAL_WS_CLOSED || st == HAL_WS_ERROR) {
+            tr_relay_note_drop(now);
+        }
+    }
+
+    /* Backoff bookkeeping; emits the connecting status once per retry. */
+    tr_relay_pump(now);
+
+    /* (Re)initiate the socket if the relay is CONNECTING but the HAL is
+     * not. A fresh CONNECTING after a drop goes back through hal_ws_connect. */
+    if (r_state == RR_ST_CONNECTING) {
+        hal_ws_state_t st = hal_ws_state();
+        if (st == HAL_WS_CLOSED || st == HAL_WS_ERROR) {
+            if (r_url[0] != '\0') {
+                (void)hal_ws_connect(r_url);
+            }
+        }
+    }
+
+    /* Advance the socket and feed every complete inbound frame to the
+     * parser. One complete frame per hal_ws_poll_frame() call; a 0/<0
+     * return means nothing more can be read right now. */
+    for (;;) {
+        int out_len = 0;
+        int rc = hal_ws_poll_frame(r_host_rx, sizeof r_host_rx, &out_len);
+        if (rc > 0) {
+            (void)tr_relay_feed(r_host_rx, (size_t)out_len);
+            continue;
+        }
+        break;
+    }
+
+    /* Flush queued device->server commands ({"send":...} / {"read":...})
+     * to the socket. A command is consumed either way: it left the queue. */
+    for (;;) {
+        char cmd[TR_RELAY_FRAME_CAP];
+        const char *c = tr_relay_take_command(cmd, sizeof cmd);
+        if (c == NULL) {
+            break;
+        }
+        (void)hal_ws_send_text(c, strlen(c));
+    }
+
+    return r_poll(out, max);
 }
 
 static int r_host_send(const char *chat_id, const char *text,
-                          char *out_id, size_t n)
+                       char *out_id, size_t n)
 {
-    (void)chat_id;
-    (void)text;
-    (void)n;
-    if (out_id && n) {
-        out_id[0] = '\0';
-    }
-    return TR_ERR_NOT_SUPPORTED;
+    return r_send(chat_id, text, out_id, n);
 }
 
 static int r_host_mark_read(const char *chat_id)
 {
-    (void)chat_id;
-    return TR_ERR_NOT_SUPPORTED;
+    return r_mark_read(chat_id);
 }
 
 static const char *r_host_status(void)
 {
-    return r_status;
+    return r_status_fn();
 }
 
 const tr_ops_t tr_relay_host_ops = {

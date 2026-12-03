@@ -6153,7 +6153,7 @@ static void test_dial_matches(void)
 /* ------------------------------------------------------------------ */
 #include "../host/src/transport_waha.c"
 
-#include "../host/src/transport_relay_web.c"
+#include "../model/transport_relay.c"
 
 static void test_waha_json_escape(void)
 {
@@ -7309,7 +7309,7 @@ int main(void)
 }
 
 /* ---------------------------------------------------------------------- */
-/* transport_relay_web — auth/snapshot/delta/malformed/backoff          */
+/* transport_relay — auth/snapshot/delta/malformed/backoff          */
 /* (issue #51, protocol docs/relay-protocol.md). The file is included so   */
 /* its feed seam and static state are testable; it is not linked into    */
 /* this target otherwise.                                                */

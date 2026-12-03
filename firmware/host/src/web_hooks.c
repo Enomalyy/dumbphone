@@ -157,7 +157,7 @@ int web_press_key(const char *name)
 
 /* ---- Relay transport hooks (web build only) --------------------------- */
 
-/* The relay transport (host/src/transport_relay_web.c): driven by the page's
+/* The relay transport (model/transport_relay.c): driven by the page's
  * rAF loop, exactly like the rest of the pump. The WebSocket itself lives in
  * the page (a static site cannot open one from C) — the page calls
  * web_relay_feed() on each server frame, web_relay_take_command() to pull

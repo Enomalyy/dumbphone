@@ -118,7 +118,6 @@ add_executable(dumbphone-desktop
     src/chat_source_json.c
     src/transport_fixture.c
     src/transport_waha.c
-    src/transport_relay_web.c
     src/hal_ws_posix.c
     src/hal_stubs.c
     src/storage_device.c

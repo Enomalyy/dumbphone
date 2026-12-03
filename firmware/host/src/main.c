@@ -887,8 +887,8 @@ int main(int argc, char **argv)
         /* "none" is the offline device the store exists for (#38): no
          * transport at all, so the chat list can only come from the
          * replayed journal. It is also the acceptance test's switch.
-         * "relay" is the desktop stub — it refuses honestly with
-         * TR_ERR_NOT_SUPPORTED (the real relay transport is web-only). */
+         * "relay" is the unified relay transport (model/transport_relay.c)
+         * driven over a real hal_ws POSIX socket (host/src/hal_ws_posix.c). */
         const int use_waha = strcmp(transport_name, "waha") == 0;
         const int use_none = strcmp(transport_name, "none") == 0;
         const int use_relay = strcmp(transport_name, "relay") == 0;
