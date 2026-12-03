@@ -80,6 +80,12 @@ int model_messages_append(int chat_idx, const ui_message_t *m);
  * change. */
 int model_messages_ack(int chat_idx, const char *msg_id, uint8_t ack);
 
+/* Rename one message id in place (e.g. the local "relay-N" a send queued
+ * with -> the server's id). Returns 1 if a message with old_id was found
+ * and renamed, 0 otherwise. Refuses (returns 0) if new_id is empty or
+ * old_id == new_id. */
+int model_messages_rekey_id(int chat_idx, const char *old_id, const char *new_id);
+
 /* Copy chat `chat_idx`'s messages into out (oldest first). Returns 0 on
  * success, <0 when the index is out of range or the chat has no
  * messages (the page then shows its honest empty state). */

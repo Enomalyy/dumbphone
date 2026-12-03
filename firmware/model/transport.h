@@ -46,6 +46,8 @@ typedef enum {
     TR_EV_MESSAGE,     /* append a message (fields below)                */
     TR_EV_ACK,         /* move one outgoing message's ack forward        */
     TR_EV_ERROR,       /* transport failure (.status = the reason)       */
+    TR_EV_SENT_ID,     /* the server assigned a real id for a queued msg */
+    TR_EV_RESET,       /* the server replayed a gap: drop stale state   */
 } tr_ev_kind_t;
 
 /* One inbound event. Fields are per-kind; unused fields are zero. ts is
@@ -55,6 +57,9 @@ typedef struct {
     tr_ev_kind_t kind;
     char chat_id[TR_CHAT_ID_LEN];
     char msg_id[TR_MSG_ID_LEN];
+    /* SENT_ID: the server's id. `msg_id` carries the LOCAL id we gave it
+     * (e.g. "relay-1"); `server_id` is what the server assigned. */
+    char server_id[TR_MSG_ID_LEN];
     char name[UI_CHAT_NAME_LEN];  /* CHAT: display name (""); MESSAGE: the
                                     chat's known name, so sync can fill a
                                     chat that arrived before its name did */
@@ -75,6 +80,10 @@ typedef struct {
     bool group;                   /* CHAT                                 */
     bool sms;                     /* CHAT: non-WhatsApp chat              */
     uint8_t ack;                  /* MESSAGE / ACK: UI_MSG_ACK_* scale    */
+    /* CHAT: the chat's group bitmask — bit N set = member of chat_groups
+     * index N (max 6 bits, the chat_groups cap). 0 = none; negative =
+     * unset, leave existing assignments alone. */
+    int8_t gm;
 } tr_event_t;
 
 /* Startup configuration. The implementation reads only what it needs: the

@@ -112,6 +112,25 @@ int model_messages_ack(int chat_idx, const char *msg_id, uint8_t ack)
     return 0;
 }
 
+int model_messages_rekey_id(int chat_idx, const char *old_id, const char *new_id)
+{
+    if (!old_id || !new_id || !old_id[0] || !new_id[0] ||
+        strcmp(old_id, new_id) == 0 ||
+        chat_idx < 0 || chat_idx >= UI_CHAT_MAX) {
+        return 0;
+    }
+    ui_chat_msgs_t *s = &g_store[chat_idx];
+    for (int i = 0; i < s->count; i++) {
+        if (strcmp(s->msgs[i].id, old_id) == 0) {
+            /* Bounded copy; the id is only ever echo-compared, so a
+             * truncation never misleads it. NUL-terminate. */
+            snprintf(s->msgs[i].id, sizeof s->msgs[i].id, "%s", new_id);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int ui_chat_messages_load(int chat_idx, ui_chat_msgs_t *out)
 {
     if (!out || chat_idx < 0 || chat_idx >= UI_CHAT_MAX) {

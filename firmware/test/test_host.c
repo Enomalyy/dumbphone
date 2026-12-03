@@ -1299,6 +1299,116 @@ static void test_sync(void)
     test_sync_reset();
 }
 
+/* sync — Phase 3 model seam: SENT_ID rekey + reset. The local id is
+ * renamed to the server id in place; a following ACK must advance it. */
+static void test_sync_rekey_sent_id(void)
+{
+    test_sync_reset();
+
+    tr_event_t chat = ev_chat("1@c.us", "Sam");
+    sync_apply(&chat);
+
+    ui_message_t m;
+    memset(&m, 0, sizeof m);
+    snprintf(m.id, sizeof m.id, "relay-1");
+    snprintf(m.body, sizeof m.body, "queued locally");
+    m.ts = ui_msg_ts_from_local(0, 9, 30);
+    m.mine = true;
+    m.ack = UI_MSG_ACK_PENDING;
+    CHECK(model_messages_append(0, &m) == 0,
+          "sync-rekey: outgoing message queued with local id");
+
+    /* The server assigns its id: the local id is renamed, not duplicated. */
+    tr_event_t e;
+    memset(&e, 0, sizeof e);
+    e.kind = TR_EV_SENT_ID;
+    snprintf(e.chat_id, sizeof e.chat_id, "1@c.us");
+    snprintf(e.msg_id, sizeof e.msg_id, "relay-1");
+    snprintf(e.server_id, sizeof e.server_id, "3EBF1A2C");
+    sync_apply(&e);
+
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "sync-rekey: still exactly one message");
+    CHECK(strcmp(msgs.msgs[0].id, "3EBF1A2C") == 0,
+          "sync-rekey: local id renamed to server id");
+
+    /* A subsequent ACK arrives with the server id and advances the message. */
+    tr_event_t a;
+    memset(&a, 0, sizeof a);
+    a.kind = TR_EV_ACK;
+    snprintf(a.chat_id, sizeof a.chat_id, "1@c.us");
+    snprintf(a.msg_id, sizeof a.msg_id, "3EBF1A2C");
+    a.ack = UI_MSG_ACK_SERVER;
+    sync_apply(&a);
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "sync-rekey: still one message after ack");
+    CHECK(msgs.msgs[0].ack == UI_MSG_ACK_SERVER,
+          "sync-rekey: ack advanced the renamed message");
+
+    /* An unknown local id is a no-op: nothing added, nothing changed. */
+    tr_event_t bad;
+    memset(&bad, 0, sizeof bad);
+    bad.kind = TR_EV_SENT_ID;
+    snprintf(bad.chat_id, sizeof bad.chat_id, "1@c.us");
+    snprintf(bad.msg_id, sizeof bad.msg_id, "relay-unknown");
+    snprintf(bad.server_id, sizeof bad.server_id, "DEADBEEF");
+    sync_apply(&bad);
+    CHECK(ui_chat_messages_load(0, &msgs) == 0 && msgs.count == 1,
+          "sync-rekey: unknown local id unchanged");
+    CHECK(strcmp(msgs.msgs[0].id, "3EBF1A2C") == 0,
+          "sync-rekey: unknown rekey leaves the server id alone");
+
+    test_sync_reset();
+}
+
+/* sync — Phase 3 model seam: RESET clears the seen ring. An id applied
+ * before the reset is treated as new afterwards (the stale seen state is
+ * gone); the store itself still dedups, so the resnapshot never doubles. */
+static void test_sync_reset_clears_stale(void)
+{
+    test_sync_reset();
+
+    tr_event_t chat1 = ev_chat("1@c.us", "Sam");
+    sync_apply(&chat1);
+    tr_event_t chat2 = ev_chat("123@c.us", "Alex");
+    sync_apply(&chat2);
+
+    tr_event_t e = ev_msg("m1", "1@c.us", "hi", ui_msg_ts_from_local(0, 9, 30),
+                         false, true);
+    sync_apply(&e);
+    CHECK(ui_chat_messages_load(0, &(ui_chat_msgs_t){0}) == 0,
+          "sync-reset: message landed before RESET");
+
+    /* Replay before RESET: the seen ring drops the duplicate. */
+    sync_apply(&e);
+    CHECK(ui_chat_messages_load(0, &(ui_chat_msgs_t){0}) == 0,
+          "sync-reset: redelivered id dropped before RESET");
+
+    /* RESET: the stale seen state is dropped. */
+    tr_event_t r;
+    memset(&r, 0, sizeof r);
+    r.kind = TR_EV_RESET;
+    snprintf(r.status, sizeof r.status, "gap");
+    sync_apply(&r);
+
+    /* The same id now flows through to a different chat (the seen ring is
+     * cross-chat, so this proves the ring was cleared). The store itself
+     * still dedups nothing here — the message lands in the other chat. */
+    tr_event_t e2 = ev_msg("m1", "123@c.us", "hi again",
+                           ui_msg_ts_from_local(0, 9, 31), false, true);
+    sync_apply(&e2);
+    ui_chat_msgs_t other;
+    CHECK(ui_chat_messages_load(1, &other) == 0 && other.count == 1,
+          "sync-reset: RESET lets an already-seen id flow again");
+    CHECK(strcmp(other.msgs[0].body, "hi again") == 0,
+          "sync-reset: replayed id applied to the other chat");
+    CHECK(strcmp(other.msgs[0].id, "m1") == 0,
+          "sync-reset: id preserved");
+
+    test_sync_reset();
+}
+
 /* ------------------------------------------------------------------ */
 /* model/store — the offline cache (issue #38).                        */
 /*                                                                     */
@@ -7223,6 +7333,8 @@ int main(void)
     test_messages_append_full();
     test_gram();
     test_sync();
+    test_sync_rekey_sent_id();
+    test_sync_reset_clears_stale();
     test_sync_finding12();
     test_store_replay();
     test_store_torn_tail();

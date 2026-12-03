@@ -98,6 +98,9 @@ void sync_apply(const tr_event_t *ev)
             model_chat_set_sms(idx, ev->sms);
             model_chat_set_row(idx, ev->last, ev->time, ev->unread,
                                ev->mine, ev->family, ev->favorite);
+            /* TODO(Phase 3 Stage 4b): apply ev->gm (the chat's group bitmask).
+             * chat_groups has no mask setter yet (model_group_assign takes a
+             * single group index), so the mask is intentionally NOT applied. */
             g_dirty = true;
             /* Durable after the model took it, never before: the journal is
              * a record of applied state (model/store.c). */
@@ -170,6 +173,32 @@ void sync_apply(const tr_event_t *ev)
              * leaves a phantom badge for a message not on disk. */
             store_journal_row(idx);
         }
+        break;
+    }
+    case TR_EV_SENT_ID: {
+        /* The server assigned the real id for a message we queued locally
+         * (msg_id = the LOCAL id, server_id = the server's). Rename in
+         * place; the ACK that follows will arrive with the server id, and
+         * model_messages_ack() then advances the right message. Unknown
+         * local ids are a no-op — never add a message here. */
+        int idx = model_chat_index_by_id(ev->chat_id);
+        if (idx >= 0 && model_messages_rekey_id(idx, ev->msg_id, ev->server_id)) {
+            g_dirty = true;
+        }
+        break;
+    }
+    case TR_EV_RESET: {
+        /* The server replayed a gap; the snapshot that follows is authoritative
+         * and nothing that arrives later may be treated as already-seen.
+         * Honest minimal semantics: clear the dedup ring. (The live store is
+         * left untouched — a resnapshot must not tear down existing state —
+         * and the seen ring is the only 'already-seen' state sync holds.)
+         * The one-shot store claim (g_chat_seen) is deliberately NOT reset:
+         * that clearing re-runs only if the transport's first event arrives
+         * in a pristine store. */
+        memset(g_seen, 0, sizeof g_seen);
+        g_seen_n = 0;
+        g_seen_head = 0;
         break;
     }
     case TR_EV_ACK: {
