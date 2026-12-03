@@ -21,9 +21,17 @@
  * Auth (§4/§7): the first frame on a fresh connection is
  *   {"auth":{"v":1,"k":"<token>","l":"<cursor>"}}
  * — tr_relay_auth_frame() builds it, carrying the cursor the caller has last
- * applied. The relay answers with `hello`, after which chat/msg/ack/status/
- * err frames arrive and get applied in `s` order; the cursor never advances
- * while the connection is dead (§10).
+ * applied. The relay answers with `hello`, after which chat/msg/sent/ack/
+ * reset/status/err frames arrive and get applied in `s` order; the cursor
+ * never advances while the connection is dead (§10).
+ *
+ * Outbound commands are a 16-slot ring: tr_send()/tr_mark_read() ENQUEUE
+ * and return immediately (a local id like "relay-<seq>" is written on
+ * success); the pump emits the frames. Queue entries survive a dead socket
+ * and a restart — only tr_stop() discards them. The cursor is persisted to
+ * HAL_STORAGE_USER ("relay_cursor.bin", an 8-byte little-endian u64),
+ * reloaded at start, flushed from the pump at most once per second (and on
+ * stop).
  *
  * Reconnect (§10): tr_relay_note_drop() is called when the WebSocket drops.
  * The backoff starts at 1 s and doubles to a 30 s cap, then the pump
@@ -47,6 +55,7 @@
 
 #include "model/transport.h"
 #include "hal/hal_ws.h"
+#include "hal/hal_storage.h"
 
 #if !defined(__EMSCRIPTEN__) && !defined(ESP_PLATFORM)
 #include <time.h>
@@ -61,6 +70,8 @@
 #define TR_RELAY_BACKOFF_MS   1000u  /* first reconnect wait            */
 #define TR_RELAY_BACKOFF_CAP  30000u /* hard cap (§10)                  */
 #define TR_RELAY_TOKEN_MAX    64u    /* hex token (64 chars + NUL)      */
+#define TR_RELAY_CMD_MAX      16u    /* outbound command ring slots     */
+#define TR_RELAY_CURSOR_FILE    "relay_cursor.bin"  /* the cursor file, USER tier */
 
 enum {
     RR_ST_IDLE        = 0,
@@ -91,10 +102,24 @@ static int        r_ignored = 0;     /* pres/media/unknown, total   */
 static bool       r_pres_logged = false;
 static bool       r_media_logged = false;
 
-/* The one inbound device->server command slot (send or read). */
-static int  r_cmd_kind = RR_CMD_NONE;
-static char r_cmd_chat[TR_CHAT_ID_LEN] = "";
-static char r_cmd_body[UI_MSG_BODY_LEN] = "";
+/* The outbound command ring (send / read), 16 slots. Commands are kept
+ * queued across socket drops and restarts; only tr_stop() discards them.
+ * The struct lives in file-static storage so no caller frame pays for it. */
+typedef struct {
+    int  kind;                    /* RR_CMD_SEND / RR_CMD_READ */
+    char chat[TR_CHAT_ID_LEN];
+    char body[UI_MSG_BODY_LEN];   /* SEND only */
+    char ci[TR_MSG_ID_LEN];       /* SEND only: the local id ("relay-<seq>") */
+} r_cmd_t;
+static r_cmd_t r_cmd_q[TR_RELAY_CMD_MAX];
+static int     r_cmd_head = 0;
+static int     r_cmd_tail = 0;
+static int     r_cmd_n = 0;
+
+/* Cursor persistence state. r_cursor_flushed is the value last written to
+ * the cursor file; r_cursor_flush_ms is the last time it was written. */
+static uint32_t r_cursor_flushed = 0;
+static uint32_t r_cursor_flush_ms = 0;
 
 /* ---------------------------------------------------------------- */
 /* Event queue (mirrors transport_fixture.c — never blocks the UI)   */
@@ -122,6 +147,59 @@ static void r_push_status(const char *text)
 static void r_set_status(const char *text)
 {
     snprintf(r_status, sizeof r_status, "%s", text);
+}
+
+/* ------------------------------------------------------------------ */
+/* Cursor persistence (relay_cursor.bin, 8-byte little-endian u64)    */
+/* ------------------------------------------------------------------ */
+
+/* Write the current cursor to storage. Errors are swallowed on purpose:
+ * a cursor file that cannot be written is no worse than one that did not
+ * exist (the auth frame carries l: 0), and nothing on the wire may depend
+ * on flash succeeding. */
+static void r_cursor_flush(void)
+{
+    uint8_t buf[8];
+    uint64_t v = (uint64_t)r_cursor;
+    for (int i = 0; i < 8; i++) {
+        buf[i] = (uint8_t)(v >> (8 * i));
+    }
+    (void)hal_storage_write_file(HAL_STORAGE_USER, TR_RELAY_CURSOR_FILE, buf, sizeof buf);
+    r_cursor_flushed = r_cursor;
+}
+
+/* Flush the cursor when it advanced and the last flush was >= 1 s ago
+ * (or never happened). Batched so a burst of frames does not hammer the
+ * flash tier. Called from the pump; stop() forces a write. */
+static void r_cursor_maybe_flush(uint32_t now_ms)
+{
+    if (r_cursor == r_cursor_flushed) {
+        return;
+    }
+    if (r_cursor_flush_ms != 0 &&
+        now_ms - r_cursor_flush_ms < 1000u) {
+        return;
+    }
+    r_cursor_flush();
+    r_cursor_flush_ms = now_ms;
+}
+
+/* Load the persisted cursor. Missing/corrupt file -> 0 (start from scratch). */
+static void r_cursor_load(void)
+{
+    uint8_t buf[8];
+    size_t out_len = 0;
+    if (hal_storage_read_file(HAL_STORAGE_USER, TR_RELAY_CURSOR_FILE,
+                              buf, sizeof buf, &out_len) != 0 ||
+        out_len != sizeof buf) {
+        r_cursor = 0;
+        return;
+    }
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) {
+        v |= (uint64_t)buf[i] << (8 * i);
+    }
+    r_cursor = (v > 4294967295ull) ? 4294967295u : (uint32_t)v;
 }
 
 /* ---------------------------------------------------------------- */
@@ -407,6 +485,7 @@ enum {
     RR_RK_RESET,
     RR_RK_PRES,
     RR_RK_MEDIA,
+    RR_RK_SENT,
     RR_RK_OTHER,
 };
 
@@ -425,6 +504,7 @@ typedef struct {
     char body[UI_MSG_BODY_LEN];
     uint32_t ts;
     uint8_t fresh, mine, ack;
+    char ci[TR_MSG_ID_LEN];       /* SENT only: our local id ("relay-<seq>") */
     char text[TR_STATUS_LEN];
 } rj_frame;
 
@@ -562,6 +642,29 @@ static bool rj_parse_text(rj_js *j, char *out, size_t cap)
     }
 }
 
+static bool rj_parse_sent(rj_js *j, rj_frame *f)
+{
+    rj_objf of = { true, "" };
+    for (;;) {
+        int r = rj_obj_next(&of, j);
+        if (r == 0) {
+            return true;
+        }
+        if (r < 0) {
+            return false;
+        }
+        if (strcmp(of.key, "c") == 0) {
+            if (!rj_string(j, f->c, sizeof f->c)) { return false; }
+        } else if (strcmp(of.key, "i") == 0) {
+            if (!rj_string(j, f->msg_id, sizeof f->msg_id)) { return false; }
+        } else if (strcmp(of.key, "ci") == 0) {
+            if (!rj_string(j, f->ci, sizeof f->ci)) { return false; }
+        } else {
+            if (!rj_skip_value(j, 1)) { return false; }
+        }
+    }
+}
+
 static bool rj_parse_nested(rj_js *j, int kind, rj_frame *f)
 {
     if (!rj_eat_char(j, '{')) {
@@ -575,6 +678,9 @@ static bool rj_parse_nested(rj_js *j, int kind, rj_frame *f)
     }
     if (kind == RR_RK_ACK) {
         return rj_parse_ack(j, f);
+    }
+    if (kind == RR_RK_SENT) {
+        return rj_parse_sent(j, f);
     }
     /* status/err/reset: text */
     if (kind == RR_RK_STATUS || kind == RR_RK_ERR || kind == RR_RK_RESET) {
@@ -684,8 +790,12 @@ static int rj_parse(const char *raw, size_t len, rj_frame *f)
             if (!rj_parse_nested(&j, RR_RK_MEDIA, f)) {
                 return -1;
             }
-        } else if (strcmp(of.key, "sent") == 0 ||
-                   strcmp(of.key, "auth") == 0 ||
+        } else if (strcmp(of.key, "sent") == 0) {
+            f->kind = RR_RK_SENT;
+            if (!rj_parse_nested(&j, RR_RK_SENT, f)) {
+                return -1;
+            }
+        } else if (strcmp(of.key, "auth") == 0 ||
                    strcmp(of.key, "read") == 0 ||
                    strcmp(of.key, "v") == 0 ||
                    strcmp(of.key, "t") == 0 ||
@@ -781,39 +891,56 @@ const char *tr_relay_auth_frame(char *out, size_t cap)
     return out;
 }
 
-/* Pull the next device->server command ({"send":...} or {"read":...}).
- * Clears the slot — returns NULL when nothing is queued. */
-const char *tr_relay_take_command(char *out, size_t cap)
+/* Build the next device->server command's frame WITHOUT consuming it.
+ * Returns NULL when the ring is empty. Queued commands survive a dead
+ * socket and a restart; only tr_stop() discards them. */
+static const char *tr_relay_peek_command(char *out, size_t cap)
 {
-    if (!out || cap == 0) {
+    if (!out || cap == 0 || r_cmd_n == 0) {
         return NULL;
     }
-    if (r_cmd_kind == RR_CMD_NONE) {
-        return NULL;
-    }
+    const r_cmd_t *c = &r_cmd_q[r_cmd_head];
     size_t n = 0;
-    if (r_cmd_kind == RR_CMD_SEND) {
+    if (c->kind == RR_CMD_SEND) {
         char esc[UI_MSG_BODY_LEN + 64];
-        rj_escape_into(r_cmd_body, esc, sizeof esc);
-        int w = snprintf(out, cap, "{\"send\":{\"c\":\"%s\",\"t\":\"%s\"}}",
-                         r_cmd_chat, esc);
+        rj_escape_into(c->body, esc, sizeof esc);
+        int w = snprintf(out, cap,
+                         "{\"send\":{\"c\":\"%s\",\"t\":\"%s\",\"ci\":\"%s\"}}",
+                         c->chat, esc, c->ci);
         n = (w < 0 || (size_t)w >= cap) ? cap - 1 : (size_t)w;
     } else {
         int w = snprintf(out, cap, "{\"read\":{\"c\":\"%s\"}}",
-                         r_cmd_chat);
+                         c->chat);
         n = (w < 0 || (size_t)w >= cap) ? cap - 1 : (size_t)w;
     }
     if (n >= cap) {
         out[cap - 1] = '\0';
     }
-    r_cmd_kind = RR_CMD_NONE;
-    r_cmd_chat[0] = '\0';
-    r_cmd_body[0] = '\0';
+    return out;
+}
+
+/* Drop the currently-peeked command (FIFO head). */
+static void tr_relay_commit_command(void)
+{
+    r_cmd_head = (r_cmd_head + 1) % (int)TR_RELAY_CMD_MAX;
+    r_cmd_n--;
+}
+
+/* Pull the next device->server command ({"send":...} or {"read":...}).
+ * Pops one entry (FIFO) — returns NULL when the ring is empty. Queued
+ * commands survive a dead socket and a restart; only tr_stop() discards. */
+const char *tr_relay_take_command(char *out, size_t cap)
+{
+    const char *c = tr_relay_peek_command(out, cap);
+    if (c == NULL) {
+        return NULL;
+    }
+    tr_relay_commit_command();
     return out;
 }
 
 /* Feed one server->device frame. Returns 0 on success (including
- * pres/media/reset/hello which carry no event), -1 on malformed frames. */
+ * pres/media/hello which carry no event), -1 on malformed frames. */
 int tr_relay_feed(const char *frame, size_t len)
 {
     if (!frame || len == 0) {
@@ -839,7 +966,7 @@ int tr_relay_feed(const char *frame, size_t len)
         r_set_status("relay: live");
         return 0;
     }
-    if (f.kind == RR_RK_RESET || f.kind == RR_RK_PRES || f.kind == RR_RK_MEDIA) {
+    if (f.kind == RR_RK_PRES || f.kind == RR_RK_MEDIA) {
         /* Logged once at most; never leaves the queue. */
         if (f.kind == RR_RK_PRES && !r_pres_logged) {
             (void)fprintf(stderr, "[relay] pres frames ignored in v1\n");
@@ -907,6 +1034,28 @@ int tr_relay_feed(const char *frame, size_t len)
         r_q_push(&ev);
         break;
     }
+    case RR_RK_SENT: {
+        /* The server echoed our client id back. msg_id carries the local
+         * id we gave the send ("relay-<seq>"); server_id is the WAHA id. */
+        tr_event_t ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = TR_EV_SENT_ID;
+        snprintf(ev.chat_id, sizeof ev.chat_id, "%s", f.c);
+        snprintf(ev.msg_id, sizeof ev.msg_id, "%s", f.ci);
+        snprintf(ev.server_id, sizeof ev.server_id, "%s", f.msg_id);
+        r_q_push(&ev);
+        break;
+    }
+    case RR_RK_RESET: {
+        /* A gap in the replay buffer: the snapshot that follows is
+         * authoritative. sync.c clears the seen ring on TR_EV_RESET. */
+        tr_event_t ev;
+        memset(&ev, 0, sizeof ev);
+        ev.kind = TR_EV_RESET;
+        snprintf(ev.status, sizeof ev.status, "%s", f.text);
+        r_q_push(&ev);
+        break;
+    }
     case RR_RK_STATUS: {
         r_set_status(f.text);
         r_push_status(f.text);
@@ -922,7 +1071,7 @@ int tr_relay_feed(const char *frame, size_t len)
         break;
     }
     default:
-        return 0;   /* hello/reset handled above; nothing else is valid */
+        return 0;   /* hello handled above; nothing else is valid */
     }
 
     r_cursor = f.s;
@@ -933,6 +1082,7 @@ int tr_relay_feed(const char *frame, size_t len)
  * transition. */
 void tr_relay_pump(uint32_t now_ms)
 {
+    r_cursor_maybe_flush(now_ms);
     if (r_state == RR_ST_IDLE) {
         return;
     }
@@ -968,19 +1118,19 @@ void tr_relay_note_drop(uint32_t now_ms)
 static void r_start(const tr_config_t *cfg)
 {
     r_head = r_tail = r_n = 0;
-    r_cursor = 0;
     r_backoff_ms = TR_RELAY_BACKOFF_MS;
     r_deadline = 0;
     r_state = RR_ST_CONNECTING;
     r_pres_logged = r_media_logged = false;
     r_ignored = 0;
     r_send_seq = 0;
-    r_cmd_kind = RR_CMD_NONE;
-    r_cmd_chat[0] = '\0';
-    r_cmd_body[0] = '\0';
     r_url[0] = '\0';
     r_token[0] = '\0';
     r_status[0] = '\0';
+    /* Resume from the persisted cursor; a missing/corrupt file starts at 0. */
+    r_cursor_load();
+    r_cursor_flushed = r_cursor;
+    r_cursor_flush_ms = 0;
     if (cfg) {
         if (cfg->url) {
             snprintf(r_url, sizeof r_url, "%s", cfg->url);
@@ -1002,12 +1152,15 @@ static void r_start(const tr_config_t *cfg)
 
 static void r_stop(void)
 {
+    /* Persist the cursor before tearing down; it is the resume point for
+     * the next start. Commands are discarded only here. */
+    r_cursor_flush();
     r_head = r_tail = r_n = 0;
     r_state = RR_ST_IDLE;
-    r_cmd_kind = RR_CMD_NONE;
-    r_cmd_chat[0] = '\0';
-    r_cmd_body[0] = '\0';
+    r_cmd_head = r_cmd_tail = r_cmd_n = 0;
     r_cursor = 0;
+    r_cursor_flushed = 0;
+    r_cursor_flush_ms = 0;
     r_deadline = 0;
     r_set_status("relay: stopped");
 }
@@ -1034,14 +1187,18 @@ static int r_send(const char *chat_id, const char *text,
     if (r_state == RR_ST_IDLE) {
         return -1;   /* transport not up — refusal is honest, no id */
     }
-    if (r_cmd_kind != RR_CMD_NONE) {
-        return -1;   /* one command slot; refuse when it is full */
+    if (r_cmd_n >= (int)TR_RELAY_CMD_MAX) {
+        return -1;   /* the ring is full — refuse loudly, never drop silently */
     }
     char id[TR_MSG_ID_LEN];
     snprintf(id, sizeof id, "relay-%u", ++r_send_seq);
-    snprintf(r_cmd_chat, sizeof r_cmd_chat, "%s", chat_id);
-    snprintf(r_cmd_body, sizeof r_cmd_body, "%s", text);
-    r_cmd_kind = RR_CMD_SEND;
+    r_cmd_t *c = &r_cmd_q[r_cmd_tail];
+    c->kind = RR_CMD_SEND;
+    snprintf(c->chat, sizeof c->chat, "%s", chat_id);
+    snprintf(c->body, sizeof c->body, "%s", text);
+    snprintf(c->ci, sizeof c->ci, "%s", id);
+    r_cmd_tail = (r_cmd_tail + 1) % (int)TR_RELAY_CMD_MAX;
+    r_cmd_n++;
     if (out_id && n) {
         snprintf(out_id, n, "%s", id);
     }
@@ -1056,11 +1213,16 @@ static int r_mark_read(const char *chat_id)
     if (r_state == RR_ST_IDLE) {
         return -1;
     }
-    if (r_cmd_kind != RR_CMD_NONE) {
-        return -1;
+    if (r_cmd_n >= (int)TR_RELAY_CMD_MAX) {
+        return -1;   /* ring full — refuse loudly, never drop silently */
     }
-    r_cmd_kind = RR_CMD_READ;
-    snprintf(r_cmd_chat, sizeof r_cmd_chat, "%s", chat_id);
+    r_cmd_t *c = &r_cmd_q[r_cmd_tail];
+    c->kind = RR_CMD_READ;
+    snprintf(c->chat, sizeof c->chat, "%s", chat_id);
+    c->body[0] = '\0';
+    c->ci[0] = '\0';
+    r_cmd_tail = (r_cmd_tail + 1) % (int)TR_RELAY_CMD_MAX;
+    r_cmd_n++;
     return 0;
 }
 
@@ -1168,14 +1330,18 @@ static int r_host_poll(tr_event_t *out, int max)
     }
 
     /* Flush queued device->server commands ({"send":...} / {"read":...})
-     * to the socket. A command is consumed either way: it left the queue. */
+     * to the socket. A command is only consumed once it was sent; a failed
+     * send keeps it queued for the next pump (never discarded on error). */
     for (;;) {
         char cmd[TR_RELAY_FRAME_CAP];
-        const char *c = tr_relay_take_command(cmd, sizeof cmd);
+        const char *c = tr_relay_peek_command(cmd, sizeof cmd);
         if (c == NULL) {
             break;
         }
-        (void)hal_ws_send_text(c, strlen(c));
+        if (hal_ws_send_text(c, strlen(c)) < 0) {
+            break;   /* keep the command queued */
+        }
+        tr_relay_commit_command();
     }
 
     return r_poll(out, max);

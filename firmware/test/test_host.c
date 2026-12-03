@@ -6344,6 +6344,7 @@ static void test_waha_norm_jid(void)
 }
 
 static void test_relay_web_transport(void);
+static void test_relay_client_frames(void);
 static void test_hal_ws_posix_loopback(void);
 
 static void test_storage_device_cap(void);
@@ -7393,6 +7394,7 @@ int main(void)
     test_waha_msg_id_parts();
     test_waha_norm_jid();
     test_relay_web_transport();
+    test_relay_client_frames();
     test_hal_ws_posix_loopback();
     test_storage_device_cap();
     test_storage_device_sd();
@@ -7429,6 +7431,9 @@ int main(void)
 
 static void rj_start_test(void)
 {
+    /* Isolate the cursor: a leftover relay_cursor.bin from another test
+     * must not bleed into this one (r_start loads it). */
+    hal_storage_remove(HAL_STORAGE_USER, "relay_cursor.bin");
     tr_config_t cfg;
     memset(&cfg, 0, sizeof cfg);
     cfg.url = "ws://127.0.0.1:8787";
@@ -7508,7 +7513,7 @@ static void test_relay_web_transport(void)
         CHECK(r_cursor == 4, "relay: oversize frame moves nothing");
     }
 
-    /* -- send path: local id, one command slot ------------------------ */
+    /* -- send path: local id, 16-slot ring ---------------------------- */
     char out_id[TR_MSG_ID_LEN];
     CHECK(r_send("123@c.us", "hello world", out_id, sizeof out_id) == 0,
           "relay: send queues");
@@ -7517,19 +7522,26 @@ static void test_relay_web_transport(void)
     const char *json = tr_relay_take_command(cmd, sizeof cmd);
     CHECK(json != NULL && strstr(json, "\"send\"") != NULL &&
           strstr(json, "123@c.us") != NULL &&
-          strstr(json, "hello world") != NULL,
-          "relay: take_command yields the send frame");
+          strstr(json, "hello world") != NULL &&
+          strstr(json, "\"ci\":\"relay-") != NULL,
+          "relay: take_command yields the send frame (with ci)");
     CHECK(tr_relay_take_command(cmd, sizeof cmd) == NULL,
-          "relay: command slot clears after the pull");
+          "relay: ring drains after the pull");
     CHECK(r_send("123@c.us", "again", out_id, sizeof out_id) == 0,
-          "relay: slot frees up");
-    CHECK(r_mark_read("123@c.us") == -1,
-          "relay: a full slot refuses another command");
+          "relay: ring accepts another send");
+    CHECK(r_mark_read("123@c.us") == 0,
+          "relay: mark_read queues alongside sends");
     char read_out[TR_RELAY_FRAME_CAP];
-    CHECK(tr_relay_take_command(read_out, sizeof read_out) != NULL,
-          "relay: the queued command is still there");
+    const char *next = tr_relay_take_command(read_out, sizeof read_out);
+    CHECK(next != NULL && strstr(next, "\"send\"") != NULL &&
+          strstr(read_out, "again") != NULL,
+          "relay: the queued send is still there");
+    const char *read2 = tr_relay_take_command(read_out, sizeof read_out);
+    CHECK(read2 != NULL && strstr(read2, "\"read\"") != NULL &&
+          strstr(read_out, "123@c.us") != NULL,
+          "relay: the queued read follows the send");
     CHECK(tr_relay_take_command(read_out, sizeof read_out) == NULL,
-          "relay: the slot clears after the pull");
+          "relay: the ring clears after the pulls");
 
     /* -- auth frame: token + cursor, bounded -------------------------- */
     char aframe[160];
@@ -7575,7 +7587,132 @@ static void test_relay_web_transport(void)
     CHECK(r_backoff_ms == 30000, "relay: backoff pins at the cap");
 }
 
-/* === Virtual flash/SD device model (issue #50) ========================= */
+/* --------------------------------------------------------------------- */
+/* transport_relay — command ring, sent-ci rekey, reset handling, cursor */
+/* persistence (issue #51, Phase 3). Synthetic JIDs only.                */
+/* --------------------------------------------------------------------- */
+static void test_relay_client_frames(void)
+{
+    hal_storage_remove(HAL_STORAGE_USER, "relay_cursor.bin");
+    rj_start_test();
+
+    /* Drain any leftover ring entries so the test starts empty. */
+    char tmp[TR_RELAY_FRAME_CAP];
+    while (tr_relay_take_command(tmp, sizeof tmp) != NULL) { }
+
+    /* Drop the connecting-status event that rj_start_test() queued. */
+    tr_event_t ev;
+    while (r_poll(&ev, 4) > 0) { }
+
+    /* (a) Four rapid sends: distinct local ids, four send frames,
+     * distinct "ci" values. One of them goes to a group jid. */
+    char id0[TR_MSG_ID_LEN], id1[TR_MSG_ID_LEN], id2[TR_MSG_ID_LEN], id3[TR_MSG_ID_LEN];
+    CHECK(r_send("123@c.us", "hello one", id0, sizeof id0) == 0,
+          "relay: send 1 queues");
+    CHECK(r_send("444@c.us", "hello two", id1, sizeof id1) == 0,
+          "relay: send 2 queues");
+    CHECK(r_send("1@c.us", "hello three", id2, sizeof id2) == 0,
+          "relay: send 3 queues");
+    CHECK(r_send("9@g.us", "hello four", id3, sizeof id3) == 0,
+          "relay: send 4 queues");
+    CHECK(id0[0] != 0 && id1[0] != 0 && id2[0] != 0 && id3[0] != 0,
+          "relay: four sends write local ids");
+    CHECK(strcmp(id0, id1) != 0 && strcmp(id0, id2) != 0 && strcmp(id0, id3) != 0 &&
+          strcmp(id1, id2) != 0 && strcmp(id1, id3) != 0 && strcmp(id2, id3) != 0,
+          "relay: four sends get distinct local ids");
+
+    char ci_seen[4][TR_MSG_ID_LEN];
+    char frame_out[TR_RELAY_FRAME_CAP];
+    for (int i = 0; i < 4; i++) {
+        const char *f = tr_relay_take_command(frame_out, sizeof frame_out);
+        CHECK(f != NULL && strstr(f, "\"send\"") != NULL,
+              "relay: four sends emit four frames");
+        CHECK(strstr(f, "\"ci\":\"relay-") != NULL,
+              "relay: each send frame carries a ci");
+        const char *ci_tag = strstr(f, "\"ci\":\"");
+        const char *ci_end = ci_tag ? strstr(ci_tag + 6, "\"") : NULL;
+        if (ci_tag && ci_end) {
+            size_t n = (size_t)(ci_end - (ci_tag + 6));
+            if (n >= sizeof ci_seen[0]) n = sizeof ci_seen[0] - 1;
+            memcpy(ci_seen[i], ci_tag + 6, n);
+            ci_seen[i][n] = '\0';
+        } else {
+            ci_seen[i][0] = '\0';
+        }
+    }
+    CHECK(ci_seen[0][0] && ci_seen[1][0] && ci_seen[2][0] && ci_seen[3][0],
+          "relay: ci values extracted from all four frames");
+    CHECK(strcmp(ci_seen[0], ci_seen[1]) != 0 && strcmp(ci_seen[0], ci_seen[2]) != 0 &&
+          strcmp(ci_seen[0], ci_seen[3]) != 0 && strcmp(ci_seen[1], ci_seen[2]) != 0 &&
+          strcmp(ci_seen[1], ci_seen[3]) != 0 && strcmp(ci_seen[2], ci_seen[3]) != 0,
+          "relay: four send frames carry distinct ci values");
+    CHECK(strcmp(ci_seen[0], id0) == 0,
+          "relay: the first frame's ci matches the first local id");
+
+    /* (b) A sent frame yields TR_EV_SENT_ID (msg_id = local, server_id = i) */
+    CHECK(tr_relay_feed("{\"s\":1,\"hello\":{\"v\":1}}",
+                        strlen("{\"s\":1,\"hello\":{\"v\":1}}")) == 0,
+          "relay: hello flips to LIVE");
+    const char *sent = "{\"s\":2,\"sent\":{\"c\":\"123@c.us\",\"i\":\"3EBF1A2C\",\"ci\":\"relay-1\"}}";
+    CHECK(tr_relay_feed(sent, strlen(sent)) == 0,
+          "relay: sent frame accepted");
+    CHECK(r_poll(&ev, 1) == 1 && ev.kind == TR_EV_SENT_ID,
+          "relay: sent frame emits TR_EV_SENT_ID");
+    CHECK(strcmp(ev.chat_id, "123@c.us") == 0 &&
+          strcmp(ev.msg_id, "relay-1") == 0 &&
+          strcmp(ev.server_id, "3EBF1A2C") == 0,
+          "relay: SENT_ID carries chat/local-id/server-id");
+
+    /* (c) A reset frame yields TR_EV_RESET */
+    const char *reset_f = "{\"s\":3,\"reset\":{\"r\":\"gap\"}}";
+    CHECK(tr_relay_feed(reset_f, strlen(reset_f)) == 0,
+          "relay: reset frame accepted");
+    CHECK(r_poll(&ev, 1) == 1 && ev.kind == TR_EV_RESET,
+          "relay: reset frame emits TR_EV_RESET");
+    CHECK(strcmp(ev.status, "gap") == 0,
+          "relay: reset carries the reason");
+
+    /* (d) Cursor persistence: s=7 flows, the pump forces the file write,
+     * a fresh start re-reads a stored cursor of 7. */
+    while (r_poll(&ev, 4) > 0) { }   /* drain any status noise */
+    const char *chat7 = "{\"s\":7,\"chat\":{\"c\":\"123@c.us\",\"n\":\"n\"}}";
+    CHECK(tr_relay_feed(chat7, strlen(chat7)) == 0,
+          "relay: chat frame accepted");
+    CHECK(r_cursor == 7, "relay: cursor advanced to 7");
+    tr_relay_pump(100000000u);   /* >= 1 s since last flush -> write it */
+
+    uint8_t stored[8];
+    size_t stored_len = 0;
+    CHECK(hal_storage_read_file(HAL_STORAGE_USER, "relay_cursor.bin",
+                                stored, sizeof stored, &stored_len) == 0 &&
+          stored_len == sizeof stored,
+          "relay: cursor file written (8 bytes)");
+    uint64_t decoded = 0;
+    for (int i = 0; i < 8; i++) {
+        decoded |= (uint64_t)stored[i] << (8 * i);
+    }
+    CHECK(decoded == 7, "relay: cursor file holds 7 (little-endian)");
+
+    /* Fresh start WITHOUT the rj_start_test cleanup: re-reads the file. */
+    tr_config_t cfg2;
+    memset(&cfg2, 0, sizeof cfg2);
+    cfg2.url = "ws://127.0.0.1:8787";
+    cfg2.api_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    cfg2.poll_ms = 2000;
+    r_start(&cfg2);
+    CHECK(r_cursor == 7, "relay: fresh start resumes from the persisted cursor");
+    char aframe[160];
+    const char *af = tr_relay_auth_frame(aframe, sizeof aframe);
+    CHECK(af != NULL && strstr(aframe, "\"l\":7") != NULL,
+          "relay: auth frame carries the persisted cursor");
+
+    /* Cleanup: leave no state or file behind. */
+    r_stop();
+    hal_storage_remove(HAL_STORAGE_USER, "relay_cursor.bin");
+}
+
+/* === Virtual flash/SD device model (issue #50) ============================ */
+
 #include <sys/stat.h>
 #include <unistd.h>
 #include "../host/src/storage_device.h"
