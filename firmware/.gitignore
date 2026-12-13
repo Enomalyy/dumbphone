@@ -39,3 +39,11 @@ data-sim-clock-test/
 # hal_storage here to trip the 90% reclaim threshold). The test rmdir's it on
 # teardown; this is the safety net for a crashed run.
 data-f5c-pressure/
+
+# TWDT demo build dir (2026-12)
+build-twdt/
+
+# More runtime scratch roots from test runs
+data-compact-sibling-test/
+data-device-test-half/
+data-sibling-refusal-test/

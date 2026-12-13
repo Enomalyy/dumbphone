@@ -63,8 +63,8 @@ planned for the final form factor.
 ## Status
 
 The UI shell is feature-complete as a simulator: home chat list, main-menu carousel and
-grid, Calls (history + contacts), Settings tree with working toggles, speed dials,
-held-press key config, options sidebar, swipe navigation, and a lock screen. The messaging
+grid, Calls (history + contacts), Settings tree with working toggles, the one shortcuts menu (four arrows + T9 1–9 →
+a page or a call), options sidebar, swipe navigation, and a lock screen. The messaging
 backbone (a WhatsApp bridge over Wi-Fi) and the S3 HAL backends are next.
 
 Design docs: [`docs/ui-architecture.md`](docs/ui-architecture.md) ·

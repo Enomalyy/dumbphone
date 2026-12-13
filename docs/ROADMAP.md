@@ -1,5 +1,10 @@
 # Roadmap
 
+> **Superseded.** This is the legacy planning table, kept for history. The governing
+> document is [`docs/roadmap-v1.md`](docs/roadmap-v1.md) — where the two disagree, roadmap-v1
+> wins and this file is amended. Live per-item status is on
+> <https://github.com/Enomalyy/dumbphone/issues>.
+
 Where the project is going, in the order it will actually happen. The design detail lives in
 [`ui-architecture.md`](ui-architecture.md); this file is the index.
 

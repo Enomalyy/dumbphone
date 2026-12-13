@@ -612,7 +612,7 @@ reports `ref/total/seq`, the store decides what to do with parts that never comp
 
 ---
 
-## 27. The frames stop reading this machine's chats.json (29/11, issue #47)
+## 27b. The frames stop reading this machine's chats.json (29/11, issue #47)
 
 `firmware/host/data/chats.json` is git-ignored, holds Eli's **real** WAHA list (12 chats), and until
 now every scene with no `--data` rendered from it (`CHAT_DATA_PATH` in `host/CMakeLists.txt`). Two
@@ -640,7 +640,7 @@ two permanent failures.
 
 ---
 
-## 28. Privacy of the published screenshots — closed (Eli, 30/11 10:15)
+## 28b. Privacy of the published screenshots — closed (Eli, 30/11 10:15)
 
 Eli: *"You can drop privacy concern risks for now. A couple chat names in a screenshot is okay."*
 
@@ -655,7 +655,7 @@ new frames from fixtures, and keep gh-pages frozen (a separate, unchanged rule).
 
 ---
 
-## 29. Phase 0 gate: the LVGL kerning cache is off, and the appearance pass now covers
+## 29b. Phase 0 gate: the LVGL kerning cache is off, and the appearance pass now covers
 every page that holds a role face (1/12, leg 3 of the roadmap relay)
 
 Writing `test_mem_budget_and_font_lru` (roadmap §4 Work Item 7/Gate) — 23 screens, then every
