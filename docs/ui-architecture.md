@@ -597,16 +597,27 @@ bug. Settings live in the main menu's SETTINGS category: its items carry their r
 (Display / Shortcuts) and Call Preference toggles in place with its value on the
 row; there is no settings-tree page (issue #15, 27/11).
 
-**14.14 Brightness in Settings → Display (issue #21).**
+**14.14 Brightness in Settings → Display (issue #21, re-specced 2026-12-13).**
 The panel is a transmissive LCD: brightness is the **lamp**, not the pixels. Display therefore
-ends in a *Brightness* row that cycles a four-step ladder — 100 / 75 / 50 / 25 % — and calls
-`hal_display_set_backlight()` live; the value column reads the duty back from
-`hal_display_get_backlight()`, so the row cannot drift from the pin. The choice persists in the
-settings model (`brightness=`) and the device image applies it right after `hal_display_init()`,
-because the backend's own default is only a fallback for a boot without settings. Off-ladder
-values are refused by the model rather than clamped, so a corrupt file cannot leave the lamp at an
-odd duty. The pixels are never pre-multiplied — that was #19's bug (it bit-truncated RGB565 and
-dirtied the golden buffer) — which also keeps every frame identical at the factory duty of 100 %.
+ends in a *Brightness* row, and the row is **stroked, not cycled**: with the row selected,
+d-pad LEFT/RIGHT step the lamp LINEARLY by `MODEL_SETTINGS_BRIGHT_STEP` (5 %) per stroke, clamped
+to the 1 % floor .. 100 % ceiling, the value column live as you stroke and
+`hal_display_set_backlight()` following every step. The stroke is consumed by the page's `key`
+hook before the page keymap is consulted — the convention every press-sensitive page uses — and
+the shell's repeat engine makes a held stroke keep stepping (`repeatable`). OK press and tap on
+the row are **no-ops**: the quick-actions sheet (§14.18) is the touch path, so an accidental
+press can never jump the lamp. Persistence is **debounced** (veto 2026-12-13): a stroke keeps the
+RAM value live for label and lamp, but the flash write coalesces — at most one write per
+`MODEL_SETTINGS_BRIGHT_DEBOUNCE_MS` (500 ms) of idle after the last stroke (the page's 250 ms tick
+calls the model's idle flush), and row-leave, BACK, the quick sheet's close and the host's exit
+path force whatever is pending regardless of the window. A yanked power mid-sweep loses at most
+half a second of strokes — acceptable for brightness. There is no ladder any more —
+`model_settings_brightness_inc(dir)` is the row's whole vocabulary — and the choice persists in
+the settings model (`brightness=`);
+the device image applies it right after `hal_display_init()`, because the backend's own default is
+only a fallback for a boot without settings. The pixels are never pre-multiplied — that was #19's
+bug (it bit-truncated RGB565 and dirtied the golden buffer) — which also keeps every frame
+identical at the factory duty of 100 %.
 
 **14.15 The messaging search box (issue #29).**
 Messaging carries a search box **always**, directly under the banner, and it is the *same editor*
@@ -741,6 +752,12 @@ row, OK picks a tile, and the sheet is modal — while open it owns every key. T
 on a slider row sets that value from the finger's position inside the track (a press that lands on
 the icon or the value label only selects the row — the speaker is not a "zero" button); a tap on a
 tile selects and picks it in one gesture.
+- **The brightness row lives in travel space (Eliyahu, 2026-12-13).** Its percent is the
+  inverse-log curve of `model_brightness_pct()` — 1 % floor at the left edge, 10 % at mid-track,
+  100 % at the right — so the bottom decade gets half the track and the granular control where the
+  lamp's effect is greatest. The fill tracks TRAVEL, i.e. the bar's edge IS the finger; the label
+  prints the curve's percent. Keys step the curve's level table (`MODEL_BRIGHT_LEVELS`): fine 1 %
+  steps through the low band, coarser above. The volume row keeps the 5 % grid and a plain fill.
 - **The model is written once, on close.** A held arrow steps ~25 times a second and every settings
 write is a flash write, so the live values stay local to the sheet and `ui_quick_close()` commits
 them (`model_settings_set_brightness_level` / `set_volume`). The lamp itself follows the brightness

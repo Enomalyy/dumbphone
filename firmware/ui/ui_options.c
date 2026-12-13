@@ -14,6 +14,8 @@
 
 #include "ui/ui_options.h"
 #include "ui/ui_icons.h"
+#include "ui/ui_chat_view.h"  /* Leg 3: the conversation page's commands  */
+#include "ui/ui_wifi.h"       /* the Wi-Fi page's Rescan / Forget actions */
 
 /* HOME: a compose entry + jumps into the Calls pages. */
 static const opt_entry_t opts_home[] = {
@@ -122,7 +124,19 @@ const opt_entry_t *ui_opts_contacts(int *n)  { *n = 1; return opts_contacts; }
 const opt_entry_t *ui_opts_dial(int *n)      { *n = 2; return opts_dial; }
 const opt_entry_t *ui_opts_stub(int *n)      { *n = 1; return opts_stub; }
 const opt_entry_t *ui_opts_lock(int *n)      { *n = 0; return NULL; }
-const opt_entry_t *ui_opts_conv(int *n)      { *n = 0; return NULL; }
+/* Leg 3 (chat D-pad nav): the conversation page's NAV sidebar — the same
+ * three side actions the NAV face's keys carry (RIGHT reply, LEFT forward,
+ * OK expand), so a reader who forgets the keys still finds them. Command
+ * entries (OPT_ACTION_CMD): the sidebar closes, then the page acts. */
+static const opt_entry_t opts_conv[] = {
+    { "Reply",   I_COMMENT, OPT_ACTION_CMD, UI_SCREEN_NONE, NULL,
+      ui_chatview_cmd_reply },
+    { "Forward", I_SEND,    OPT_ACTION_CMD, UI_SCREEN_NONE, NULL,
+      ui_chatview_cmd_forward },
+    { "Expand",  I_ELLIPSIS, OPT_ACTION_CMD, UI_SCREEN_NONE, NULL,
+      ui_chatview_cmd_expand },
+};
+const opt_entry_t *ui_opts_conv(int *n)      { *n = 3; return opts_conv; }
 const opt_entry_t *ui_opts_field(int *n)     { *n = 0; return NULL; }
 
 /* Flavour text editor: back to the Display page, which owns the row. */
@@ -130,3 +144,20 @@ static const opt_entry_t opts_flavourtext[] = {
     { "Display", I_FONT, OPT_ACTION_PAGE, UI_SCREEN_DISPLAY, NULL },
 };
 const opt_entry_t *ui_opts_flavourtext(int *n) { *n = 1; return opts_flavourtext; }
+
+/* Wi-Fi page: the two actions the rows carry, plus the way back to the
+ * menu's SETTINGS category. */
+static const opt_entry_t opts_wifi[] = {
+    { "Rescan",  I_SIGNAL, OPT_ACTION_CMD, UI_SCREEN_NONE, NULL,
+      ui_wifi_rescan },
+    { "Forget network",  I_DELETE, OPT_ACTION_CMD, UI_SCREEN_NONE, NULL,
+      ui_wifi_forget },
+    { "Settings", I_GEAR, OPT_ACTION_SETTINGS_CAT, UI_SCREEN_NONE, NULL },
+};
+const opt_entry_t *ui_opts_wifi(int *n) { *n = 3; return opts_wifi; }
+
+/* Password page: back to the Wi-Fi list, which owns the network choice. */
+static const opt_entry_t opts_wifipass[] = {
+    { "Wi-Fi", I_WIFI, OPT_ACTION_PAGE, UI_SCREEN_WIFI, NULL },
+};
+const opt_entry_t *ui_opts_wifipass(int *n) { *n = 1; return opts_wifipass; }

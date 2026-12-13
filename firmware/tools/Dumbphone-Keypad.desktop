@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Dumbphone Keypad
+Comment=Clickable dumbphone T9 & D-pad GUI for the ESP32-S3 board
+Exec=/home/eliyahu/dumbphone/firmware/tools/dumbphone-keypad.sh
+Icon=input-keyboard
+Terminal=false
+Categories=Development;Utility;

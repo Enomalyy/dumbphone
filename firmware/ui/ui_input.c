@@ -22,11 +22,35 @@ static ui_input_key_down_cb down_cb = NULL;
 static ui_input_swipe_cb swipe_cb = NULL;
 static ui_input_vswipe_cb vswipe_cb = NULL;
 
-/* The HAL's touch state, as LVGL's pointer device sees it. */
+/* The HAL's touch state, as LVGL's pointer device sees it, plus a small static
+ * ring buffer so fast swipes that deliver DOWN + MOVEs + UP within one frame
+ * are replayed in order to LVGL via continue_reading instead of being
+ * overwritten and dropped or misclassified as taps. */
 static struct {
     int16_t x, y;
     bool pressed;
 } touch_state = { 0, 0, false };
+
+#define PT_Q_CAP 32
+static struct {
+    int16_t x, y;
+    bool pressed;
+} pt_q[PT_Q_CAP];
+static int pt_q_head = 0, pt_q_tail = 0, pt_q_count = 0;
+
+static void pt_q_push(int16_t x, int16_t y, bool pressed)
+{
+    if (pt_q_count >= PT_Q_CAP) {
+        /* Drop oldest sample when saturated. */
+        pt_q_head = (pt_q_head + 1) % PT_Q_CAP;
+        pt_q_count--;
+    }
+    pt_q[pt_q_tail].x = x;
+    pt_q[pt_q_tail].y = y;
+    pt_q[pt_q_tail].pressed = pressed;
+    pt_q_tail = (pt_q_tail + 1) % PT_Q_CAP;
+    pt_q_count++;
+}
 
 /* A touch drag in progress: where it started and whether it already fired. */
 static struct {
@@ -62,6 +86,16 @@ static bool fired_on_down[HAL_KEY__COUNT];
 static void indev_read_cb(lv_indev_t *indev, lv_indev_data_t *d)
 {
     (void)indev;
+    if (pt_q_count > 0) {
+        touch_state.x = pt_q[pt_q_head].x;
+        touch_state.y = pt_q[pt_q_head].y;
+        touch_state.pressed = pt_q[pt_q_head].pressed;
+        pt_q_head = (pt_q_head + 1) % PT_Q_CAP;
+        pt_q_count--;
+        d->continue_reading = (pt_q_count > 0);
+    } else {
+        d->continue_reading = false;
+    }
     d->point.x = touch_state.x;
     d->point.y = touch_state.y;
     d->state = touch_state.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
@@ -79,6 +113,11 @@ void ui_input_attach_indev(void)
      * on every page. Set here — on the indev itself — so no widget can
      * drift from the contract. */
     lv_indev_set_scroll_limit(indev, UI_SCROLL_DEADZONE_PX);
+#ifdef ESP_PLATFORM
+    /* Smoother momentum glide on the 3.5" glass touchscreen (default 10%
+     * per-frame decay stops quick flicks too abruptly). */
+    lv_indev_set_scroll_throw(indev, 6);
+#endif
     lv_indev_set_read_cb(indev, indev_read_cb);
     /* Read faster than lv_timer_handler runs so drags stay responsive. */
     lv_timer_set_period(lv_indev_get_read_timer(indev), 10);
@@ -113,9 +152,7 @@ void ui_input_poll(void)
         }
         switch (ev.type) {
         case HAL_INPUT_TOUCH_DOWN:
-            touch_state.pressed = true;
-            touch_state.x = ev.u.touch.x;
-            touch_state.y = ev.u.touch.y;
+            pt_q_push(ev.u.touch.x, ev.u.touch.y, true);
             swipe_state.active = true;
             swipe_state.x0 = ev.u.touch.x;
             swipe_state.y0 = ev.u.touch.y;
@@ -126,8 +163,7 @@ void ui_input_poll(void)
             break;
 
         case HAL_INPUT_TOUCH_MOVE:
-            touch_state.x = ev.u.touch.x;
-            touch_state.y = ev.u.touch.y;
+            pt_q_push(ev.u.touch.x, ev.u.touch.y, true);
             if (swipe_state.active) {
                 drag_accum_px += abs(ev.u.touch.x - drag_last_x) +
                                  abs(ev.u.touch.y - drag_last_y);
@@ -159,7 +195,7 @@ void ui_input_poll(void)
             break;
 
         case HAL_INPUT_TOUCH_UP:
-            touch_state.pressed = false;
+            pt_q_push(ev.u.touch.x, ev.u.touch.y, false);
             swipe_state.active = false;
             break;
 

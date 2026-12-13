@@ -250,6 +250,20 @@ const char     *ui_field_word(const ui_field_t *f);
 /* Pills actually drawn (candidates + a trailing "+ ADD" when unknown). */
 int             ui_field_pill_count(const ui_field_t *f);
 
+/* T9-1/T9-2 — auto-capitalisation. Armed at a sentence start: field start
+ * (or spaces only), or after `.`, `!`, `?` or a newline, trailing auto-spaces
+ * allowed. The state is derived from the committed text in front of the
+ * caret, never latched — so it cannot silently turn off mid-word: a
+ * composing word is not in the text yet and the context stays stable for the
+ * whole word. When armed, the composing word and every ribbon pill show the
+ * capitalised form (the ribbon reflects it), and committing folds the first
+ * ASCII letter at splice time; the overlay still stores lowercase truth.
+ * Hebrew and other caseless scripts are a no-op (ASCII a-z only). */
+bool            ui_field_caps_armed(const ui_field_t *f);
+/* The pill word the view draws for candidate slot i (test seam: proves the
+ * ribbon reflects the caps state without touching LVGL). */
+const char     *ui_field_cand_word(const ui_field_t *f, int i);
+
 /* Redraw after the caller changed state through ui_field_key() (the key
  * handler is display-free; the view is synced here). No-op before build. */
 void ui_field_refresh(ui_field_t *f);
@@ -299,6 +313,13 @@ int ui_field_rows(const ui_field_t *f);
 void ui_field_update_rows(ui_field_t *f);
 /* #48: the caret (a byte index into committed text) and its clamp. */
 int  ui_field_caret(const ui_field_t *f);
+
+/* Chat-nav batch #3 (Eli, 10/12): true when the caret sits on the field's
+ * FIRST line — the d-pad UP has nowhere further up to go, and the
+ * conversation page takes the key (leave TYPE, enter NAV). Coarse wrap
+ * estimate, the same one the caret line-moves use. NULL-safe: a NULL
+ * field is "at the top". */
+bool ui_field_caret_at_top(const ui_field_t *f);
 void ui_field_set_caret(ui_field_t *f, int caret);
 /* Touch-driven caret placement ("touching elsewhere ends the composition"):
  * a pending word is committed at its anchor (the current caret) and

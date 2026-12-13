@@ -7,10 +7,11 @@
 #   ui/ui_theme.c      the nine UI roles, one table, one column per theme
 #   host/src/bezel.c   the device shell's own table (the bezel is not the screen)
 #
-# Everything else — ui/*.c, ui/*.h, host/src/*.c, main/*.c — must contain no
-# 0xRRGGBB literal and no SDL_MapRGB(...) colour argument. A hit is a real
-# failure: it means some painter has its own idea of a colour, which is
-# exactly the drift this stage exists to end.
+# Everything else — ui/*.c, ui/*.h, kernel/*.c, host/src/*.c, main/*.c — must
+# contain no 0xRRGGBB literal and no SDL_MapRGB(...) colour argument. A hit is a
+# real failure: it means some painter has its own idea of a colour, which is
+# exactly the drift this stage exists to end. (The F4 exclusive-panel test app
+# computes its pattern from shifts and masks for exactly this reason.)
 #
 # Usage: tools/check-colours.sh   (run from firmware/; `just build-desktop`
 # runs it first, and `just check-colours` runs it alone)
@@ -27,7 +28,7 @@ allow="ui/ui_theme.c host/src/bezel.c"
 fail=0
 
 # 1) 0xRRGGBB literals anywhere but the palette tables.
-for f in ui/*.c ui/*.h host/src/*.c main/*.c hal/*.c hal/*.h; do
+for f in ui/*.c ui/*.h kernel/*.c kernel/*.h host/src/*.c main/*.c hal/*.c hal/*.h; do
     [ -f "$f" ] || continue
     case " $allow " in *" $f "*) continue ;; esac
     hits=$(grep -nE '0x[0-9A-Fa-f]{6}\b' "$f" || true)
@@ -40,7 +41,7 @@ done
 
 # 2) SDL_MapRGB colour arguments outside the bezel table (the UI never touches
 #    SDL; this catches a backend growing its own palette).
-for f in ui/*.c ui/*.h host/src/*.c; do
+for f in ui/*.c ui/*.h kernel/*.c host/src/*.c; do
     [ -f "$f" ] || continue
     case " $allow " in *" $f "*) continue ;; esac
     hits=$(grep -nE 'SDL_MapRGB\(' "$f" || true)

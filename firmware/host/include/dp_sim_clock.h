@@ -29,11 +29,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The two tiers the simulator models (the on-device LittleFS and the SDMMC card). */
-typedef enum {
-    DP_TIER_FLASH = 0,
-    DP_TIER_SD    = 1,
-} dp_tier_t;
+/* The tiers the simulator models are the shared storage tiers
+ * (hal/hal_storage.h): DP_TIER_FLASH (the on-device LittleFS) and
+ * DP_TIER_SD (the SDMMC card). dp_tier_t lives in the HAL contract so
+ * the shared model layer (dp_stream / dp_page_cache) can name them. */
+#include "hal/hal_storage.h"
 
 /* UI budget: a frame may not stall the UI thread longer than this. */
 #define DP_SIM_CLOCK_UI_BUDGET_US 1000ULL

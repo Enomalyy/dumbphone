@@ -1,0 +1,7198 @@
+/* test_ui.c — UI, field/T9 input, shell, compose and visible-degradation
+ * tests. Split from test_host.c by subsystem (local track); shared
+ * declarations live in test_host_internal.h. Pure code-move. */
+#include "test_host_internal.h"
+#include "ui/ui_status_bar.h"
+#include "hal/hal_net.h"
+
+/* ------------------------------------------------------------------ */
+/* ui_text_base_dir — RTL when strong Hebrew/Arabic letters outnumber  */
+/* strong LTR ones; neutral (digits, punctuation, emoji) never votes.  */
+/* ------------------------------------------------------------------ */
+
+/* ---------------------------------------------------------------------- */
+/* ui_wallpaper — names, selection, seed pinning, tick safety            */
+/* ---------------------------------------------------------------------- */
+
+void test_ui_wallpaper(void)
+{
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_NONE), "NONE") == 0,
+          "wallpaper: NONE name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_ARABIAN_NIGHTS), "ARABIAN NIGHTS") == 0,
+          "wallpaper: ARABIAN NIGHTS name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_CITY), "CITY") == 0,
+          "wallpaper: CITY name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_EMBER), "EMBER") == 0,
+          "wallpaper: EMBER name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_CINDERS), "CINDERS") == 0,
+          "wallpaper: CINDERS name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_SERVERSHED), "SERVERSHED") == 0,
+          "wallpaper: SERVERSHED name");
+    CHECK(strcmp(ui_wallpaper_name(UI_WP_BATTLESTATION), "BATTLESTATION") == 0,
+          "wallpaper: BATTLESTATION name");
+
+    /* Retired ids report "NONE". */
+    CHECK(strcmp(ui_wallpaper_name(1), "NONE") == 0, "wallpaper: retired id reports NONE");
+    CHECK(ui_wallpaper_valid(1) == false, "wallpaper: retired id refused");
+    CHECK(ui_wallpaper_valid(5) == false, "wallpaper: retired id refused");
+
+    ui_wallpaper_set(UI_WP_CITY);
+    CHECK(ui_wallpaper_get() == UI_WP_CITY, "wallpaper: select city");
+    ui_wallpaper_set(99);   /* out of range: refused */
+    CHECK(ui_wallpaper_get() == UI_WP_CITY, "wallpaper: out-of-range refused");
+    ui_wallpaper_set(3);    /* retired: refused */
+    CHECK(ui_wallpaper_get() == UI_WP_CITY, "wallpaper: retired id refused");
+
+    /* Cycling row: NONE -> ARABIAN NIGHTS -> CITY -> EMBER -> CINDERS ->
+     * SERVERSHED -> BATTLESTATION -> NONE. */
+    CHECK(ui_wallpaper_next(UI_WP_NONE) == UI_WP_ARABIAN_NIGHTS, "wallpaper: next NONE");
+    CHECK(ui_wallpaper_next(UI_WP_BATTLESTATION) == UI_WP_NONE, "wallpaper: next battlestation wraps");
+
+    /* The selector's LEFT: the same ring walked backwards. */
+    CHECK(ui_wallpaper_prev(UI_WP_NONE) == UI_WP_BATTLESTATION,
+          "wallpaper: prev NONE wraps to battlestation");
+    CHECK(ui_wallpaper_prev(UI_WP_BATTLESTATION) == UI_WP_SERVERSHED,
+          "wallpaper: prev battlestation");
+    CHECK(ui_wallpaper_prev(UI_WP_ARABIAN_NIGHTS) == UI_WP_NONE,
+          "wallpaper: prev arabian nights -> none");
+    CHECK(ui_wallpaper_prev(3) == UI_WP_NONE,
+          "wallpaper: prev of a retired id reads as NONE");
+
+    /* The selector's preview seam (stage 3): the drawing path renders the
+     * candidate, the STORED choice never moves until OK applies it. */
+    ui_wallpaper_set(UI_WP_NONE);
+    ui_wallpaper_set_preview(UI_WP_CITY);
+    CHECK(ui_wallpaper_get() == UI_WP_CITY, "wallpaper: preview is what is drawn");
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_NONE,
+          "wallpaper: preview writes no setting");
+    ui_wallpaper_clear_preview();
+    CHECK(ui_wallpaper_get() == UI_WP_NONE,
+          "wallpaper: clearing the preview shows the stored choice again");
+
+    ui_wallpaper_set_seed(1234);
+    CHECK(ui_wallpaper_seed() == 1234u, "wallpaper: seed pin applied");
+    ui_wallpaper_set_seed(0);   /* restore date-derived */
+
+    /* Attach with NULL parent returns NULL without touching LVGL (#57 / F17). */
+    CHECK(ui_wallpaper_attach(NULL) == NULL, "wallpaper: attach(NULL) -> NULL");
+
+    /* Hide before anything was attached (the runtime NONE path) and twice
+     * in a row: no LVGL object, no double flag-set, no crash (#31 fix). */
+    ui_wallpaper_hide();
+    ui_wallpaper_hide();
+
+    /* Tick with no canvas: a no-op that reports zero rects. */
+    int rects[4][4];
+    int n = -1;
+    ui_wallpaper_tick(1000u, 4, rects, &n);
+    CHECK(n == 0, "wallpaper: tick without canvas -> 0 rects");
+
+    /* Frozen mode (wallpaper_animate == false) never ticks (#57 / F18). */
+    model_settings_set_wallpaper_animate(false);
+    n = -1;
+    ui_wallpaper_tick(2000u, 4, rects, &n);
+    CHECK(n == 0, "wallpaper: tick with animate=false -> 0 rects");
+    model_settings_set_wallpaper_animate(true);
+
+    ui_wallpaper_set(UI_WP_NONE);
+    CHECK(ui_wallpaper_get() == UI_WP_NONE, "wallpaper: back to none");
+}
+
+/* #54 parity seam — the ported ARABIAN NIGHTS must reproduce the reference
+ * hashes generated by the Python (/tmp/wpgen/cand/horizon_aurora.py, re-rendered
+ * against the signed Q1.15 sine table) at 12 timestamps t=0..16.5 (step 1.5 s). */
+static const uint32_t REF_ARABIAN_NIGHTS[12] = {
+    0xd5d7f298u, 0xa85702abu, 0x9edaa7bdu, 0xda37d312u, 0xde307219u, 0xc80d696du,
+    0xfcacfb9au, 0x9f4d66cbu, 0xe1b413beu, 0x4eed3d2eu, 0xd2d79b57u, 0xb7750088u
+};
+
+/* #54 parity seam — the ported CITY must reproduce the reference hashes
+ * generated by the Python (/tmp/wpgen/cand/horizon_city.py, signed Q1.15 sine
+ * table) at 12 timestamps t=0..16.5 (step 1.5 s). */
+static const uint32_t REF_CITY[12] = {
+    0xa8ffe3bfu, 0xd4520afcu, 0xc7d3948cu, 0xd1fa3c20u, 0x79287308u, 0xdfdbfd83u,
+    0x2c3c3aabu, 0x213ce0f5u, 0xe84bc2d2u, 0x96d26b98u, 0x9e1c4decu, 0xad40c3c4u
+};
+
+/* #54 parity seam — the ported EMBER must reproduce the reference hashes
+ * generated by the Python (/tmp/wpgen/cand/automata_ember.py, signed Q1.15
+ * sine table) at 12 timestamps t=0..16.5 (step 1.5 s). */
+static const uint32_t REF_EMBER[12] = {
+    0x7668a1c6u, 0xa0b2397fu, 0x9b4f9464u, 0xef1a278fu, 0x0b8211cdu, 0x09f80708u,
+    0x4d08dec2u, 0xe899738du, 0xdb049931u, 0x2b8ac37au, 0x42a54620u, 0x5b322064u
+};
+
+/* #54 parity seam — the ported CINDERS must reproduce the reference hashes
+ * generated by the Python (/tmp/wpgen/cand/ember2.py, signed Q1.15 sine
+ * table) at 12 timestamps t=0..16.5 (step 1.5 s). */
+static const uint32_t REF_CINDERS[12] = {
+    0x1142e324u, 0x8ede601cu, 0x1b11b367u, 0x1cfbeb07u, 0x5fe09fb1u, 0xf668a8a6u,
+    0xc826a422u, 0x11e6d5c5u, 0xaca6aa10u, 0xa3cd0e26u, 0x66b8c16bu, 0x35a91e3eu
+};
+
+/* #54 parity seam — the ported SERVERSHED must reproduce the reference hashes
+ * generated by the Python (/tmp/wpgen/cand/crib3.py) at 12 timestamps t=0..16.5
+ * (step 1.5 s). */
+static const uint32_t REF_SERVERSHED[12] = {
+    0xe95bb087u, 0xe4d7ff26u, 0x99f75d2au, 0xd278bc3eu, 0x4c6c06e3u, 0x9b4a4c6au,
+    0xf8fc09dcu, 0x18b8bcfeu, 0xa50abc85u, 0xbc2206a6u, 0x6c5e27e1u, 0xc1f4905au
+};
+
+/* #54 parity seam — the ported BATTLESTATION must reproduce the reference hashes
+ * generated by the Python (/tmp/wpgen/cand/retro_lab.py) at 12 timestamps t=0..16.5
+ * (step 1.5 s). */
+static const uint32_t REF_BATTLESTATION[12] = {
+    0x12ac4747u, 0x549e1d96u, 0x7ff980c8u, 0xdb9d9a3cu, 0x9e46464fu, 0x0798c7d6u,
+    0xe1cf9b06u, 0x925297a2u, 0x8c5c63f9u, 0x00b526adu, 0xc53244d6u, 0xbaa32cb3u
+};
+
+void test_wallpaper_battlestation_parity(void)
+{
+    static const double REF_TIMES[12] = {0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 13.5, 15.0, 16.5};
+    for (int i = 0; i < 12; i++) {
+        uint32_t got = ui_wallpaper_grid_hash_type(UI_WP_BATTLESTATION, REF_TIMES[i], 0);
+        CHECK(got == REF_BATTLESTATION[i], "wallpaper parity: BATTLESTATION grid hash matches Python");
+    }
+}
+
+void test_wallpaper_servershed_parity(void)
+{
+    static const double REF_TIMES[12] = {0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 13.5, 15.0, 16.5};
+    for (int i = 0; i < 12; i++) {
+        uint32_t got = ui_wallpaper_grid_hash_type(UI_WP_SERVERSHED, REF_TIMES[i], 0);
+        CHECK(got == REF_SERVERSHED[i], "wallpaper parity: SERVERSHED grid hash matches Python");
+    }
+}
+
+void test_wallpaper_cinders_parity(void)
+{
+    static const double REF_TIMES[12] = {0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 13.5, 15.0, 16.5};
+    for (int i = 0; i < 12; i++) {
+        uint32_t got = ui_wallpaper_grid_hash_type(UI_WP_CINDERS, REF_TIMES[i], 0);
+        CHECK(got == REF_CINDERS[i], "wallpaper parity: CINDERS grid hash matches Python");
+    }
+}
+
+void test_wallpaper_ember_parity(void)
+{
+    static const double REF_TIMES[12] = {0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 13.5, 15.0, 16.5};
+    for (int i = 0; i < 12; i++) {
+        uint32_t got = ui_wallpaper_grid_hash_type(UI_WP_EMBER, REF_TIMES[i], 0);
+        CHECK(got == REF_EMBER[i], "wallpaper parity: EMBER grid hash matches Python");
+    }
+}
+
+void test_wallpaper_city_parity(void)
+{
+    static const double REF_TIMES[12] = {0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 13.5, 15.0, 16.5};
+    for (int i = 0; i < 12; i++) {
+        uint32_t got = ui_wallpaper_grid_hash_type(UI_WP_CITY, REF_TIMES[i], 0);
+        CHECK(got == REF_CITY[i], "wallpaper parity: CITY grid hash matches Python");
+    }
+}
+
+void test_wallpaper_aurora_parity(void)
+{
+    static const double REF_TIMES[12] = {0.0, 1.5, 3.0, 4.5, 6.0, 7.5, 9.0, 10.5, 12.0, 13.5, 15.0, 16.5};
+    for (int i = 0; i < 12; i++) {
+        uint32_t got = ui_wallpaper_grid_hash(REF_TIMES[i], 0);
+        CHECK(got == REF_ARABIAN_NIGHTS[i],
+              "wallpaper parity: ARABIAN NIGHTS grid hash matches Python at t=mid run");
+    }
+}
+
+/* #57 / F2: SERVERSHED and BATTLESTATION must render a full, non-uniform room
+ * at H = 104 (real 320x480 content height under status + softkey bars) and
+ * across H in [96, 120], never aborting to a blank screen. */
+static void check_room_grid_at(int type, int w, int h, int min_non_bg, int min_distinct_rows)
+{
+    uint8_t grid[80 * 120];
+    memset(grid, 0xAA, sizeof(grid));
+    ui_wallpaper_render_grid(type, grid, w, h, 0.0);
+
+    int non_bg = 0;
+    int seen_pal[4] = {0, 0, 0, 0};
+    bool valid_idx = true;
+    for (int i = 0; i < w * h; i++) {
+        if (grid[i] > 3u) {
+            valid_idx = false;
+            break;
+        }
+        seen_pal[grid[i]]++;
+        if (grid[i] != 0u) non_bg++;
+    }
+
+    int distinct_rows = 0;
+    for (int y = 0; y < h; y++) {
+        bool dup = false;
+        for (int py = 0; py < y; py++) {
+            if (memcmp(&grid[y * w], &grid[py * w], (size_t)w) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) distinct_rows++;
+    }
+
+    CHECK(valid_idx, "wallpaper room: all cells in palette 0..3");
+    CHECK(non_bg >= min_non_bg, "wallpaper room: non-empty grid (min non-bg cells)");
+    CHECK(distinct_rows >= min_distinct_rows, "wallpaper room: non-uniform grid (distinct rows)");
+    CHECK(seen_pal[1] > 0 && seen_pal[2] > 0 && seen_pal[3] > 0,
+          "wallpaper room: line, secondary, and accent roles all present");
+    if (w == 80 && h >= 96) {
+        bool top_quiet = true;
+        for (int i = 0; i < 18 * w; i++) {
+            if (grid[i] != 0u) { top_quiet = false; break; }
+        }
+        CHECK(top_quiet, "wallpaper room: rows 0..17 stay quiet behind HOME cards");
+    }
+}
+
+void test_wallpaper_room_heights(void)
+{
+    /* Primary target: W = 80, H = 104 (320x418 content box on 320x480). */
+    check_room_grid_at(UI_WP_SERVERSHED, 80, 104, 1500, 20);
+    check_room_grid_at(UI_WP_BATTLESTATION, 80, 104, 1500, 20);
+
+    /* Sweep [96, 120] including softkeys-hidden H = 113 and lower bound 96. */
+    static const int heights[] = {96, 100, 113, 120};
+    for (int i = 0; i < (int)(sizeof(heights) / sizeof(heights[0])); i++) {
+        check_room_grid_at(UI_WP_SERVERSHED, 80, heights[i], 1300, 20);
+        check_room_grid_at(UI_WP_BATTLESTATION, 80, heights[i], 1300, 20);
+    }
+
+    /* Smaller non-default geometry (240x320 -> ~60x68 cells): safe & non-blank. */
+    check_room_grid_at(UI_WP_SERVERSHED, 60, 68, 500, 10);
+    check_room_grid_at(UI_WP_BATTLESTATION, 60, 68, 500, 10);
+}
+
+/* #57 / F18: CITY keeps wisp #1 past 84.6 s (negative fmod wrap matches Python)
+ * and BATTLESTATION survives >24.85 days of uptime without int32 ms overflow. */
+void test_wallpaper_long_uptime(void)
+{
+    CHECK(ui_wallpaper_grid_hash_type(UI_WP_CITY, 100.0, 0) == 0xde66c6abu,
+          "wallpaper F18: CITY at t=100s matches Python wisp wrap");
+    CHECK(ui_wallpaper_grid_hash_type(UI_WP_CITY, 135.0, 0) == 0x2dc40410u,
+          "wallpaper F18: CITY at t=135s matches Python wisp wrap");
+    CHECK(ui_wallpaper_grid_hash_type(UI_WP_BATTLESTATION, 2500000.0, 0) == 0x8b0bc39cu,
+          "wallpaper F18: BATTLESTATION at 28.9d matches Python (no int ms overflow)");
+    CHECK(ui_wallpaper_grid_hash_type(UI_WP_BATTLESTATION, 5000000.0, 0) == 0xd14b8088u,
+          "wallpaper F18: BATTLESTATION at 57.9d matches Python (no int ms overflow)");
+}
+
+void test_ui_text(void)
+{
+    CHECK(ui_text_base_dir(NULL) == LV_BASE_DIR_LTR, "text: NULL -> LTR");
+    CHECK(ui_text_base_dir("") == LV_BASE_DIR_LTR, "text: empty -> LTR");
+    CHECK(ui_text_base_dir("hello world") == LV_BASE_DIR_LTR, "text: latin -> LTR");
+
+    /* shalom (Hebrew) */
+    CHECK(ui_text_base_dir("\xd7\xa9\xd7\x9c\xd7\x9e\xd7\x95\xd7\x9d") == LV_BASE_DIR_RTL,
+          "text: hebrew -> RTL");
+    /* salam (Arabic) */
+    CHECK(ui_text_base_dir("\xd8\xb3\xd9\x84\xd8\xa7\xd9\x85") == LV_BASE_DIR_RTL,
+          "text: arabic -> RTL");
+
+    /* Mixed: LTR majority stays an LTR paragraph. */
+    CHECK(ui_text_base_dir("a b c \xd7\x9d") == LV_BASE_DIR_LTR,
+          "text: 3 ltr + 1 rtl -> LTR");
+    CHECK(ui_text_base_dir("a\xd7\x9d\xd7\xaa") == LV_BASE_DIR_RTL,
+          "text: 1 ltr + 2 rtl -> RTL");
+    /* A tie is not Hebrew-dominant. */
+    CHECK(ui_text_base_dir("a\xd7\x9d") == LV_BASE_DIR_LTR,
+          "text: 1 ltr + 1 rtl (tie) -> LTR");
+
+    /* Neutrals never vote. */
+    CHECK(ui_text_base_dir("12345 !?..") == LV_BASE_DIR_LTR,
+          "text: digits+punct only -> LTR");
+    /* Arabic-Indic digits are excluded from the RTL set. */
+    CHECK(ui_text_base_dir("\xd9\xa1\xd9\xa2\xd9\xa3") == LV_BASE_DIR_LTR,
+          "text: arabic-indic digits -> LTR");
+    /* Malformed bytes decode to U+FFFD (neutral), never crash or loop. */
+    CHECK(ui_text_base_dir("\xff\xfe") == LV_BASE_DIR_LTR,
+          "text: malformed bytes -> LTR");
+
+    /* Greek is a strong LTR script here. */
+    CHECK(ui_text_base_dir("\xce\xb1\xd9\xa1") == LV_BASE_DIR_LTR,
+          "text: greek + arabic-indic digit -> LTR");
+}
+
+/* ------------------------------------------------------------------ */
+/* ui_geometry — derived metrics at the sizes that matter.             */
+/* ------------------------------------------------------------------ */
+
+void test_ui_geometry(void)
+{
+    /* 320x480 — the identity: every formula equals the old constant. */
+    ui_geometry_set(320, 480);
+    CHECK(ui_geom_w() == 320 && ui_geom_h() == 480, "geom 320x480: panel size");
+    CHECK(ui_status_h() == 26, "geom 320x480: status_h");
+    CHECK(ui_softkey_h() == 36, "geom 320x480: softkey_h");
+    CHECK(ui_content_y() == 26, "geom 320x480: content_y");
+    CHECK(ui_content_h() == 418, "geom 320x480: content_h");
+    CHECK(ui_row_h() == 55, "geom 320x480: row_h");
+    CHECK(ui_sidebar_w() == 190, "geom 320x480: sidebar_w");
+    CHECK(ui_sidebar_row_h() == 40, "geom 320x480: sidebar_row_h");
+    CHECK(ui_home_card_w() == 96, "geom 320x480: home_card_w");
+
+    /* 240x320 — small panel: the clamps bite (status 18, softkey 28,
+     * row 40, sidebar_w 150, sidebar_row 32). */
+    ui_geometry_set(240, 320);
+    CHECK(ui_geom_w() == 240 && ui_geom_h() == 320, "geom 240x320: panel size");
+    CHECK(ui_status_h() == 18, "geom 240x320: status_h");
+    CHECK(ui_softkey_h() == 28, "geom 240x320: softkey_h");
+    CHECK(ui_content_y() == 18, "geom 240x320: content_y");
+    CHECK(ui_content_h() == 274, "geom 240x320: content_h");
+    CHECK(ui_row_h() == 40, "geom 240x320: row_h");
+    CHECK(ui_sidebar_w() == 150, "geom 240x320: sidebar_w");
+    CHECK(ui_sidebar_row_h() == 32, "geom 240x320: sidebar_row_h");
+    CHECK(ui_home_card_w() == 69, "geom 240x320: home_card_w");
+
+    /* 480x800 — tall tablet: softkey and row hit their upper clamps. */
+    ui_geometry_set(480, 800);
+    CHECK(ui_geom_w() == 480 && ui_geom_h() == 800, "geom 480x800: panel size");
+    CHECK(ui_status_h() == 43, "geom 480x800: status_h");
+    CHECK(ui_softkey_h() == 54, "geom 480x800: softkey_h");
+    CHECK(ui_content_y() == 43, "geom 480x800: content_y");
+    CHECK(ui_content_h() == 703, "geom 480x800: content_h");
+    CHECK(ui_row_h() == 84, "geom 480x800: row_h");
+    CHECK(ui_sidebar_w() == 285, "geom 480x800: sidebar_w");
+    CHECK(ui_sidebar_row_h() == 64, "geom 480x800: sidebar_row_h");
+    CHECK(ui_home_card_w() == 149, "geom 480x800: home_card_w");
+
+    /* 1280x720 — wide tablet: sidebar_w hits its 420 upper clamp. */
+    ui_geometry_set(1280, 720);
+    CHECK(ui_geom_w() == 1280 && ui_geom_h() == 720, "geom 1280x720: panel size");
+    CHECK(ui_status_h() == 39, "geom 1280x720: status_h");
+    CHECK(ui_softkey_h() == 54, "geom 1280x720: softkey_h");
+    CHECK(ui_content_y() == 39, "geom 1280x720: content_y");
+    CHECK(ui_content_h() == 627, "geom 1280x720: content_h");
+    CHECK(ui_row_h() == 83, "geom 1280x720: row_h");
+    CHECK(ui_sidebar_w() == 420, "geom 1280x720: sidebar_w");
+    CHECK(ui_sidebar_row_h() == 60, "geom 1280x720: sidebar_row_h");
+    CHECK(ui_home_card_w() == 416, "geom 1280x720: home_card_w");
+
+    /* Softkeys hidden: the bar gives its height back to the content. */
+    ui_geometry_set(320, 480);
+    ui_geometry_set_softkeys(false);
+    CHECK(ui_geom_softkeys() == false, "geom softkeys: flag off");
+    CHECK(ui_softkey_h() == 0, "geom softkeys hidden: softkey_h");
+    CHECK(ui_content_h() == 454, "geom softkeys hidden: content_h");
+    ui_geometry_set_softkeys(true);
+    CHECK(ui_geom_softkeys() == true, "geom softkeys: flag on");
+
+    /* Soft-key caps (issue #14): three derived caps always fit the panel.
+     * The 320 identity is the old 98/104 pair; every other width keeps the
+     * third cap on the panel. */
+    static const int cap_widths[] = { 120, 200, 240, 320, 480, 1280 };
+    for (unsigned i = 0; i < sizeof cap_widths / sizeof cap_widths[0]; i++) {
+        int w = cap_widths[i];
+        ui_geometry_set(w, 480);
+        int cw = ui_sk_cap_w();
+        int pitch = ui_sk_cap_pitch();
+        CHECK(cw > 0 && pitch > cw, "geom caps: width and pitch positive");
+        CHECK(UI_SK_CAP_INSET + 2 * pitch + cw <= w,
+              "geom caps: all three fit the panel");
+        if (w == 320) {
+            CHECK(cw == 98 && pitch == 104, "geom caps: 320 identity 98/104");
+        }
+    }
+    ui_geometry_set(320, 480);
+
+    /* Out-of-range sizes are clamped to the sane window. */
+    ui_geometry_set(50, 50);
+    CHECK(ui_geom_w() == 120 && ui_geom_h() == 160, "geom clamp: 50x50 -> 120x160");
+}
+
+/* ------------------------------------------------------------------ */
+/* ui_key_repeat_next_interval — the §14.8 halving ladder: 200 -> 100  */
+/* -> 50 -> 40, and the floor holds from there on.                     */
+/* ------------------------------------------------------------------ */
+
+void test_key_repeat(void)
+{
+    uint32_t iv = UI_KEY_REPEAT_START_MS;
+    CHECK(iv == 200, "repeat: start interval is 200 ms");
+    iv = ui_key_repeat_next_interval(iv);
+    CHECK(iv == 100, "repeat: 200 -> 100");
+    iv = ui_key_repeat_next_interval(iv);
+    CHECK(iv == 50, "repeat: 100 -> 50");
+    iv = ui_key_repeat_next_interval(iv);
+    CHECK(iv == UI_KEY_REPEAT_MIN_MS, "repeat: 50 -> floor 40");
+    iv = ui_key_repeat_next_interval(iv);
+    CHECK(iv == UI_KEY_REPEAT_MIN_MS, "repeat: floor holds at 40");
+}
+
+/* ------------------------------------------------------------------ */
+/* font preferences — the two independent rings (issue #16), and the   */
+/* corrupt-value fallback that keeps each role on its own default.     */
+/* ------------------------------------------------------------------ */
+
+void test_ui_font_prefs(void)
+{
+    CHECK(ui_face_lookup("silk") == UI_FACE_SILKSCREEN,
+          "font: face lookup by short name");
+    CHECK(ui_face_lookup("Silkscreen") == UI_FACE_SILKSCREEN,
+          "font: face lookup by full name");
+    CHECK(ui_face_lookup("nope") < 0, "font: unknown face rejected");
+
+    model_settings_reset();
+
+    /* The FACE ring keeps the size; the SIZE ring keeps the face. */
+    ui_font_pref_t a = ui_font_pref(UI_FONT_HEADER);
+    ui_font_face_next(UI_FONT_HEADER);
+    ui_font_pref_t b = ui_font_pref(UI_FONT_HEADER);
+    CHECK(b.px == a.px, "font: face change keeps the size");
+    CHECK(b.face != a.face, "font: face change moves the face");
+
+    ui_font_size_next(UI_FONT_HEADER);
+    ui_font_pref_t c = ui_font_pref(UI_FONT_HEADER);
+    CHECK(c.face == b.face, "font: size change keeps the face");
+    CHECK(c.px != b.px, "font: size change moves the size");
+
+    /* A stored value outside the rings falls back to THAT role's default,
+     * not to another role's face/size (the old fallback was header's). */
+    model_settings_set_font(UI_FONT_SUBTEXT, 200, 16);
+    CHECK(ui_font_pref(UI_FONT_SUBTEXT).face == UI_FACE_PIXELIFY,
+          "font: corrupt face falls back to the role default");
+    model_settings_set_font(UI_FONT_TEXT, UI_FACE_VT323, 0);
+    CHECK(ui_font_pref(UI_FONT_TEXT).px == UI_FONT_BODY_L_PX,
+          "font: corrupt size falls back to the role default");
+
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_reset();
+}
+
+/* ------------------------------------------------------------------ */
+/* model settings — the round-trip through hal_storage (spec §16.4).  */
+/* Mutate, save, wipe memory, load: every value must come back. The    */
+/* parser's leniency is pinned too: unknown keys ignored, missing     */
+/* keys keep factory values, bad versions void the file.              */
+/* ------------------------------------------------------------------ */
+
+
+/* ------------------------------------------------------------------ */
+/* ui_shortcuts — the one shortcut menu (#23)                          */
+/* ------------------------------------------------------------------ */
+
+void test_shortcuts_ui(void)
+{
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_reset();
+
+    /* Factory: T9-1 calls Mom, T9-2 calls Dad, the arrows are empty. */
+    CHECK(ui_shortcut_contact_for(HAL_KEY_DIGIT_1) == 0,
+          "shortcuts: factory T9-1 is a call to contact 0");
+    CHECK(strcmp(ui_shortcut_contact_name(4), "Mom") == 0,
+          "shortcuts: the call slot names the contact");
+    CHECK(ui_shortcut_page_for(HAL_KEY_DIGIT_1) == UI_SCREEN_NONE,
+          "shortcuts: a call slot opens no page");
+    CHECK(ui_shortcut_page_for(HAL_KEY_LEFT) == UI_SCREEN_NONE &&
+          ui_shortcut_contact_for(HAL_KEY_LEFT) < 0,
+          "shortcuts: factory arrows are unassigned");
+    CHECK(strcmp(ui_shortcut_text(4), "Mom") == 0,
+          "shortcuts: the row meta is the contact name");
+    CHECK(strcmp(ui_shortcut_text(0), "(none)") == 0,
+          "shortcuts: an empty slot says (none)");
+
+    /* Assign a page to LEFT (slot 0) and read it back as the shell would. */
+    model_settings_set_shortcut(0, MODEL_SK_PAGE, MODEL_SCP_MAP_SEARCH);
+    ui_shortcuts_refresh();
+    CHECK(ui_shortcut_page_for(HAL_KEY_LEFT) == UI_SCREEN_STUB,
+          "shortcuts: a page assigned to an arrow opens the stub page");
+    CHECK(strcmp(ui_shortcut_stub_title(HAL_KEY_LEFT), "Search") == 0,
+          "shortcuts: a Map page opens a titled stub");
+    CHECK(strcmp(ui_shortcut_text(0), "MAPS") == 0,
+          "shortcuts: the meta uses the short page label");
+    CHECK(strcmp(ui_shortcut_key_label(0), "LEFT") == 0 &&
+          strcmp(ui_shortcut_key_label(4), "1") == 0,
+          "shortcuts: the key column names the key");
+
+    /* The picker: open it for slot 1 (RIGHT). Row 0 clears, rows 1..5 are
+     * the pages in model order, then the contact book. */
+    ui_shortcuts_begin_pick(1);
+    menu_t *pk = ui_shortcut_picker_page();
+    CHECK(pk->n_items == 6 + model_contacts_count(),
+          "shortcuts: the picker lists (none) + pages + contacts");
+    CHECK(strcmp(pk->items[0].label, "(none)") == 0 &&
+          strcmp(pk->items[1].label, "New Message") == 0 &&
+          strcmp(pk->items[6].label, model_contact_name(0)) == 0,
+          "shortcuts: picker row order");
+    ui_shortcut_pick(3);   /* row 3 = MODEL_SCP_MAPS is 3? no: row==page */
+    CHECK(model_settings()->shortcut[1].kind == MODEL_SK_PAGE &&
+          model_settings()->shortcut[1].value == 3,
+          "shortcuts: a picker row assigns that page");
+    ui_shortcut_pick(6);   /* first contact */
+    CHECK(model_settings()->shortcut[1].kind == MODEL_SK_CONTACT &&
+          model_settings()->shortcut[1].value == 0,
+          "shortcuts: a contact row assigns the call");
+    CHECK(ui_shortcut_contact_for(HAL_KEY_RIGHT) == 0,
+          "shortcuts: RIGHT now calls contact 0");
+    ui_shortcut_pick(0);
+    CHECK(model_settings()->shortcut[1].kind == MODEL_SK_NONE,
+          "shortcuts: the (none) row clears the slot");
+
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_reset();
+}
+/* ------------------------------------------------------------------ */
+/* hal_gram — the panel's pixel arithmetic (issue #35 item 1 / #37).    */
+/* The S3 backend copies a dirty rectangle into a strided shadow and     */
+/* hands the DMA one contiguous run; both halves are asserted here with */
+/* no panel, which is exactly the bug that shipped: w*h*2 bytes at       */
+/* (y*width+x) is the rectangle only when w is the full width.          */
+/* ------------------------------------------------------------------ */
+
+void test_gram(void)
+{
+    /* A mock panel: 8 x 4 pixels, RGB565, zeroed. */
+    enum { W = 8, H = 4 };
+    uint8_t gram[W * H * 2];
+    memset(gram, 0, sizeof gram);
+
+    /* Source: 2 x 2 native-endian pixels 0x1122 0x3344 / 0x5566 0x7788. */
+    const uint8_t src[2 * 2 * 2] = { 0x22, 0x11, 0x44, 0x33,
+                                     0x66, 0x55, 0x88, 0x77 };
+    CHECK(dp_gram_put(gram, W, H, 3, 1, 2, 2, src) == 0, "gram: put ok");
+
+    /* Byte-swapped into the right pixels, nothing else touched. */
+    CHECK(gram[dp_gram_offset(W, 3, 1) + 0] == 0x11 &&
+          gram[dp_gram_offset(W, 3, 1) + 1] == 0x22 &&
+          gram[dp_gram_offset(W, 4, 1) + 0] == 0x33 &&
+          gram[dp_gram_offset(W, 4, 1) + 1] == 0x44,
+          "gram: row 0 lands at (x, y) in panel order");
+    CHECK(gram[dp_gram_offset(W, 3, 2) + 0] == 0x55 &&
+          gram[dp_gram_offset(W, 3, 2) + 1] == 0x66 &&
+          gram[dp_gram_offset(W, 4, 2) + 0] == 0x77 &&
+          gram[dp_gram_offset(W, 4, 2) + 1] == 0x88,
+          "gram: row 1 is one row down, same x");
+    CHECK(gram[dp_gram_offset(W, 5, 1)] == 0 &&
+          gram[dp_gram_offset(W, 2, 2) + 1] == 0,
+          "gram: neighbours outside the rect untouched");
+
+    /* Out of range is refused, not silently clipped. */
+    CHECK(dp_gram_put(gram, W, H, 7, 0, 2, 1, src) == -1, "gram: x+w > W refused");
+    CHECK(dp_gram_put(gram, W, H, 0, 3, 1, 2, src) == -1, "gram: y+h > H refused");
+
+    /* The contiguity rule: only a full-width rect is one run. */
+    CHECK(dp_gram_is_contiguous(W, W), "gram: full width is contiguous");
+    CHECK(!dp_gram_is_contiguous(W, W - 1), "gram: one pixel narrow is not");
+    CHECK(!dp_gram_is_contiguous(W, 1), "gram: a single column is not");
+
+    /* Narrow-rect DMA payload: compact w x h buffer == the source, swapped.
+     * This is what the S3 backend sends after the fix; the old code sent
+     * w*h*2 bytes of the STRIDED shadow, which for a 2-px-wide rect dragged
+     * the row below into the same transaction. */
+    uint8_t run[2 * 2 * 2];
+    memset(run, 0xAA, sizeof run);
+    CHECK(dp_gram_put(run, 2, 2, 0, 0, 2, 2, src) == 0, "gram: compact copy ok");
+    CHECK(run[0] == 0x11 && run[1] == 0x22 && run[2] == 0x33 && run[3] == 0x44 &&
+          run[4] == 0x55 && run[5] == 0x66 && run[6] == 0x77 && run[7] == 0x88,
+          "gram: compact run is the rect, row after row");
+
+    /* A full-width band sent straight out of the shadow: the bytes at that
+     * offset must be the whole band, contiguously. */
+    uint8_t band_src[W * 2 * 2];
+    for (int i = 0; i < (int)sizeof band_src; i++) {
+        band_src[i] = (uint8_t)(i * 7 + 1);   /* distinct, non-zero */
+    }
+    CHECK(dp_gram_put(gram, W, H, 0, 0, W, 2, band_src) == 0, "gram: band put ok");
+    const uint8_t *band = gram + dp_gram_offset(W, 0, 0);
+    bool same = true;
+    for (int i = 0; i < (int)sizeof band_src; i += 2) {
+        if (band[i] != band_src[i + 1] || band[i + 1] != band_src[i]) {
+            same = false;
+        }
+    }
+    CHECK(same, "gram: a full-width band is one contiguous run in place");
+}
+
+/* ------------------------------------------------------------------ */
+/* T9 dictionary and engine (#34 P1a)                                  */
+/* ------------------------------------------------------------------ */
+
+#ifndef T9_TEST_DICT
+#define T9_TEST_DICT "build-host/t9_sample.base"
+#endif
+
+static uint8_t *read_blob_file(const char *path, size_t *out_len)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return NULL;
+    }
+    long sz = ftell(f);
+    if (sz <= 0) {
+        fclose(f);
+        return NULL;
+    }
+    rewind(f);
+    uint8_t *buf = malloc((size_t)sz);
+    if (!buf) {
+        fclose(f);
+        return NULL;
+    }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) {
+        free(buf);
+        return NULL;
+    }
+    *out_len = (size_t)sz;
+    return buf;
+}
+
+/* One shared, unmutated copy of the sample blob (the `t9-sample` recipe makes
+ * it from fixtures/t9_sample_words.txt). Malformed-blob tests mutate their own
+ * copy so the shared dictionary stays valid. */
+static uint8_t *t9_blob(size_t *out_len)
+{
+    static uint8_t *bytes;
+    static size_t len;
+    static int state;
+    if (state == 0) {
+        bytes = read_blob_file(T9_TEST_DICT, &len);
+        state = bytes ? 1 : -1;
+    }
+    *out_len = len;
+    return state == 1 ? bytes : NULL;
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    p[2] = (uint8_t)((v >> 16) & 0xFF);
+    p[3] = (uint8_t)((v >> 24) & 0xFF);
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static const t9_cand_t *find_cand(const t9_cand_t *c, int n, const char *word)
+{
+    for (int i = 0; i < n; i++) {
+        if (strcmp(c[i].word, word) == 0) {
+            return &c[i];
+        }
+    }
+    return NULL;
+}
+
+void test_t9_dict(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    CHECK(blob != NULL, "t9: sample blob exists (run `just t9-sample`)");
+    if (!blob) {
+        return;
+    }
+
+    t9_dict_t d;
+    CHECK(t9_dict_open(&d, blob, len) == T9_DICT_OK, "t9: sample blob opens");
+    CHECK(d.status == T9_DICT_OK, "t9: status stays OK after open");
+    CHECK(d.word_count >= 25, "t9: every sample word made it in");
+    CHECK(d.lang == 0, "t9: sample blob is the latin dictionary");
+    CHECK(t9_dict_verify(&d) == T9_DICT_OK, "t9: body crc32 matches");
+
+    /* The LUT is non-decreasing, and a 4-digit bucket starts at or before its
+     * first word. */
+    uint32_t prev = 0;
+    bool monotone = true;
+    for (uint32_t i = 0; i < T9_DICT_LUT_N; i++) {
+        uint32_t v = t9_dict_lut(&d, i);
+        if (v < prev || v > d.word_count) {
+            monotone = false;
+        }
+        prev = v;
+    }
+    CHECK(monotone, "t9: dictionary LUT is monotone and in range");
+
+    /* Every refusal path: a blob must be rejected, not read. */
+    uint8_t *m = malloc(len);
+    CHECK(m != NULL, "t9: malformed-blob scratch buffer");
+    if (!m) {
+        return;
+    }
+    uint32_t entry_off = get_u32(blob + 16);
+    uint32_t lut_off = get_u32(blob + 20);
+    uint32_t pool_off = get_u32(blob + 28);
+    uint32_t pool_len = get_u32(blob + 32);
+    t9_dict_t bad;
+
+    memcpy(m, blob, len);
+    m[0] = 'X';
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_MAGIC, "t9: bad magic refused");
+
+    memcpy(m, blob, len);
+    m[4] = 2;
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_VERSION, "t9: bad version refused");
+
+    memcpy(m, blob, len);
+    put_u32(m + 8, (uint32_t)len + 4);
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_SIZE, "t9: size mismatch refused");
+
+    /* B3 (#41): on the chip the blob sits in a 64 KB-aligned partition that
+     * is BIGGER than the built blob — open must accept the padded size, not
+     * demand equality. (The line above stays refused: a header claiming more
+     * than the container holds is still corrupt.) */
+    {
+        t9_dict_t pd;
+        size_t padded = (len + 0xFFFFu) & ~(size_t)0xFFFFu;
+        CHECK(padded > len, "t9: the padded partition is bigger than the blob");
+        CHECK(t9_dict_open(&pd, blob, padded) == T9_DICT_OK,
+              "t9: a padded (flash-sized) blob opens");
+        CHECK(pd.size == get_u32(blob + 8),
+              "t9: the padded open keeps the header's own size");
+        CHECK(t9_dict_verify(&pd) == T9_DICT_OK, "t9: the padded blob verifies");
+    }
+
+    memcpy(m, blob, len);
+    m[pool_off + pool_len - 1] = 'x';
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_LAYOUT,
+          "t9: unterminated pool refused");
+
+    memcpy(m, blob, len);
+    put_u32(m + lut_off, d.word_count + 1);
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_LUT, "t9: LUT past the table refused");
+
+    memcpy(m, blob, len);
+    put_u32(m + entry_off, get_u32(m + entry_off) & ~0xFu);
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_ERR_ENTRY, "t9: zero keylen refused");
+
+    /* Structure intact, one payload bit changed: open succeeds, verify does
+     * not. The engine must never trust a checksum it has not checked. */
+    memcpy(m, blob, len);
+    m[entry_off + 7] ^= 0x80;
+    CHECK(t9_dict_open(&bad, m, len) == T9_DICT_OK, "t9: crc-only damage still opens");
+    CHECK(t9_dict_verify(&bad) == T9_DICT_ERR_CRC, "t9: body crc32 catches it");
+
+    free(m);
+}
+
+void test_t9_engine(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "t9: engine has a dictionary");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+
+    t9_t e;
+    t9_reset(&e);
+    t9_cand_t c[8];
+
+    /* The table from the design note and issue #34. */
+    int n = t9_candidates(&e, &d, "4663", c, 8);
+    CHECK(n >= 4, "t9: 4663 has several exact matches");
+    CHECK(n > 0 && strcmp(c[0].word, "good") == 0 &&
+          (c[0].flags & T9_CAND_EXACT),
+          "t9: 4663 slot 1 is good (the most frequent exact match)");
+    CHECK(find_cand(c, n, "home") != NULL && find_cand(c, n, "gone") != NULL &&
+          find_cand(c, n, "hoof") != NULL,
+          "t9: 4663 collides with home, gone and hoof");
+
+    /* Exact matches before prefix completions, always: the Slot-1 lock. */
+    bool saw_completion_first = false;
+    bool completion_seen = false;
+    for (int i = 0; i < n; i++) {
+        if (c[i].flags & T9_CAND_EXACT) {
+            if (completion_seen) {
+                saw_completion_first = true;
+            }
+        } else {
+            completion_seen = true;
+        }
+    }
+    CHECK(!saw_completion_first, "t9: an exact match never sorts after a completion");
+
+    /* Contractions carry their apostrophe in the display word and not in the
+     * key: 3668 -> don't. */
+    n = t9_candidates(&e, &d, "3668", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "don't") == 0 &&
+          (c[0].flags & T9_CAND_EXACT),
+          "t9: 3668 slot 1 is don't");
+    CHECK(find_cand(c, n, "foot") != NULL, "t9: 3668 also offers foot");
+
+    /* 8378: test is the exact word, testing a prefix completion. */
+    n = t9_candidates(&e, &d, "8378", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "test") == 0 && (c[0].flags & T9_CAND_EXACT),
+          "t9: 8378 slot 1 is test");
+    const t9_cand_t *tst = find_cand(c, n, "testing");
+    CHECK(tst != NULL && tst->keylen == 7 && !(tst->flags & T9_CAND_EXACT),
+          "t9: 8378 offers testing as a completion");
+
+    /* 4355: hell exact, hello the longer completion. */
+    n = t9_candidates(&e, &d, "4355", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "hell") == 0, "t9: 4355 slot 1 is hell");
+    CHECK(find_cand(c, n, "hello") != NULL, "t9: 4355 completes to hello");
+
+    /* 5+ digits go through the bucket binary search, not a whole-bucket scan. */
+    n = t9_candidates(&e, &d, "43556", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "hello") == 0 && (c[0].flags & T9_CAND_EXACT),
+          "t9: 43556 slot 1 is hello (5-digit exact)");
+    n = t9_candidates(&e, &d, "62753", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "maple") == 0, "t9: 62753 slot 1 is maple");
+    n = t9_candidates(&e, &d, "83784", c, 8);
+    CHECK(n > 0 && find_cand(c, n, "testing") != NULL &&
+          !(find_cand(c, n, "testing")->flags & T9_CAND_EXACT),
+          "t9: 83784 completes to testing");
+
+    /* First presses come from the prefix table (no scan). */
+    n = t9_candidates(&e, &d, "4", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "i") == 0 && (c[0].flags & T9_CAND_EXACT),
+          "t9: one press 4 offers i first");
+    n = t9_candidates(&e, &d, "435", c, 8);
+    CHECK(find_cand(c, n, "help") != NULL || find_cand(c, n, "hello") != NULL,
+          "t9: three presses 435 reach help/hello");
+    n = t9_candidates(&e, &d, "627", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "map") == 0, "t9: 627 slot 1 is map");
+    CHECK(find_cand(c, n, "maple") != NULL, "t9: 627 completes to maple");
+
+    /* Invalid input yields no candidates rather than junk. */
+    CHECK(t9_candidates(&e, &d, "", c, 8) == 0, "t9: empty query has no candidates");
+    CHECK(t9_candidates(&e, &d, "1", c, 8) == 0, "t9: key 1 is not a digit query");
+    CHECK(t9_candidates(&e, &d, "04663", c, 8) == 0, "t9: zero is not a digit query");
+    CHECK(t9_candidates(&e, &d, "4663x", c, 8) == 0, "t9: a letter is not a digit query");
+    CHECK(t9_candidates(&e, &d, "1234567890123", c, 8) == 0,
+          "t9: a query longer than a word is refused");
+    CHECK(t9_candidates(&e, &d, "4663", c, 0) == 0, "t9: max 0 writes nothing");
+    CHECK(t9_candidates(&e, NULL, "4663", c, 8) == 0,
+          "t9: no dictionary, no stock candidates");
+}
+
+/* #45: paging must reach past the six prefix-table slots — `9` reaches
+ * xylophone, `4663` pages past its first twelve. */
+void test_t9_pages(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "t9-page: dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+
+    t9_t e;
+    t9_reset(&e);
+
+    /* Bad queries yield no candidates and no total. */
+    t9_cand_t c[4];
+    CHECK(t9_candidates_page(&e, &d, "", 0, c, 4) == 0, "t9-page: empty query");
+    CHECK(t9_candidates_page(&e, &d, "1", 0, c, 4) == 0, "t9-page: key 1");
+
+    /* Page 0 of the paged path must equal the classic path's ranking. */
+    static const char *queries[] = {"4", "627", "4663", "4355", "83784"};
+    for (size_t q = 0; q < sizeof queries / sizeof queries[0]; q++) {
+        t9_cand_t fast[8], paged[8];
+        int nf = t9_candidates(&e, &d, queries[q], fast, 8);
+        int total = t9_candidates_page(&e, &d, queries[q], 0, paged, 8);
+        CHECK(total >= nf, "t9-page: total >= first page");
+        if (nf > 0) {
+            CHECK(strcmp(paged[0].word, fast[0].word) == 0,
+                  "t9-page: slot 1 ranking agrees with t9_candidates");
+            CHECK(paged[0].entry == fast[0].entry,
+                  "t9-page: slot 1 entry agrees with t9_candidates");
+        }
+    }
+
+    /* Paging over `9`: more than six matches, and xylophone must appear. */
+    int total9 = t9_candidates_page(&e, &d, "9", 0, c, 1);
+    CHECK(total9 > 6, "t9-page: 9 returns more than six");
+    bool saw_xylophone = false;
+    int seen = 0;
+    t9_cand_t page[4];
+    for (int off = 0; off < total9; off += 4) {
+        int m = t9_candidates_page(&e, &d, "9", off, page, 4);
+        CHECK(m == total9, "t9-page: total is stable across pages");
+        int written = total9 - off < 4 ? total9 - off : 4;
+        for (int i = 0; i < written; i++) {
+            seen++;
+            if (strcmp(page[i].word, "xylophone") == 0) {
+                saw_xylophone = true;
+            }
+        }
+    }
+    CHECK(seen == total9, "t9-page: every page covers exactly its slice");
+    CHECK(saw_xylophone, "t9-page: paging 9 eventually reaches xylophone");
+
+    /* `4663` pages past its first twelve: 4 per page, every word exactly once. */
+    int total4 = t9_candidates_page(&e, &d, "4663", 0, c, 1);
+    CHECK(total4 > 12, "t9-page: 4663 returns more than twelve");
+    int covered = 0;
+    for (int off = 0; off < total4; off += 4) {
+        int m = t9_candidates_page(&e, &d, "4663", off, page, 4);
+        CHECK(m == total4, "t9-page: 4663 total is stable");
+        int written = total4 - off < 4 ? total4 - off : 4;
+        CHECK(written > 0, "t9-page: later pages are non-empty");
+        covered += written;
+    }
+    CHECK(covered == total4, "t9-page: the 4663 pages cover every match once");
+}
+
+void test_t9_overlay(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "t9: overlay tests have a dictionary");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+
+    t9_t e;
+    t9_reset(&e);
+    t9_cand_t c[8];
+
+    /* A learned word is a candidate even when no dictionary has it. */
+    CHECK(t9_learn(&e, "noya") == 0, "t9: learn a word");
+    CHECK(t9_user_count(&e) == 1, "t9: one user word");
+    int n = t9_candidates(&e, NULL, "6692", c, 8);
+    CHECK(n == 1 && strcmp(c[0].word, "noya") == 0 &&
+          (c[0].flags & (T9_CAND_USER | T9_CAND_EXACT)),
+          "t9: a learned word is a candidate for its own key");
+
+    /* Learning the same word twice refreshes, it does not duplicate. */
+    CHECK(t9_learn(&e, "NOYA") == 0 && t9_user_count(&e) == 1,
+          "t9: learning the same word twice keeps one entry");
+
+    /* Learning a stock word puts it above the stock ranking for that key. */
+    CHECK(t9_learn(&e, "hone") == 0, "t9: learn a stock word");
+    n = t9_candidates(&e, &d, "4663", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "hone") == 0 &&
+          (c[0].flags & T9_CAND_USER),
+          "t9: a learned stock word outranks the base dictionary");
+
+    /* Forgetting restores the base order. */
+    CHECK(t9_forget(&e, "hone") == 0, "t9: forget it");
+    n = t9_candidates(&e, &d, "4663", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "good") == 0 &&
+          !(c[0].flags & T9_CAND_USER),
+          "t9: forgetting restores the base order");
+    CHECK(t9_forget(&e, "never-learned") != 0, "t9: forgetting an absent word says so");
+
+    /* Accepting a candidate lifts it within its group — the base blob never
+     * changes. */
+    t9_reset(&e);
+    for (int i = 0; i < 20; i++) {
+        t9_accept(&e, "hone");
+    }
+    n = t9_candidates(&e, &d, "4663", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "hone") == 0 &&
+          (c[0].flags & T9_CAND_BOOST),
+          "t9: accepted words climb the ranking");
+    CHECK(t9_boost_count(&e) == 1, "t9: one boost entry, not twenty");
+
+    /* Export/import round trip: what the store keeps is what comes back. */
+    t9_reset(&e);
+    CHECK(t9_learn(&e, "noya") == 0, "t9: learn for export");
+    for (int i = 0; i < 3; i++) {
+        t9_accept(&e, "hone");
+    }
+    char buf[4096];
+    int blen = t9_export(&e, buf, sizeof buf);
+    CHECK(blen > 0 && strstr(buf, "t9u noya 1") != NULL &&
+          strstr(buf, "t9b hone 3") != NULL,
+          "t9: overlay exports as text");
+    char tiny[4];
+    CHECK(t9_export(&e, tiny, sizeof tiny) == -1,
+          "t9: a short export buffer is refused");
+
+    t9_reset(&e);
+    CHECK(t9_import(&e, buf) == 2, "t9: overlay imports both records");
+    CHECK(t9_user_count(&e) == 1 && t9_boost_count(&e) == 1,
+          "t9: import restored the counts");
+    n = t9_candidates(&e, NULL, "6692", c, 8);
+    CHECK(n == 1 && strcmp(c[0].word, "noya") == 0, "t9: imported word queries");
+
+    /* Malformed lines are skipped, never crash the parser. */
+    int got = t9_import(&e, "garbage\nt9u noya 5\nt9b hone x\nt9z nope 1\n");
+    CHECK(got == 1 && t9_user_count(&e) == 1 && t9_boost_count(&e) == 0,
+          "t9: malformed overlay lines are skipped");
+
+    /* Words the keypad cannot produce are refused, not stored. */
+    CHECK(t9_learn(&e, "") != 0, "t9: empty word refused");
+    CHECK(t9_learn(&e, "no ya1") != 0, "t9: a word outside the keypad refused");
+    CHECK(t9_accept(&e, "") != 0, "t9: empty accept refused");
+}
+
+static uint8_t *t9_blob_he(size_t *out_len)
+{
+    static uint8_t *bytes;
+    static size_t len;
+    static int state;
+    if (state == 0) {
+        bytes = read_blob_file(T9_TEST_DICT_HE, &len);
+        state = bytes ? 1 : -1;
+    }
+    *out_len = len;
+    return state == 1 ? bytes : NULL;
+}
+
+void test_t9_hebrew(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    t9_set_language(&e, T9_LANG_HEBREW);
+    t9_cand_t c[8];
+
+    /* The Hebrew key table is exercised in test_t9_language(); this is the
+     * dictionary and the peeling fallback. */
+    size_t len = 0;
+    uint8_t *blob = t9_blob_he(&len);
+    CHECK(blob != NULL, "t9-he: sample hebrew blob exists (run `just t9-sample`)");
+    if (!blob) {
+        return;
+    }
+    t9_dict_t d;
+    CHECK(t9_dict_open(&d, blob, len) == T9_DICT_OK, "t9-he: sample blob opens");
+    CHECK(d.lang == 1, "t9-he: blob says it is the hebrew dictionary");
+    CHECK(t9_dict_verify(&d) == T9_DICT_OK, "t9-he: body crc32 matches");
+
+    char key[T9_DICT_KEY_MAX + 1];
+    CHECK(t9_key_from_word(&e, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d", key, sizeof key) &&
+          strcmp(key, "8536") == 0, "t9-he: shalom -> 8536");
+
+    /* A surface form that is in the dictionary: exact, not peeled. */
+    int n = t9_candidates(&e, &d, "8536", c, 8);
+    CHECK(n > 0 && strcmp(c[0].word, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d") == 0 &&
+          (c[0].flags & T9_CAND_EXACT) && !(c[0].flags & T9_CAND_PEELED),
+          "t9-he: shalom is a dictionary hit, not a merge");
+    n = t9_candidates(&e, &d, "55356", c, 8);
+    CHECK(n > 0 && find_cand(c, n, "\xd7\x99\xd7\x9c\xd7\x93\xd7\x99\xd7\x9d") != NULL &&
+          (find_cand(c, n, "\xd7\x99\xd7\x9c\xd7\x93\xd7\x99\xd7\x9d")->flags & T9_CAND_EXACT),
+          "t9-he: yeladim (the plural) is a dictionary hit");
+    bool any_peeled = false;
+    for (int i = 0; i < n; i++) {
+        any_peeled = any_peeled || (c[i].flags & T9_CAND_PEELED) != 0;
+    }
+    CHECK(!any_peeled, "t9-he: an exact hit needs no peeling");
+
+    /* Prefix peel: hey-bayit (3259) is not in the list, bayit (259) is. */
+    n = t9_candidates(&e, &d, "3259", c, 8);
+    const t9_cand_t *habet = find_cand(c, n, "\xd7\x94\xd7\x91\xd7\x99\xd7\xaa");
+    CHECK(habet != NULL && (habet->flags & T9_CAND_PEELED) &&
+          (habet->flags & T9_CAND_EXACT),
+          "t9-he: hey-prefixed word is rebuilt from bayit");
+
+    /* Suffix peel: batim (2956) is not in the list, bat (29) is. */
+    n = t9_candidates(&e, &d, "2956", c, 8);
+    const t9_cand_t *batim = find_cand(c, n, "\xd7\x91\xd7\xaa\xd7\x99\xd7\x9d");
+    CHECK(batim != NULL && (batim->flags & T9_CAND_PEELED),
+          "t9-he: yod-mem suffixed word is rebuilt from bat");
+
+    /* Language selection is a persisted setting (#34 P1a). */
+    CHECK(model_settings()->keyboard_lang == MODEL_KB_LATIN,
+          "t9-he: factory keyboard language is latin");
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    CHECK(model_settings()->keyboard_lang == MODEL_KB_HEBREW,
+          "t9-he: the keyboard language can be set");
+    model_settings_reset();
+    CHECK(model_settings_load() == 0 &&
+          model_settings()->keyboard_lang == MODEL_KB_HEBREW,
+          "t9-he: the keyboard language survives a reload");
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    model_settings_set_keyboard_lang(MODEL_KB_COUNT);   /* out of range: ignored */
+    CHECK(model_settings()->keyboard_lang == MODEL_KB_LATIN,
+          "t9-he: an out-of-range language is ignored");
+}
+
+void test_t9_language(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    char key[T9_DICT_KEY_MAX + 1];
+
+    CHECK(!t9_key_from_word(&e, "", key, sizeof key), "t9: empty word has no key");
+    CHECK(t9_key_from_word(&e, "don't", key, sizeof key) &&
+          strcmp(key, "3668") == 0, "t9: don't -> 3668 (apostrophe not a digit)");
+    CHECK(t9_key_from_word(&e, "GOOD", key, sizeof key) &&
+          strcmp(key, "4663") == 0, "t9: case does not change the key");
+    CHECK(!t9_key_from_word(&e, "abcdefghijklmn", key, sizeof key),
+          "t9: a word longer than the key cap is refused");
+
+    /* Hebrew: 22 letters on the same eight keys, finals folded onto base
+     * letters (docs/t9-keyboard-design.md, issue #34's Hebrew comment). */
+    t9_set_language(&e, T9_LANG_HEBREW);
+    CHECK(t9_language(&e) == T9_LANG_HEBREW, "t9: language is hebrew now");
+    CHECK(t9_key_from_word(&e, "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d", key, sizeof key) &&
+          strcmp(key, "8536") == 0, "t9: shalom -> 8536");
+    CHECK(t9_key_from_word(&e, "\xd7\x91\xd7\x99\xd7\xaa", key, sizeof key) &&
+          strcmp(key, "259") == 0, "t9: bayit -> 259");
+    /* final kaf -> kaf (5), final tsadi -> tsadi (7) */
+    CHECK(t9_key_from_word(&e, "\xd7\x9a", key, sizeof key) && key[0] == '5',
+          "t9: final kaf folds onto kaf");
+    CHECK(t9_key_from_word(&e, "\xd7\xa5", key, sizeof key) && key[0] == '7',
+          "t9: final tsadi folds onto tsadi");
+    CHECK(t9_key_from_word(&e, "\xd7\x90\xd7\x91\xd7\x92", key, sizeof key) &&
+          strcmp(key, "222") == 0, "t9: alef-bet-gimel are all on 2");
+    CHECK(!t9_key_from_word(&e, "abc", key, sizeof key),
+          "t9: latin letters are not hebrew digits");
+    CHECK(!t9_key_from_word(&e, "\xd7\xa9\xd7\x9c" "1", key, sizeof key),
+          "t9: a digit is not a hebrew letter");
+}
+
+/* B3 (#41): the label-keyed mapping slots. The ESP backend delegates its
+ * lookup to this table; on the host it is filled with plain buffers so the
+ * rule that broke — a second partition silently returning the first — is
+ * pinned by a test. */
+void test_flash_map_slots(void)
+{
+    static uint8_t en[64], he[64];
+    size_t l = 0;
+
+    hal_flash_maps_clear();
+    CHECK(hal_flash_maps_find("t9_dict", &l) == NULL, "flash-maps: starts empty");
+
+    int a = hal_flash_maps_free_slot();
+    CHECK(a >= 0, "flash-maps: the first slot is free");
+    CHECK(hal_flash_maps_set(a, "t9_dict", en, sizeof en) == 0,
+          "flash-maps: the first partition is stored");
+
+    int b = hal_flash_maps_free_slot();
+    CHECK(b >= 0 && b != a, "flash-maps: the second slot is distinct");
+    CHECK(hal_flash_maps_set(b, "t9_dict_he", he, sizeof he) == 0,
+          "flash-maps: the second partition is stored");
+
+    CHECK(hal_flash_maps_find("t9_dict", &l) == en && l == sizeof en,
+          "flash-maps: the first partition is found with its own length");
+    CHECK(hal_flash_maps_find("t9_dict_he", &l) == he && l == sizeof he,
+          "flash-maps: the second partition is NOT the first");
+    CHECK(hal_flash_maps_find("t9_dict", &l) == en, "flash-maps: a re-ask is stable");
+    CHECK(hal_flash_maps_free_slot() < 0, "flash-maps: there is no third slot");
+    CHECK(hal_flash_maps_set(7, "x", en, 1) == -1, "flash-maps: a bad slot is refused");
+
+    hal_flash_maps_clear();
+    CHECK(hal_flash_maps_find("t9_dict_he", &l) == NULL,
+          "flash-maps: clear drops every mapping");
+}
+
+/* B3 (#41): a dictionary is only valid for the language it was opened for.
+ * The host maps the real partitions through hal_flash_map_ro() (Phase 2
+ * item 3), so a switch must NEVER serve the old-language dictionary: it
+ * drops the bound one and re-opens the new language's partition — with the
+ * partition present it must come back non-NULL. */
+void test_t9_dict_language_switch(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    CHECK(blob != NULL, "t9-dl: sample blob exists (run `just t9-sample`)");
+    if (!blob) {
+        return;
+    }
+    t9_dict_t d;
+    CHECK(t9_dict_open(&d, blob, len) == T9_DICT_OK, "t9-dl: the sample opens");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(&d);
+    CHECK(ui_typing_dict() == &d, "t9-dl: the bound dictionary is served");
+
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    ui_typing_apply_language();
+    const t9_dict_t *he = ui_typing_dict();
+    CHECK(he != &d, "t9-dl: switching language never serves the old dictionary");
+    CHECK(strcmp(ui_typing_partition_label(), "t9_dict_he") == 0,
+          "t9-dl: the hebrew partition is now wanted");
+    if (he) {
+        CHECK(he->lang == 1, "t9-dl: the re-opened dictionary is the hebrew one");
+    } else {
+        printf("[test] t9-dl: hebrew partition absent (run `just t9-dict-he`) - skipped\n");
+    }
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    const t9_dict_t *en = ui_typing_dict();
+    CHECK(en != &d, "t9-dl: switching back does not serve the old bound dictionary");
+    if (en) {
+        CHECK(en->lang == 0, "t9-dl: the re-opened dictionary is the latin one");
+    } else {
+        printf("[test] t9-dl: latin partition absent (run `just t9-dict`) - skipped\n");
+    }
+
+    ui_typing_set_dict(&d);
+    CHECK(ui_typing_dict() == &d, "t9-dl: the re-bound dictionary is served");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    CHECK(ui_typing_dict() == &d, "t9-dl: the same language keeps it");
+
+    ui_typing_set_dict(NULL);   /* leave no dangling binding for later tests */
+}
+
+/* The language-switch recovery (Phase 2 item 3): after a bound dictionary
+ * is dropped by a toggle, a LATIN->HEBREW->LATIN round-trip must bring the
+ * partition-backed dictionary back — a stale "already tried" label must not
+ * make ui_typing_dict() skip the fresh open (the bound-and-not-opened state
+ * is the one place that used to kill it permanently). */
+void test_t9_dict_language_recovery(void)
+{
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(NULL);   /* unbound — the boot state */
+
+    const t9_dict_t *boot = ui_typing_dict();   /* opens the latin partition */
+    CHECK(boot != NULL, "t9-rec: the boot dictionary is loaded");
+    if (!boot) {
+        /* The fixture blobs are part of the build (just test-host depends
+         * on t9-sample) — boot failing means the mapper is broken, not that
+         * a partition is absent. Fail loudly; don't skip. */
+        printf("[test] t9-rec: boot load failed - recovery skipped\n");
+        model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+        ui_typing_set_dict(NULL);
+        return;
+    }
+
+    /* Toggle to Hebrew, then back to Latin — deliberately with NO dict()
+     * call in between (the two-toggles shape that used to strand the
+     * dictionary). */
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    ui_typing_apply_language();
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+
+    const t9_dict_t *reco = ui_typing_dict();
+    CHECK(reco != NULL, "t9-rec: the dictionary is recovered after the round-trip");
+    if (reco) {
+        CHECK(reco->lang == 0, "t9-rec: the recovered dictionary is latin");
+        t9_t e;
+        t9_reset(&e);
+        t9_set_language(&e, T9_LANG_LATIN);
+        t9_cand_t c[8];
+        int n = t9_candidates(&e, reco, "4663", c, 8);
+        CHECK(n > 0, "t9-rec: 4663 has candidates in the recovered dictionary");
+    }
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(NULL);   /* leave no dangling binding for later tests */
+}
+/* ------------------------------------------------------------------ */
+/* sms_pdu — the SMS PDU codec (#38's hardware-free slice).             */
+/*                                                                     */
+/* Every DELIVER vector below is a whole PDU with a fixed SCTS           */
+/* (2026-11-29 04:20:12 +02:00 = 1795918812) and a fixed sender, so a    */
+/* failure names exactly which field moved. The two written by hand are  */
+/* the fill-bit case (0x90 in the UD) and the extension-character case;  */
+/* the rest came from an independent decoder at authoring time.          */
+/* ------------------------------------------------------------------ */
+
+
+/* ------------------------------------------------------------------ */
+/* ui_field (#34 P1b) — the shared editor's key paths, display-free.   */
+/* A field with no view built touches no LVGL, so these drive the real */
+/* key handler the page hook calls.                                    */
+/* ------------------------------------------------------------------ */
+
+static bool field_key(ui_field_t *f, hal_key_t k, uint32_t now)
+{
+    return ui_field_key(f, k, 0, now);
+}
+
+static void field_type(ui_field_t *f, const char *digits, uint32_t now)
+{
+    for (const char *p = digits; *p; p++) {
+        field_key(f, (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), now);
+        now += 100;
+    }
+}
+
+/* ── Audit M1-R2: the language toggle must reach the field ───
+ *
+ * A field built over the shared engine used to cache f->dict at init and
+ * query through it forever, so after a Latin->Hebrew->Latin round-trip the
+ * Hebrew input returned 0 hits and the peel glued Hebrew affixes onto
+ * English words ("הgood"). These tests drive the real field over the real
+ * ui_typing seam (the fixture blobs the mapper serves) and assert the two
+ * directions plus the no-mixed-script rule on the very next query.
+ */
+/* First-ASCII-letter case fold, the test-side twin of ui_field.c's
+ * fold_first_case (which is static there): T9-1 folds the ribbon, and tests
+ * that assert dictionary content fold it back. */
+static void fold_first_case_test(char *w, bool upper)
+{
+    unsigned char *p = (unsigned char *)w;
+    if (*p == '\0' || *p >= 0x80) {
+        return;
+    }
+    if (upper) {
+        if (*p >= 'a' && *p <= 'z') {
+            *p = (char)(*p - 'a' + 'A');
+        }
+    } else if (*p >= 'A' && *p <= 'Z') {
+        *p = (char)(*p + 'a' - 'A');
+    }
+}
+
+static bool cand_contains(const ui_field_t *f, const char *word)
+{
+    /* T9-1: at a sentence start the ribbon shows the capitalised form. This
+     * helper tests dictionary RESOLUTION, not case — compare folded. */
+    char want[T9_CAND_WORD], got[T9_CAND_WORD];
+    strncpy(want, word, sizeof want - 1);
+    want[sizeof want - 1] = '\0';
+    fold_first_case_test(want, false);
+    for (int i = 0; i < ui_field_ncand(f); i++) {
+        strncpy(got, f->cand[i].word, sizeof got - 1);
+        got[sizeof got - 1] = '\0';
+        fold_first_case_test(got, false);
+        if (strcmp(want, got) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool mixed_script_present(const ui_field_t *f)
+{
+    /* A candidate mixing Hebrew (any byte >= 0xC0) with Latin letters. */
+    for (int i = 0; i < ui_field_ncand(f); i++) {
+        const char *w = f->cand[i].word;
+        bool hebrew = false, latin = false;
+        for (const char *p = w; *p; p++) {
+            if ((unsigned char)*p >= 0xC0) {
+                hebrew = true;
+            } else if (*p >= 'a' && *p <= 'z') {
+                latin = true;
+            } else if (*p >= 'A' && *p <= 'Z') {
+                latin = true;
+            }
+        }
+        if (hebrew && latin) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void test_field_language_toggle_real_hits(void)
+{
+    /* The boot / post-test state: Latin, nothing bound — the mapper
+     * serves the fixture blobs of whichever language is active. */
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(NULL);
+    ui_typing_apply_language();
+
+    ui_field_t f;
+    ui_field_init(&f, ui_typing_engine(), ui_typing_dict());
+
+    field_type(&f, "4663", 1000);
+    CHECK(ui_field_ncand(&f) > 0,
+          "field-toggle: latin 4663 has candidates");
+    CHECK(cand_contains(&f, "good"),
+          "field-toggle: latin 4663 offers good");
+
+    /* Latin -> Hebrew: the same field must re-resolve the dictionary. */
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    ui_typing_apply_language();
+    ui_field_clear(&f);
+    field_type(&f, "8536", 2000);
+    CHECK(ui_field_ncand(&f) > 0,
+          "field-toggle: hebrew 8536 (שלום) hits after the toggle");
+    CHECK(cand_contains(&f, "שלום"),
+          "field-toggle: hebrew 8536 offers שלום");
+    CHECK(!mixed_script_present(&f),
+          "field-toggle: no mixed-script candidate after the toggle");
+
+    /* Hebrew -> Latin: the recovered Latin dictionary offers good again. */
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    ui_field_clear(&f);
+    field_type(&f, "4663", 3000);
+    CHECK(ui_field_ncand(&f) > 0,
+          "field-toggle: latin 4663 hits again after the second toggle");
+    CHECK(cand_contains(&f, "good"),
+          "field-toggle: latin 4663 offers good after the round-trip");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    ui_typing_set_dict(NULL);   /* leave no dangling binding for later tests */
+}
+
+void test_field_no_mixed_script_peel(void)
+{
+    /* Hebrew engine + Latin dictionary: the exact M1-R2 peel that glued
+     * Hebrew affixes onto English words ("הgood"). The dictionary must be
+     * refused cleanly — no candidates at all, and never a mixed-script word. */
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t lat;
+    CHECK(blob && t9_dict_open(&lat, blob, len) == T9_DICT_OK,
+          "field-mixed: latin dictionary available");
+    if (!blob) {
+        return;
+    }
+    size_t hlen = 0;
+    uint8_t *hblob = t9_blob_he(&hlen);
+    t9_dict_t heb;
+    CHECK(hblob && t9_dict_open(&heb, hblob, hlen) == T9_DICT_OK,
+          "field-mixed: hebrew dictionary available");
+    if (!hblob) {
+        return;
+    }
+
+    t9_t he;
+    t9_reset(&he);
+    t9_set_language(&he, T9_LANG_HEBREW);
+    ui_field_t f;
+    ui_field_init(&f, &he, &lat);
+    field_type(&f, "34663", 1000);
+    CHECK(ui_field_ncand(&f) == 0,
+          "field-mixed: latin dict on a hebrew engine yields no candidates");
+    CHECK(!mixed_script_present(&f),
+          "field-mixed: no mixed-script candidate from the refused engine");
+    CHECK(strcmp(ui_field_word(&f), "34663") == 0,
+          "field-mixed: the word stays raw digits, never a glued word");
+
+    /* The other direction: Latin engine + Hebrew dictionary. */
+    t9_t la;
+    t9_reset(&la);
+    t9_set_language(&la, T9_LANG_LATIN);
+    ui_field_t f2;
+    ui_field_init(&f2, &la, &heb);
+    field_type(&f2, "8536", 2000);
+    CHECK(ui_field_ncand(&f2) == 0,
+          "field-mixed: hebrew dict on a latin engine yields no candidates");
+    CHECK(!mixed_script_present(&f2),
+          "field-mixed: no mixed-script candidate in the other direction");
+}
+
+
+/* Audit m2-R3(a): toggling the keyboard language mid-composition must
+ * commit the in-flight composition — never leave a typed word standing
+ * under the new label (the next key then encodes the stale mix, e.g.
+ * "4663" -> 46635). Drives the same sequence the shell's toggle performs:
+ * ui_field_commit_pending() + refresh, then the language flip. */
+void test_field_lang_toggle_mid_composition(void)
+{
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_set_dict(NULL);
+    ui_typing_apply_language();
+
+    ui_field_t f;
+    ui_field_init(&f, ui_typing_engine(), ui_typing_dict());
+    field_type(&f, "4663", 1000);
+    CHECK(ui_field_word(&f)[0] != '\0', "toggle: something is composing");
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "toggle: 4663 composes Good (sentence start, T9-1)");
+
+    /* The toggle's flush: commit the composition, refresh the view. */
+    ui_field_commit_pending(&f);
+    ui_field_refresh(&f);
+    CHECK(ui_field_word(&f)[0] == '\0',
+          "toggle: the in-flight composition is gone");
+    CHECK(strstr(ui_field_text(&f), "Good") != NULL,
+          "toggle: the word was committed to the text");
+
+    /* Flip the language and type Hebrew on the fresh field. */
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    ui_typing_apply_language();
+    field_type(&f, "8536", 2000);
+    CHECK(strstr(ui_field_text(&f), "46635") == NULL,
+          "toggle: no raw-digit garbage (46635) survives the flip");
+    CHECK(strstr(ui_field_text(&f), "Good") != NULL,
+          "toggle: the committed word survives the language flip");
+    CHECK(ui_field_word(&f)[0] != '\0',
+          "toggle: the field is composing again after the flip");
+    CHECK(mixed_script_present(&f) == false,
+          "toggle: the new composition is pure Hebrew");
+
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    ui_typing_apply_language();
+    ui_typing_set_dict(NULL);
+}
+
+/* Audit m2-R3(b): the user overlay must not set an EXACT slot in an unrelated
+ * script — a Latin word "dulen" (key 38536) learned under the Latin engine
+ * must not suppress the peeled Hebrew candidates after the toggle. */
+void test_t9_user_overlay_script_filter(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    t9_set_language(&e, T9_LANG_LATIN);
+    CHECK(t9_learn(&e, "dulen") == 0, "script-filter: Latin word learned");
+
+    /* Under the Latin engine the word serves as a candidate. */
+    t9_cand_t c[8];
+    int n = t9_candidates(&e, NULL, "38536", c, 8);
+    CHECK(find_cand(c, n, "dulen") != NULL,
+          "script-filter: Latin overlay serves dulen under Latin");
+
+    /* After the language toggle (same storage, only the engine flapped),
+     * the same storage must not serve the Latin word in Hebrew. */
+    t9_set_language(&e, T9_LANG_HEBREW);
+    size_t hlen = 0;
+    uint8_t *hblob = t9_blob_he(&hlen);
+    t9_dict_t heb;
+    CHECK(hblob && t9_dict_open(&heb, hblob, hlen) == T9_DICT_OK,
+          "script-filter: hebrew dictionary available");
+    if (!hblob) {
+        return;
+    }
+    n = t9_candidates(&e, &heb, "38536", c, 8);
+    CHECK(find_cand(c, n, "dulen") == NULL,
+          "script-filter: Hebrew engine does not serve the Latin word");
+    CHECK(find_cand(c, n, "השלום") != NULL,
+          "script-filter: the peeled Hebrew word survives");
+
+    /* No candidate in the Hebrew set mixes scripts. */
+    for (int i = 0; i < n; i++) {
+        bool hebrew = false, latin = false;
+        const char *w = c[i].word;
+        for (const char *p = w; *p; p++) {
+            if ((unsigned char)*p >= 0xC0) {
+                hebrew = true;
+            } else if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) {
+                latin = true;
+            }
+        }
+        CHECK(!(hebrew && latin), "script-filter: no mixed-script candidate");
+    }
+}
+
+void test_t9_digit_letters(void)
+{
+    char b[32];
+    CHECK(t9_digit_letters(T9_LANG_LATIN, '2', b, sizeof b) == 3 &&
+          strcmp(b, "abc") == 0, "field: 2 is abc");
+    CHECK(t9_digit_letters(T9_LANG_LATIN, '7', b, sizeof b) == 4 &&
+          strcmp(b, "pqrs") == 0, "field: 7 is pqrs");
+    CHECK(t9_digit_letters(T9_LANG_LATIN, '9', b, sizeof b) == 4 &&
+          strcmp(b, "wxyz") == 0, "field: 9 is wxyz");
+    CHECK(t9_digit_letters(T9_LANG_LATIN, '0', b, sizeof b) == 0 &&
+          b[0] == '\0', "field: 0 has no letters");
+    /* Hebrew: the key table's groups with finals folded (6 bytes = 3
+     * letters for yod-kaf-lamed). */
+    CHECK(t9_digit_letters(T9_LANG_HEBREW, '5', b, sizeof b) == 6 &&
+          strcmp(b, "\xd7\x99\xd7\x9b\xd7\x9c") == 0,
+          "field: hebrew 5 is yod kaf lamed");
+    CHECK(t9_digit_letters(T9_LANG_HEBREW, '9', b, sizeof b) == 2 &&
+          strcmp(b, "\xd7\xaa") == 0, "field: hebrew 9 is tav");
+    /* Truncation never splits a sequence. */
+    CHECK(t9_digit_letters(T9_LANG_HEBREW, '2', b, 4) == 2 &&
+          strcmp(b, "\xd7\x90") == 0, "field: short buffer keeps one letter");
+}
+
+void test_field_t9(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        CHECK(false, "field: sample dictionary available");
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    field_type(&f, "4663", 1000);
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "field: 4663 composes Good (sentence start, T9-1)");
+    CHECK(ui_field_exact_count(&f) >= 4, "field: 4663 has 4+ exact matches");
+    CHECK(ui_field_ncand(&f) >= 4, "field: 4663 offers 4+ candidates");
+    CHECK(ui_field_pill_count(&f) == 4, "field: four pills, no +ADD when exact");
+    CHECK(strcmp(ui_field_text(&f), "") == 0,
+          "field: nothing is committed until the word is accepted");
+
+    /* `*` moves the highlight and the composing word follows it; the wrap
+     * runs over the whole candidate set (#44), not just the visible pills. */
+    int total = ui_field_total(&f);
+    field_key(&f, HAL_KEY_STAR, 1500);
+    CHECK(ui_field_highlight(&f) == 1 &&
+          strcmp(ui_field_word(&f), f.cand[1].word) == 0,
+          "field: * highlights the next candidate");
+    for (int i = 0; i < total - 1; i++) {
+        field_key(&f, HAL_KEY_STAR, 1600 + (uint32_t)i);
+    }
+    CHECK(ui_field_highlight(&f) == 0, "field: * wraps back to slot 1");
+
+    /* Space commits the highlighted word (slot 1 here) plus its space. */
+    field_key(&f, HAL_KEY_DIGIT_0, 1900);
+    CHECK(strcmp(ui_field_text(&f), "Good ") == 0,
+          "field: 0 commits the active word and its space");
+    CHECK(ui_field_ndigits(&f) == 0 && ui_field_ncand(&f) == 0,
+          "field: commit clears the composing state");
+
+    /* BACK after a committed word deletes the space and re-opens the word
+     * with its T9 state (§5.3) — not four letters of retyping. */
+    CHECK(field_key(&f, HAL_KEY_BACK, 2000), "field: back on text is consumed");
+    CHECK(strcmp(ui_field_text(&f), "") == 0, "field: back removed the space");
+    CHECK(ui_field_ndigits(&f) == 4 && ui_field_ncand(&f) > 0,
+          "field: back re-hydrated 4663");
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "field: the re-opened word keeps its spelling (and its capital)");
+    field_key(&f, HAL_KEY_BACK, 2100);
+    CHECK(ui_field_ndigits(&f) == 3, "field: back drops one digit");
+    field_key(&f, HAL_KEY_BACK, 2200);
+    field_key(&f, HAL_KEY_BACK, 2300);
+    field_key(&f, HAL_KEY_BACK, 2400);
+    CHECK(ui_field_ndigits(&f) == 0, "field: back through the word empties it");
+    CHECK(!field_key(&f, HAL_KEY_BACK, 2500),
+          "field: back on an empty field is NOT consumed (page pops)");
+}
+
+/* #44: the field-level acceptance test. Typing 4,6,6,3,7 in order must
+ * change the word on every press and never leave the raw digits; paging
+ * must reach past the four-pill window; the same holds with the Hebrew
+ * dictionary selected. */
+void test_field_paging_acceptance(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "field-page: latin dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    static const char *digits = "46637";
+    char prev[T9_CAND_WORD] = "";
+    for (const char *p = digits; *p; p++) {
+        field_key(&f, (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), 1000);
+        const char *w = ui_field_word(&f);
+        CHECK(strlen(w) > 0, "field-page: word is composed after each digit");
+        CHECK(strcmp(w, digits) != 0,
+              "field-page: word is never the raw digits");
+        (void)prev;
+    }
+    /* The highlight started at slot 1 and every candidate is kept. */
+    CHECK(ui_field_highlight(&f) == 0, "field-page: fresh word highlights slot 1");
+    int total = ui_field_total(&f);
+    CHECK(total > 0 && total <= UI_FIELD_CAND,
+          "field-page: total candidates is recorded");
+    (void)0;
+
+    /* #56: LEFT/RIGHT wrap around the candidate list and never commit a word.
+     * No sequence of presses may change the text. */
+    size_t text_len_before = strlen(ui_field_text(&f));
+    const char *start_word = ui_field_word(&f);
+    int start_hi = ui_field_highlight(&f);
+    for (int i = 0; i < 12; i++) {
+        field_key(&f, HAL_KEY_RIGHT, 2000 + (uint32_t)i);
+        CHECK(strlen(ui_field_word(&f)) > 0, "field-page: word stays alive while highlighting");
+        CHECK(strcmp(ui_field_text(&f), ui_field_text(&f)) == 0 && strlen(ui_field_text(&f)) == text_len_before,
+              "field-page: text unchanged by highlight moves");
+    }
+    (void)start_word;
+    /* Wrap: a full lap returns the highlight and the word to the start. */
+    for (int i = 0; i < total; i++) {
+        field_key(&f, HAL_KEY_RIGHT, 4000 + (uint32_t)i);
+    }
+    CHECK(ui_field_highlight(&f) == start_hi, "field-page: wrap-around restores the start highlight");
+    CHECK(strlen(ui_field_text(&f)) == text_len_before, "field-page: text unchanged after a full lap");
+    /* space/OK still commit. */
+    const char *w_before = ui_field_word(&f);
+    field_key(&f, HAL_KEY_DIGIT_0, 6000);
+    CHECK(ui_field_word(&f)[0] == '\0', "field-page: space commits the highlighted word");
+    (void)w_before;
+
+    /* Repeating with the Hebrew dictionary. */
+    size_t hlen = 0;
+    uint8_t *hblob = t9_blob_he(&hlen);
+    CHECK(hblob != NULL, "field-page: hebrew sample blob exists");
+    if (hblob) {
+        t9_dict_t hd;
+        CHECK(t9_dict_open(&hd, hblob, hlen) == T9_DICT_OK,
+              "field-page: hebrew blob opens");
+        if (hd.status == T9_DICT_OK) {
+            t9_t he;
+            t9_reset(&he);
+            t9_set_language(&he, T9_LANG_HEBREW);
+            ui_field_t hf;
+            ui_field_init(&hf, &he, &hd);
+
+            /* Same shape as the latin half, driving the known-good Hebrew
+             * query (shalom = 8536). */
+            for (const char *p = "8536"; *p; p++) {
+                field_key(&hf, (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), 1000);
+                const char *w = ui_field_word(&hf);
+                CHECK(strlen(w) > 0, "field-page-he: word composed after each digit");
+                CHECK(strcmp(w, "8536") != 0, "field-page-he: never raw digits");
+            }
+            CHECK(ui_field_word(&hf)[0] != '\0',
+                  "field-page-he: the last word is composed");
+        }
+    }
+}
+
+void test_field_prefix_and_add(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* 466 has no exact match: every pill is a prefix completion, dimmed,
+     * and the ribbon ends with + ADD (§5.2). */
+    field_type(&f, "466", 1000);
+    CHECK(ui_field_exact_count(&f) == 0, "field: 466 has no exact match");
+    CHECK(ui_field_ncand(&f) > 0, "field: 466 still offers completions");
+    CHECK(!(f.cand[0].flags & T9_CAND_EXACT), "field: 466's first pill is a completion");
+    CHECK(ui_field_pill_count(&f) == 4,
+          "field: 3 completions + ADD fill the ribbon");
+
+    /* Nothing at all: the raw digits are shown and + ADD is the only pill. */
+    ui_field_clear(&f);
+    field_type(&f, "9999", 3000);
+    CHECK(strcmp(ui_field_word(&f), "9999") == 0,
+          "field: an unknown word shows the raw digits");
+    CHECK(ui_field_pill_count(&f) == 1, "field: unknown word -> just + ADD");
+    CHECK(strcmp(ui_field_text(&f), "") == 0,
+          "field: the digits are not committed on their own");
+
+    /* HOLD # on that unknown word: the digits are not letters, so the
+     * spelling starts empty rather than with "9999" in the buffer. */
+    ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 4000);
+    CHECK(ui_field_spelling(&f) && ui_field_word(&f)[0] == '\0',
+          "field: hold # on an unknown word starts spelling from empty");
+}
+
+static int g_lang_toggles;
+
+static void lang_cb_stub(void *user)
+{
+    (void)user;
+    g_lang_toggles++;
+}
+
+void test_field_mode_cycle(void)
+{
+    /* #43: tap # cycles T9 -> ABC -> 123 -> T9; the first step from the
+     * default is still the historical T9 -> ABC one, so every recipe that
+     * presses # once keeps landing on multi-tap. The bar's left label is
+     * the same state. */
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9, "field: starts in T9");
+    CHECK(strcmp(ui_field_mode_label(&f), "T9") == 0,
+          "field: the left label reads T9");
+
+    ui_field_key(&f, HAL_KEY_HASH, 0, 0);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC,
+          "field: tap # from T9 lands on ABC");
+    CHECK(strcmp(ui_field_mode_label(&f), "ABC") == 0,
+          "field: the label follows the mode");
+
+    ui_field_key(&f, HAL_KEY_HASH, 0, 0);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_123,
+          "field: tap # from ABC lands on 123");
+    CHECK(strcmp(ui_field_mode_label(&f), "123") == 0,
+          "field: the label follows the mode again");
+
+    ui_field_key(&f, HAL_KEY_HASH, 0, 0);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9,
+          "field: tap # from 123 lands back on T9");
+    CHECK(strcmp(ui_field_mode_label(&f), "T9") == 0,
+          "field: the label reads T9 again");
+}
+
+void test_field_mode_123(void)
+{
+    /* The 123 face: digits are literal, 0 is a digit (not a space), # is
+     * live, and the label reads 123. */
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    ui_field_set_mode(&f, UI_FIELD_MODE_123);
+
+    field_key(&f, HAL_KEY_DIGIT_1, 100);
+    field_key(&f, HAL_KEY_DIGIT_2, 200);
+    field_key(&f, HAL_KEY_DIGIT_0, 300);   /* 0 is a digit here, not a space */
+    CHECK(strcmp(ui_field_text(&f), "120") == 0,
+          "field: 123-mode digits type literally");
+    CHECK(strcmp(ui_field_mode_label(&f), "123") == 0,
+          "field: the label reads 123");
+
+    CHECK(ui_field_key(&f, HAL_KEY_HASH, 0, 400),
+          "field: # is consumed in 123 mode");
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9,
+          "field: # in 123 mode cycles to T9");
+    CHECK(strcmp(ui_field_text(&f), "120") == 0,
+          "field: the 123-mode digits are kept across the cycle");
+}
+
+void test_field_lang_toggle(void)
+{
+    /* #43: hold # toggles the language through the field's callback — and
+     * ONLY when the word is resolved. An unresolved word keeps hold # = spell. */
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+    g_lang_toggles = 0;
+    ui_field_set_lang_cb(&f, lang_cb_stub, NULL);
+
+    /* A resolved word: hold # fires the callback, spells nothing. */
+    field_type(&f, "4663", 1000);
+    CHECK(ui_field_word(&f)[0] != '\0', "field: 4663 has a word");
+    ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 2000);
+    CHECK(g_lang_toggles == 1, "field: hold # toggles the language");
+    CHECK(!ui_field_spelling(&f),
+          "field: hold # on a resolved word does not spell");
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "field: the word is left as it was");
+
+    /* An unresolved word: hold # spells it (§5.2), the callback stays quiet. */
+    ui_field_clear(&f);
+    field_type(&f, "9999", 1500);
+    ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 2500);
+    CHECK(ui_field_spelling(&f), "field: hold # spells an unresolved word");
+    CHECK(g_lang_toggles == 1,
+          "field: an unresolved word fires the callback not, spelling");
+}
+
+void test_field_multitap(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* ABC: one tap takes the cycle T9 -> ABC, then 7 four times is s —
+     * cycling in place, not four letters. */
+    field_key(&f, HAL_KEY_HASH, 1000);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC, "field: one tap reaches ABC");
+    uint32_t t = 1200;
+    for (int i = 0; i < 4; i++) {
+        field_key(&f, HAL_KEY_DIGIT_7, t);
+        t += 100;
+    }
+    CHECK(strcmp(ui_field_word(&f), "S") == 0,
+          "field: ABC 7777 is S (sentence start, T9-1)");
+    /* A pause longer than the window starts a new letter on the same key. */
+    field_key(&f, HAL_KEY_DIGIT_7, t + UI_FIELD_MT_TIMEOUT_MS + 100);
+    CHECK(strcmp(ui_field_word(&f), "Sp") == 0,
+          "field: a pause starts a new letter (S then p)");
+    field_key(&f, HAL_KEY_DIGIT_0, 9000);
+    CHECK(strcmp(ui_field_text(&f), "Sp ") == 0, "field: ABC space commits");
+
+    /* Back to T9 (ABC -> 123 -> T9: two taps), then hold # on an UNRESOLVED
+     * word spells it — a resolved word is the language toggle now
+     * (test_field_lang_toggle). */
+    field_key(&f, HAL_KEY_HASH, 9400);
+    field_key(&f, HAL_KEY_HASH, 9500);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9, "field: two taps return to T9");
+    ui_field_clear(&f);
+    field_type(&f, "9999", 10000);
+    /* HOLD (not tap): the long press is what arms spelling. */
+    ui_field_key(&f, HAL_KEY_HASH, UI_LONG_PRESS_MS, 10500);
+    CHECK(ui_field_spelling(&f), "field: hold # arms spelling for an unknown word");
+    CHECK(ui_field_word(&f)[0] == '\0',
+          "field: the spelling starts empty, not with the raw digits");
+    CHECK(ui_field_ncand(&f) == 0, "field: the ribbon steps aside while spelling");
+    for (int i = 0; i < 4; i++) {
+        field_key(&f, HAL_KEY_BACK, 11000 + (uint32_t)i * 100);
+    }
+    CHECK(ui_field_word(&f)[0] == '\0' && ui_field_spelling(&f),
+          "field: clearing the letters stays armed for spelling");
+
+    /* shosh: 7777 44 666 7777 44 */
+    const struct { hal_key_t k; int n; } seq[] = {
+        { HAL_KEY_DIGIT_7, 4 }, { HAL_KEY_DIGIT_4, 2 }, { HAL_KEY_DIGIT_6, 3 },
+        { HAL_KEY_DIGIT_7, 4 }, { HAL_KEY_DIGIT_4, 2 },
+    };
+    uint32_t now = 12000;
+    for (size_t i = 0; i < sizeof seq / sizeof seq[0]; i++) {
+        for (int j = 0; j < seq[i].n; j++) {
+            field_key(&f, seq[i].k, now);
+            now += 100;
+        }
+    }
+    CHECK(strcmp(ui_field_word(&f), "Shosh") == 0,
+          "field: spelling types the letters the keypad carries");
+    field_key(&f, HAL_KEY_DIGIT_0, now);
+    CHECK(strcmp(ui_field_text(&f), "Shosh ") == 0,
+          "field: the space commits the spelled word");
+    CHECK(!ui_field_spelling(&f), "field: the space ends the spelling session");
+    bool learned = false;
+    for (int i = 0; i < t9_user_count(&e); i++) {
+        learned = learned || strcmp(e.user[i].word, "shosh") == 0;
+    }
+    CHECK(learned, "field: the spelled word was learned");
+}
+
+void test_field_punct(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+
+    field_type(&f, "4663", 1000);   /* no engine: the raw digits are the word */
+    field_key(&f, HAL_KEY_DIGIT_0, 2000);
+    CHECK(strcmp(ui_field_text(&f), "4663 ") == 0,
+          "field: space after an unknown word commits its digits");
+
+    /* `1` opens the punctuation picker (six options). */
+    field_key(&f, HAL_KEY_DIGIT_1, 3000);
+    CHECK(ui_field_picker_open(&f), "field: 1 opens the punctuation picker");
+    CHECK(f.ncand == 0, "field: the picker is not a candidate list");
+    /* OK inserts exactly the highlighted mark (first one: '.'). */
+    field_key(&f, HAL_KEY_OK, 3100);
+    CHECK(!ui_field_picker_open(&f), "field: OK closes the picker");
+    CHECK(strcmp(ui_field_text(&f), "4663. ") == 0,
+          "field: OK inserts the highlighted mark");
+
+    /* A repeat `1` with the picker open cycles the highlight without
+     * inserting twice. */
+    field_key(&f, HAL_KEY_DIGIT_1, 3200);
+    CHECK(ui_field_picker_open(&f), "field: 1 opens the picker again");
+    CHECK(ui_field_picker_hi(&f) == 0, "field: picker highlight starts at the first mark");
+    field_key(&f, HAL_KEY_DIGIT_1, 3300);
+    CHECK(ui_field_picker_hi(&f) == 1,
+          "field: a repeat 1 cycles the highlight, not the insert");
+    CHECK(strcmp(ui_field_text(&f), "4663. ") == 0,
+          "field: no mark inserted while cycling");
+
+    /* RIGHT then OK inserts the third mark ('?') — picker marks never
+     * replace an earlier mark (the cycle is gone). */
+    field_key(&f, HAL_KEY_RIGHT, 3400);
+    CHECK(ui_field_picker_hi(&f) == 2, "field: RIGHT moves the picker highlight");
+    field_key(&f, HAL_KEY_OK, 3500);
+    CHECK(!ui_field_picker_open(&f), "field: OK closes the picker after the move");
+    CHECK(strcmp(ui_field_text(&f), "4663.? ") == 0,
+          "field: OK inserts the highlighted mark");
+
+    /* Any other key closes the picker and acts normally. */
+    field_key(&f, HAL_KEY_DIGIT_1, 3600);
+    CHECK(ui_field_picker_open(&f), "field: 1 opens the picker again");
+    field_key(&f, HAL_KEY_DIGIT_2, 3700);
+    CHECK(!ui_field_picker_open(&f), "field: another key closes the picker");
+}
+
+
+/* ------------------------------------------------------------------ */
+/* ui_capture — the hold / release / double-press gestures (#25)       */
+/* ------------------------------------------------------------------ */
+
+void test_capture(void)
+{
+    ui_capture_t c;
+    ui_capture_reset(&c);
+    CHECK(c.state == UI_CAP_IDLE, "capture: a fresh control is idle");
+    CHECK(!ui_capture_up(&c, 10), "capture: a stray release does nothing");
+
+    /* Hold, release: the capture stopped, but the double-press window keeps
+     * the result back until it closes. */
+    CHECK(!ui_capture_down(&c, 1000), "capture: a press starts, never delivers");
+    CHECK(ui_capture_running(&c), "capture: a press is recording");
+    CHECK(!ui_capture_up(&c, 1600), "capture: release is provisional");
+    CHECK(c.state == UI_CAP_AWAITING, "capture: release opens the double window");
+    CHECK(ui_capture_secs(&c, 1600) == 0, "capture: 600 ms is 0 whole seconds");
+    CHECK(!ui_capture_tick(&c, 1900), "capture: the window is not closed yet");
+    CHECK(ui_capture_tick(&c, 1950), "capture: the window closes and delivers");
+    CHECK(c.state == UI_CAP_IDLE, "capture: a delivered capture is idle");
+    CHECK(c.end_ms == 1600, "capture: the length is where the press let go");
+
+    /* Double-press: release, press again inside the window -> LOCKS. The
+     * locking press's own release must not stop it. */
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    ui_capture_up(&c, 1200);
+    CHECK(!ui_capture_down(&c, 1300), "capture: the second press is a lock");
+    CHECK(ui_capture_locked(&c), "capture: it is locked");
+    CHECK(!ui_capture_up(&c, 1400), "capture: the locking press's release is swallowed");
+    CHECK(ui_capture_running(&c), "capture: locked and still running");
+    CHECK(!ui_capture_tick(&c, 5000), "capture: a locked capture never times out");
+    CHECK(ui_capture_down(&c, 5100), "capture: a single press stops a locked capture");
+    CHECK(!ui_capture_running(&c), "capture: stopped");
+    CHECK(!ui_capture_up(&c, 5150), "capture: its release is inert");
+
+    /* A second press while the first is STILL down also locks (a keypad that
+     * reports a re-press without a release must not end the capture). */
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    ui_capture_down(&c, 1100);
+    CHECK(ui_capture_locked(&c), "capture: a re-press during the hold locks");
+    CHECK(!ui_capture_up(&c, 1200), "capture: its release is swallowed");
+
+    /* Touch: lifting stops at once (touch locks by swiping up, not by a
+     * double tap), and the swipe-lock survives the finger leaving. */
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    CHECK(ui_capture_lift(&c, 2400), "capture: a lifted finger delivers at once");
+    CHECK(ui_capture_secs(&c, 2400) == 1, "capture: 1.4 s is one second");
+
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    ui_capture_lock(&c);
+    CHECK(ui_capture_locked(&c), "capture: swipe-up locks the touch capture");
+    CHECK(!ui_capture_lift(&c, 1500), "capture: the locking finger's lift is swallowed");
+    CHECK(ui_capture_running(&c), "capture: locked after the finger left");
+    CHECK(ui_capture_down(&c, 1700), "capture: a tap stops the locked capture");
+    CHECK(!ui_capture_lift(&c, 1750), "capture: and the tap's lift is inert");
+}
+
+/* The duration a locked note carries (#42): the whole recording, counted
+ * from the PRESS, not from the lock and not from the moment the finger left
+ * the tile. The old wiring treated LVGL's PRESS_LOST as a release, so a slide
+ * up delivered a 0-second note the instant the tile lost the press. */
+void test_capture_lock_duration(void)
+{
+    ui_capture_t c;
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 2000);                     /* finger down: recording   */
+    CHECK(ui_capture_secs(&c, 3600) == 1, "capture: a live note counts from the press");
+    ui_capture_lock(&c);                           /* slide up: lock           */
+    CHECK(ui_capture_locked(&c), "capture: the slide locked it");
+    CHECK(!ui_capture_lift(&c, 3700), "capture: the locking finger's lift is swallowed");
+    CHECK(ui_capture_secs(&c, 7400) == 5, "capture: a locked note keeps counting");
+    CHECK(ui_capture_down(&c, 7500), "capture: the stop press delivers");
+    CHECK(ui_capture_secs(&c, 7500) == 5, "capture: the note carries the whole recording");
+    CHECK(!ui_capture_running(&c), "capture: stopped");
+
+    /* A lock with nothing to lock must not invent a capture. */
+    ui_capture_reset(&c);
+    ui_capture_lock(&c);
+    CHECK(!ui_capture_running(&c), "capture: locking an idle control does nothing");
+    CHECK(ui_capture_secs(&c, 9000) == 0, "capture: and it has no length");
+
+    /* The slide threshold is the UI's, not the state machine's, but the state
+     * machine must never end a capture on a lock: locking twice is inert. */
+    ui_capture_reset(&c);
+    ui_capture_down(&c, 1000);
+    ui_capture_lock(&c);
+    ui_capture_lock(&c);
+    CHECK(ui_capture_locked(&c) && ui_capture_running(&c),
+          "capture: a second lock neither unlocks nor stops");
+    CHECK(ui_capture_secs(&c, 3000) == 2, "capture: and the length is still the press's");
+}
+
+
+/* ------------------------------------------------------------------ */
+/* model/compose — the outbound half of the seam (#25)                 */
+/* ------------------------------------------------------------------ */
+
+static int g_fake_send_ok = 0;
+static int g_fake_send_n = 0;
+
+static int fake_send(const char *chat_id, const char *text,
+                     char *out_id, size_t n)
+{
+    (void)chat_id;
+    (void)text;
+    g_fake_send_n++;
+    if (!g_fake_send_ok) {
+        return -1;
+    }
+    snprintf(out_id, n, "srv-%d", g_fake_send_n);
+    return 0;
+}
+
+/* Faked send for the compose path (below). */
+static const tr_ops_t fake_ops = {
+    .name = "fake",
+    .send = fake_send,
+};
+
+/* MSG-6: a rejected send renders FAILED with the text intact, and no later
+ * ack can touch it (the retry is a NEW message). */
+void test_msg6_failed_send(void)
+{
+    test_sync_reset();
+    tr_event_t chat = ev_chat("1@c.us", "Sam");
+    sync_apply(&chat);
+    chat_uid_t cid = model_chat_uid_by_id("1@c.us");
+
+    int fake_ok_saved = g_fake_send_ok;
+    int fake_n_saved = g_fake_send_n;
+    g_fake_send_ok = 0;               /* the transport refuses */
+    tr_set_ops(&fake_ops);
+    char id[UI_MSG_ID_LEN];
+    int rc = compose_send(cid, "important text", id, sizeof id);
+    tr_set_ops(NULL);
+    g_fake_send_ok = fake_ok_saved;
+    g_fake_send_n = fake_n_saved;
+
+    CHECK(rc != 0, "msg6: the refused send reports failure");
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(cid, &msgs) == 0 && msgs.count == 1,
+          "msg6: the failed send is kept, not dropped");
+    CHECK(strcmp(msgs.msgs[0].body, "important text") == 0,
+          "msg6: the text is intact (losing it would be the real bug)");
+    CHECK(msgs.msgs[0].mine && msgs.msgs[0].ack == UI_MSG_ACK_FAILED,
+          "msg6: the bubble is FAILED (the ! mark)");
+    CHECK(model_messages_ack(cid, id, UI_MSG_ACK_READ) == 0,
+          "msg6: a late ack never applies to a FAILED message");
+    ui_chat_messages_load(cid, &msgs);
+    CHECK(msgs.msgs[0].ack == UI_MSG_ACK_FAILED,
+          "msg6: FAILED stands");
+
+    test_sync_reset();
+}
+
+
+/* Fix 2: the most recently ACTIVE chat (send or receive) moves to the top
+ * of the list, immediately — the physical order of the live store IS the
+ * display order (the chat, its id, its SMS flag and its per-chat message
+ * slot all move together). Ties (two messages in the same second, different
+ * chats) keep the most recently touched first, so no "newest second wins"
+ * heuristic is needed — the physical move is the tie-break. */
+/* The send below is stamped with ui_msg_now(); freeze the clock between
+ * c5's 09:30 receive and the 10:00 tie so "a sent chat moves to the top"
+ * is deterministic whatever wall-clock time the suite runs at. */
+static uint32_t g_recent_clock = 0;
+static uint32_t recent_clock_fn(void) { return g_recent_clock; }
+
+void test_chats_recent_first(void)
+{
+    test_sync_reset();
+    g_recent_clock = ui_msg_ts_from_local(0, 9, 45);
+    ui_msg_set_clock(recent_clock_fn);
+
+    /* Nine chats in arrival order (arrival i == chat i+1). */
+    for (int i = 0; i < 9; i++) {
+        char id[16], nm[32];
+        snprintf(id, sizeof id, "c%d", i + 1);
+        snprintf(nm, sizeof nm, "Chat-%d", i + 1);
+        tr_event_t ce = ev_chat(id, nm);
+        sync_apply(&ce);
+    }
+    ui_chat_list_t list;
+    CHECK(model_chats_snapshot(&list) == 0 && list.count == 9,
+          "recent: nine chats created");
+    CHECK(strcmp(list.chats[0].name, "Chat-1") == 0 &&
+          strcmp(list.chats[8].name, "Chat-9") == 0,
+          "recent: arrival order — Chat-1 first, Chat-9 last");
+
+    /* 1) A receive in chat #5 (index 4) moves it to the top. */
+    tr_event_t rx = ev_msg("recv-5", "c5", "hello",
+                           ui_msg_ts_from_local(0, 9, 30), false, true);
+    sync_apply(&rx);
+    CHECK(model_chats_snapshot(&list) == 0 &&
+          list.count == 9 &&
+          strcmp(list.chats[0].name, "Chat-5") == 0,
+          "recent: a received chat moves to the top");
+    {
+        chat_uid_t i5 = model_chat_uid_by_id("c5");
+        CHECK(i5 != DP_CHAT_UID_NONE, "recent: id lookup follows the move");
+        ui_chat_msgs_t m5;
+        CHECK(ui_chat_messages_load(i5, &m5) == 0 && m5.count == 1 &&
+              strcmp(m5.msgs[0].id, "recv-5") == 0,
+              "recent: the moved slot carries the message");
+    }
+
+    /* 2) A successful local send in chat #9 moves it to the top. — go
+          through compose_send(3) with the fake transport (the accepted-send
+          path, exactly what the UI takes). Fake state is saved and
+          restored so the compose tests keep their own expectations. */
+    int fake_ok_saved = g_fake_send_ok;
+    int fake_n_saved = g_fake_send_n;
+    g_fake_send_ok = 1;
+    tr_set_ops(&fake_ops);
+    chat_uid_t i9 = model_chat_uid_by_id("c9");
+    CHECK(i9 != DP_CHAT_UID_NONE, "recent: Chat-9 resolved, not yet on top");
+    char id9[UI_MSG_ID_LEN];
+    CHECK(compose_send(i9, "sent from here", id9, sizeof id9) == 0,
+          "recent: Chat-9 sends");
+    tr_set_ops(NULL);
+    CHECK(model_chats_snapshot(&list) == 0 &&
+          list.count == 9 &&
+          strcmp(list.chats[0].name, "Chat-9") == 0,
+          "recent: a sent chat moves to the top");
+    {
+        chat_uid_t i9b = model_chat_uid_by_id("c9");
+        CHECK(i9b != DP_CHAT_UID_NONE, "recent: id lookup follows the second move");
+        ui_chat_msgs_t m9;
+        CHECK(ui_chat_messages_load(i9b, &m9) == 0 && m9.count == 1 &&
+              strcmp(m9.msgs[0].body, "sent from here") == 0 && m9.msgs[0].mine,
+              "recent: the sent bubble followed the chat to the top");
+    }
+
+    /* 3) Two messages in the same second, different chats: the later one
+          wins (the physical move is the tie-break). */
+    tr_event_t t1 = ev_msg("tie-1", "c2", "first send",
+                           ui_msg_ts_from_local(0, 10, 0), true, true);
+    tr_event_t t2 = ev_msg("tie-2", "c3", "second send",
+                           ui_msg_ts_from_local(0, 10, 0), true, true);
+    sync_apply(&t1);
+    sync_apply(&t2);
+    CHECK(model_chats_snapshot(&list) == 0 &&
+          list.count == 9 &&
+          strcmp(list.chats[0].name, "Chat-3") == 0 &&
+          strcmp(list.chats[1].name, "Chat-2") == 0,
+          "recent: same-second ties — later send wins");
+
+    ui_msg_set_clock(NULL);
+    tr_set_ops(NULL);
+    g_fake_send_ok = fake_ok_saved;
+    g_fake_send_n = fake_n_saved;
+    test_sync_reset();
+}
+
+void test_compose(void)
+{
+    tr_set_ops(&fake_ops);
+
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    chat_uid_t idx = model_chat_upsert("fx1", "Amit", false, false);
+    CHECK(idx != DP_CHAT_UID_NONE, "compose: the chat exists");
+
+    /* Queue accepted: the bubble is PENDING under the transport's id. */
+    g_fake_send_ok = 1;
+    char id[UI_MSG_ID_LEN];
+    CHECK(compose_send(idx, "hello", id, sizeof id) == 0,
+          "compose: an accepted send returns 0");
+    ui_chat_msgs_t msgs;
+    CHECK(ui_chat_messages_load(idx, &msgs) == 0 && msgs.count == 1,
+          "compose: the message is in the thread");
+    CHECK(msgs.msgs[0].mine && msgs.msgs[0].ack == UI_MSG_ACK_PENDING,
+          "compose: it is ours and PENDING");
+    CHECK(strcmp(msgs.msgs[0].body, "hello") == 0, "compose: the body is the text");
+    CHECK(strcmp(id, "srv-1") == 0, "compose: the caller gets the id back");
+    CHECK(strcmp(msgs.msgs[0].id, "srv-1") == 0, "compose: stored under that id");
+
+    /* A backend that echoes our own message back must not duplicate it: the
+     * id was registered through sync, exactly like an inbound message. */
+    tr_event_t echo;
+    memset(&echo, 0, sizeof echo);
+    echo.kind = TR_EV_MESSAGE;
+    snprintf(echo.chat_id, sizeof echo.chat_id, "fx1");
+    snprintf(echo.msg_id, sizeof echo.msg_id, "srv-1");
+    snprintf(echo.body, sizeof echo.body, "hello");
+    echo.mine = true;
+    echo.ack = UI_MSG_ACK_PENDING;
+    sync_apply(&echo);
+    CHECK(ui_chat_messages_load(idx, &msgs) == 0 && msgs.count == 1,
+          "compose: an echoed send is deduped, not doubled");
+
+    /* A refused send keeps the text and marks the bubble: losing what the
+     * user wrote is the one unacceptable outcome. */
+    g_fake_send_ok = 0;
+    CHECK(compose_send(idx, "again", NULL, 0) < 0,
+          "compose: a refused send reports the failure");
+    CHECK(ui_chat_messages_load(idx, &msgs) == 0 && msgs.count == 2,
+          "compose: the refused text is kept in the thread");
+    CHECK(msgs.msgs[1].ack == UI_MSG_ACK_FAILED,
+          "compose: and marked failed");
+    CHECK(strcmp(msgs.msgs[1].body, "again") == 0, "compose: the text is intact");
+
+    /* Blank text never reaches the transport. */
+    int before = g_fake_send_n;
+    CHECK(compose_send(idx, "   ", NULL, 0) < 0, "compose: blanks are refused");
+    CHECK(g_fake_send_n == before, "compose: and never hit the transport");
+
+    /* A voice note: a local bubble with its length, nothing to deliver. */
+    CHECK(compose_send_voice(idx, 4, NULL, 0) == 0, "compose: a voice note lands");
+    CHECK(ui_chat_messages_load(idx, &msgs) == 0 && msgs.count == 3,
+          "compose: it is a message of its own");
+    CHECK(strcmp(msgs.msgs[2].body, "Voice note (4s)") == 0,
+          "compose: with its length");
+    CHECK(msgs.msgs[2].ack == UI_MSG_ACK_LOCAL,
+          "compose: and no delivery state");
+
+    /* A chat with no live id (the JSON fallback) still keeps the text. */
+    model_messages_reset();
+    CHECK(compose_send(5, "offline", NULL, 0) < 0,
+          "compose: a chat with no peer cannot send");
+    CHECK(ui_chat_messages_load(5, &msgs) == 0 && msgs.count == 1 &&
+          msgs.msgs[0].ack == UI_MSG_ACK_FAILED,
+          "compose: but its text is still in that chat's slot");
+
+    tr_set_ops(NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* ui_field_take_text / ui_field_insert (#25's send and STT paths)     */
+/* ------------------------------------------------------------------ */
+
+void test_field_take_insert(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    if (!blob || t9_dict_open(&d, blob, len) != T9_DICT_OK) {
+        CHECK(false, "field take: sample dictionary available");
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* A half-typed last word IS part of the message. */
+    field_type(&f, "4663", 1000);
+    char buf[UI_FIELD_TEXT_MAX + 1];
+    ui_field_take_text(&f, buf, sizeof buf);
+    CHECK(strcmp(buf, "Good") == 0,
+          "field take: the composing word is included (capitalised, T9-1)");
+    CHECK(strcmp(ui_field_text(&f), "Good") == 0,
+          "field take: and committed without its trailing space");
+    ui_field_take_text(&f, buf, sizeof buf);
+    CHECK(strcmp(buf, "Good") == 0, "field take: no trailing space in a message");
+
+    /* A typing log with trailing spaces is trimmed. */
+    field_key(&f, HAL_KEY_DIGIT_0, 1100);
+    ui_field_take_text(&f, buf, sizeof buf);
+    CHECK(strcmp(buf, "Good") == 0, "field take: trailing spaces trimmed");
+
+    /* Insert = the dictation path: space-separated, bounded, no crash. */
+    ui_field_clear(&f);
+    ui_field_insert(&f, "hello");
+    CHECK(strcmp(ui_field_text(&f), "hello") == 0, "field insert: into an empty line");
+    ui_field_insert(&f, "world");
+    CHECK(strcmp(ui_field_text(&f), "hello world") == 0,
+          "field insert: space-separated");
+    ui_field_insert(&f, "");
+    CHECK(strcmp(ui_field_text(&f), "hello world") == 0,
+          "field insert: an empty transcript changes nothing");
+
+    char big[UI_FIELD_TEXT_MAX + 64];
+    memset(big, 'a', sizeof big - 1);
+    big[sizeof big - 1] = '\0';
+    ui_field_clear(&f);
+    ui_field_insert(&f, big);
+    CHECK((int)strlen(ui_field_text(&f)) <= UI_FIELD_TEXT_MAX,
+          "field insert: never overflows the buffer");
+}
+
+/* ------------------------------------------------------------------ */
+/* model_search_match — the matcher every search box shares (#29, #22):*/
+/* folded substring, ASCII case and Hebrew final forms.                */
+/* ------------------------------------------------------------------ */
+
+void test_search(void)
+{
+    CHECK(model_search_match("Book Club", "book"), "search: ascii lowercase hit");
+    CHECK(model_search_match("Book Club", "BOO"), "search: ascii case folded");
+    CHECK(model_search_match("Book Club", "ok c"), "search: mid-string hit");
+    CHECK(!model_search_match("Book Club", "zzz"), "search: a miss is a miss");
+    CHECK(model_search_match("Family", ""), "search: empty query matches all");
+    CHECK(model_search_match("Family", NULL), "search: NULL query matches all");
+    CHECK(!model_search_match(NULL, "x"), "search: NULL text cannot match");
+    CHECK(model_search_match(NULL, ""), "search: NULL text, no query");
+    CHECK(model_search_match("Book Club", "  boo "), "search: query spaces trimmed");
+    CHECK(model_search_match("Netanel", "net"), "search: prefix hit");
+    /* Hebrew: shalom ending in a FINAL mem matches a query written with the
+     * regular mem — the fold is what makes a typed name find its row. */
+    CHECK(model_search_match("\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d",
+                             "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9e"),
+          "search: hebrew final mem folded");
+    CHECK(!model_search_match("\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d",
+                              "\xd7\xa9\xd7\x9c\xd7\x94"),
+          "search: hebrew miss");
+}
+
+/* ------------------------------------------------------------------ */
+/* The numeric field mode and the dial matcher (#22).                 */
+/* The dial's number line is the shared editor in NUM mode: digits stay */
+/* digits, no ribbon, no learning; the matcher ranks by number and by  */
+/* the name's T9 key.                                                  */
+/* ------------------------------------------------------------------ */
+
+/* #48: the box grows a line at a time and stops at the cap. */
+void test_field_rows_cap(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+
+    /* One line: a short message. */
+    ui_field_insert(&f, "hello");
+    CHECK(ui_field_rows(&f) == 1, "field-rows: short text is one line");
+
+    /* Four lines at the fixed chars-per-line estimate: no cap yet. */
+    char buf[300];
+    int n = 0;
+    while (n < 4 * UI_FIELD_CHARS_PER_LINE - 2 && n < (int)sizeof buf - 1) {
+        buf[n++] = 'a';
+    }
+    buf[n] = '\0';
+    ui_field_clear(&f);
+    ui_field_insert(&f, buf);
+    CHECK(ui_field_rows(&f) == 4, "field-rows: 4 lines, no cap yet");
+
+    /* Over the cap: rows stops at UI_FIELD_MAX_ROWS. */
+    int n2 = 0;
+    while (n2 < UI_FIELD_TEXT_MAX) {
+        buf[n2] = 'b';
+        n2++;
+    }
+    buf[n2] = '\0';
+    ui_field_clear(&f);
+    ui_field_insert(&f, buf);
+    CHECK(ui_field_rows(&f) == UI_FIELD_MAX_ROWS, "field-rows: rows stop at the cap");
+}
+
+/* #55: with no word composing, LEFT/RIGHT move the caret; with a word
+ * composing, LEFT/RIGHT move the highlight until it runs out of travel —
+ * then the press commits the word and moves the caret once. */
+void test_field_caret_insert(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    /* Literal mode: the digit inserts itself, no T9 composing word. */
+    ui_field_set_mode(&f, UI_FIELD_MODE_123);
+
+    /* Commit text directly: "ab" with the caret between a and b. */
+    memcpy(f.text, "ab", 3);
+    f.len = 2;
+    f.caret_idx = 1;
+    f.rows = 1;
+    ui_field_set_caret(&f, 1);
+
+    /* LEFT alone: caret 1 -> 0 (nothing to the left). */
+    field_key(&f, HAL_KEY_LEFT, 100);
+    CHECK(ui_field_caret(&f) == 0, "field-caret: LEFT to the start");
+    /* A digit inserts at the caret (not at the end). */
+    field_key(&f, HAL_KEY_DIGIT_7, 200);
+    CHECK(strcmp(ui_field_text(&f), "7ab") == 0,
+          "field-caret: a digit inserts at the caret");
+    CHECK(ui_field_caret(&f) == 1, "field-caret: caret advanced past the digit");
+
+    /* RIGHT: caret moves to the end of "7ab". */
+    field_key(&f, HAL_KEY_RIGHT, 300);
+    field_key(&f, HAL_KEY_RIGHT, 310);
+    field_key(&f, HAL_KEY_RIGHT, 320);
+    CHECK(ui_field_caret(&f) == 3, "field-caret: RIGHT at the end does nothing");
+
+    /* #56: arrows never commit a word — a raw-digit word stays alive and the
+     * text is unchanged across any sequence of presses (wrap-around). */
+    ui_field_t f2;
+    ui_field_init(&f2, NULL, NULL);
+    memcpy(f2.text, "xy", 3);
+    f2.len = 2;
+    f2.caret_idx = 2;
+    f2.rows = 1;
+    CHECK(field_key(&f2, HAL_KEY_DIGIT_9, 100), "field-caret: 9 opens a composing word");
+    CHECK(strcmp(ui_field_word(&f2), "9") == 0,
+          "field-caret: the word composes from raw digits");
+    size_t before = strlen(ui_field_text(&f2));
+    for (int i = 0; i < 12; i++) {
+        field_key(&f2, HAL_KEY_LEFT, 200 + (uint32_t)i);
+        field_key(&f2, HAL_KEY_RIGHT, 300 + (uint32_t)i);
+    }
+    CHECK(strlen(ui_field_text(&f2)) == before,
+          "field-caret: no arrow press changes the text");
+    CHECK(ui_field_word(&f2)[0] != '\0',
+          "field-caret: the word stays alive through arrow presses");
+    field_key(&f2, HAL_KEY_DIGIT_0, 600);
+    CHECK(ui_field_word(&f2)[0] == '\0',
+          "field-caret: space commits the word");
+    CHECK(strcmp(ui_field_text(&f2), "xy9 ") == 0,
+          "field-caret: the committed word lands in the text");
+}
+
+/* #48: the punctuation picker is six options; a second 1 with the picker
+ * open cycles the highlight instead of inserting. */
+void test_field_picker_cycle(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    field_key(&f, HAL_KEY_DIGIT_1, 100);
+    CHECK(ui_field_picker_open(&f), "field-picker: 1 opens the picker");
+    for (int i = 0; i < UI_FIELD_PUNCT_N; i++) {
+        CHECK(f.picker_hi == (i % UI_FIELD_PUNCT_N),
+              "field-picker: highlight wraps through the table");
+        field_key(&f, HAL_KEY_DIGIT_1, 200 + (uint32_t)i);
+    }
+    CHECK(ui_field_text(&f)[0] == '\0', "field-picker: no mark inserted while cycling");
+}
+
+/* #48: tapping a picker cap inserts the tapped mark (via the picker API),
+ * and OK inserts the highlighted mark and closes the picker. */
+void test_field_picker_commit(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    field_key(&f, HAL_KEY_DIGIT_2, 100);     /* ABC letters cycle; one tap */
+    field_key(&f, HAL_KEY_DIGIT_3, 300);
+    /* Picker: open, then commit the highlighted mark with OK. */
+    field_key(&f, HAL_KEY_DIGIT_1, 400);
+    CHECK(ui_field_picker_open(&f), "field-picker-commit: 1 opens the picker");
+    field_key(&f, HAL_KEY_OK, 500);
+    CHECK(!ui_field_picker_open(&f), "field-picker-commit: OK closes the picker");
+    /* The mark landed at the caret (end of text, with its trailing space). */
+    const char *t = ui_field_text(&f);
+    size_t n = strlen(t);
+    CHECK(n >= 1 && (t[n - 2] == '.' || t[n - 2] == ',' || t[n - 2] == '?' ||
+                     t[n - 2] == '!' || t[n - 2] == '\'' || t[n - 2] == '-'),
+          "field-picker-commit: OK inserts a punctuation mark");
+    /* Picker API as well: open, tap cap 2 (?), assert the mark lands. */
+    ui_field_t f2;
+    ui_field_init(&f2, NULL, NULL);
+    field_key(&f2, HAL_KEY_DIGIT_2, 100);
+    field_key(&f2, HAL_KEY_DIGIT_1, 200);
+    ui_field_picker_tap(&f2, 2);   /* the '?' cap */
+    const char *t2 = ui_field_text(&f2);
+    size_t n2 = strlen(t2);
+    CHECK(n2 >= 2 && t2[n2 - 2] == '?',
+          "field-picker-commit: cap 2 inserts '?'");
+}
+
+/* Audit 2026-11-30 #9: OK on an open punctuation picker over an EMPTY field
+ * used to start a voice note — ui_compose_key_down() matched
+ * `OK && field_empty()` before the picker was consulted, so the release was
+ * swallowed by g_mic_ok and ui_field_key() never saw the OK. The picker is a
+ * modal choice: it must consume OK first, then the voice-note path, then the
+ * field. Driven through the compose seam (the existing field test drives
+ * ui_field_key() directly and never reaches the mic branch). */
+/* View-level tests, so they run in the plain build only: the full-app boot
+ * exercises LVGL's text layout cache, which trips the instrumented runtime
+ * (a vendored misaligned-address report in vendor/src/misc/cache — the same
+ * report the asan desktop shots tolerate by grep). The pure unit tests above
+ * still run under the sanitizers. */
+static int g_shell_up = 0;   /* one full-app boot for the compose tests */
+void test_shell_ensure_init(void)
+{
+    if (!g_shell_up) {
+        g_shell_up = 1;
+        ui_geometry_set(320, 480);
+        hal_display_init();
+        ui_shell_init();   /* fonts + display for the compose view */
+    }
+}
+
+/* F7: the load harness (test/test_load_harness.c) boots the shell
+ * through this seam so the g_shell_up guard stays here, and runs as its
+ * own binary mode: `./build-host/test-host load-harness`. */
+void lh_shell_ensure_init(void) { test_shell_ensure_init(); }
+int load_harness_run(void);
+
+/* Build a thread of `n` messages in the live store for chat "1@c.us" —
+ * enough messages to overflow the conversation viewport, so the thread
+ * actually scrolls. Caller resets and opens the page. Hoisted above the
+ * ASAN-exclusion block: the F5c degradation-contract tests are not
+ * ASAN-excluded and seed their threads with this helper. */
+static void nav_fill_thread(int n)
+{
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    hal_notify_clear_log();
+    tr_event_t c = ev_chat("1@c.us", "Sam");
+    sync_apply(&c);
+    for (int i = 0; i < n; i++) {
+        char id[16], body[32];
+        snprintf(id, sizeof id, "nav-%d", i);
+        snprintf(body, sizeof body, "message number %d", i);
+        tr_event_t e = ev_msg(id, "1@c.us", body,
+                              ui_msg_ts_from_local(0, 9, i), false, true);
+        sync_apply(&e);
+    }
+}
+
+#if !__has_feature(address_sanitizer)
+
+/* Phase 1 / F2: lazy page construction + row/widget pooling (work items 3
+ * and 4). The shell boots with CHATLIST + HOME only; every other page builds
+ * on first ui_shell_show_screen() and caches its root. Once a list page's row
+ * slots are populated, a second rebuild_rows() (via ui_list_refresh) and
+ * repeated category/selection/refresh passes that do not grow the item count
+ * perform zero allocations (dp_mem_frame_allocs() unchanged); the pooled
+ * bubbles of ui_chat_view.c get the same assertion. */
+void test_restructure_zero_frame_allocs(void)
+{
+    test_shell_ensure_init();
+
+    int boot_pages = ui_shell_built_page_count();
+    uint32_t boot_lvgl = dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_LVGL);
+    CHECK(boot_pages <= 3,
+          "restructure: boot builds <= 3 pages (lazy page construction)");
+    CHECK(boot_lvgl <= 184320,
+          "restructure: LVGL live at boot <= 180 KB");
+
+    ui_shell_request_screen(UI_SCREEN_CHATLIST);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST,
+          "restructure: the chatlist page is on top");
+
+    list_page_t *p = ui_messaging_page();
+    CHECK(p != NULL, "restructure: chatlist page handle");
+
+    /* First refresh on the catch-all slice populates the pooled row slots up
+     * to the maximum row count; the second rebuild_rows() on the same page
+     * must leave dp_mem_frame_allocs() unchanged. */
+    ui_list_refresh(p);
+    uint32_t before_second = dp_mem_frame_allocs();
+    ui_list_refresh(p);
+    uint32_t after_second = dp_mem_frame_allocs();
+    CHECK(after_second == before_second,
+          "restructure: second rebuild_rows() leaves dp_mem_frame_allocs() unchanged");
+
+    /* Warm the category strip once so tiny_ttf's 128-slot glyph cache holds
+     * every banner/row glyph before measuring steady-state rebuilds. */
+    for (int c = 0; c < ui_messaging_cell_count(); c++) {
+        ui_messaging_cycle_cat(1);
+    }
+
+    /* Reset once and run 50 refreshes, category switches (rewriting text,
+     * badges, icons, titles and hidden flags in place), and selection moves
+     * with no per-iteration reset: total allocations across all 50 passes
+     * must be zero. */
+    dp_mem_reset_frame_allocs();
+    for (int i = 0; i < 50; i++) {
+        ui_list_refresh(p);
+        ui_messaging_cycle_cat(1);
+        ui_list_move_sel(p, (i % 2) ? -1 : 1);
+        ui_list_refresh(p);
+    }
+    uint32_t loop_allocs = dp_mem_frame_allocs();
+    printf("test_restructure_zero_frame_allocs: boot_pages=%d, lvgl_boot_kb=%u, "
+           "second_rebuild_delta=%u, loop50_allocs=%u\n",
+           boot_pages, (unsigned)(boot_lvgl / 1024),
+           (unsigned)(after_second - before_second), (unsigned)loop_allocs);
+    CHECK(loop_allocs == 0,
+          "restructure: 0 allocations across 50 pooled list rebuild/cycle passes");
+
+    /* Bubble pooling: open a conversation, then 50 rounds of transport
+     * events (TR_EV_MESSAGE a fresh message each pass, TR_EV_ACK an
+     * advance on the previous one) followed by ui_chatview_refresh() — the
+     * exact re-read path the shell takes on sync events. Every round must
+     * perform zero allocations: the 24 pre-built bubble slots are rebound
+     * in place. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    tr_event_t ce = ev_chat("c1", "Sam");
+    snprintf(ce.last, sizeof ce.last, "hi");
+    snprintf(ce.time, sizeof ce.time, "20:00");
+    sync_apply(&ce);
+    chat_uid_t cid = model_chat_uid_by_id("c1");
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_chatview_open(cid, "Sam");
+    dp_mem_reset_frame_allocs();
+    int msg_n = 0;
+    for (int i = 0; i < 50; i++) {
+        if (i % 2 == 0) {
+            char id[16], body[40];
+            snprintf(id, sizeof id, "m%d", msg_n);
+            snprintf(body, sizeof body, "ping %d", i);
+            tr_event_t e = ev_msg(id, "c1", body,
+                                 ui_msg_ts_from_local(0, 20, 30),
+                                 (i % 4 == 0), true);
+            sync_apply(&e);
+            msg_n++;
+        } else {
+            char id[16];
+            snprintf(id, sizeof id, "m%d", msg_n - 1);
+            tr_event_t a;
+            memset(&a, 0, sizeof a);
+            a.kind = TR_EV_ACK;
+            snprintf(a.chat_id, sizeof a.chat_id, "c1");
+            snprintf(a.msg_id, sizeof a.msg_id, "%s", id);
+            a.ack = UI_MSG_ACK_READ;
+            sync_apply(&a);
+        }
+        ui_chatview_refresh();
+    }
+    uint32_t bubble_allocs = dp_mem_frame_allocs();
+    printf("test_restructure_zero_frame_allocs: bubble_refresh_allocs=%u\n",
+           (unsigned)bubble_allocs);
+    CHECK(bubble_allocs == 0,
+          "restructure: 0 allocations across 50 pooled chatview refreshes");
+
+    /* Restore the clean world for subsequent tests (the list test above
+     * ran on its own chain). */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    while (ui_list_cat(p) != 0) {
+        ui_messaging_cycle_cat(1);
+    }
+}
+
+/* M22: the chat list must not truncate at the 33-row physical pool, and
+ * n_items must not wrap at 256. Seed 300 chats, refill the list, and select
+ * an item far beyond the row pool: the renderer virtualizes a scroll window
+ * (win_start), so the selection lands and ui_list_sel reports the item index
+ * — proof the count is 16-bit and the window follows the selection. Before
+ * the fix n_items was uint8_t (300 wrapped to 44) and ui_list_build clamped
+ * it to MENU_MAX_ITEMS (33), so select(250) was a no-op. */
+void test_m22_chat_list_virtualizes(void)
+{
+    test_shell_ensure_init();
+
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    for (int i = 0; i < 300; i++) {
+        char id[32], name[32];
+        snprintf(id, sizeof id, "m22_%03d@c.us", i);
+        snprintf(name, sizeof name, "M22 %03d", i);
+        tr_event_t ce = ev_chat(id, name);
+        sync_apply(&ce);
+    }
+
+    ui_shell_request_screen(UI_SCREEN_CHATLIST);
+    ui_shell_run_iteration();
+    list_page_t *p = ui_messaging_page();
+    CHECK(p != NULL, "m22: chatlist page handle");
+
+    if (p) {
+        /* Land on the catch-all cell so the slice holds all 300 chats. */
+        while (ui_list_cat(p) != 0) {
+            ui_messaging_cycle_cat(1);
+        }
+        ui_messaging_refresh();   /* refill the rows from the 300-chat model */
+
+        /* Select an item far beyond MENU_MAX_ITEMS (33) and beyond the old
+         * uint8_t wrap point (256). If n_items were clamped to 33 or wrapped
+         * to 44, this select would be a no-op. */
+        ui_list_select(p, 250);
+        CHECK(ui_list_sel(p) == 250,
+              "m22: selection lands beyond the 33-row pool (virtualized window)");
+
+        /* The window must follow to the far end and back, staying legal. */
+        ui_list_move_sel(p, 300);              /* clamps to n_items-1 */
+        CHECK(ui_list_sel(p) >= 250,
+              "m22: forward move clamps to the list end (window followed)");
+        ui_list_move_sel(p, -600);             /* clamps to 0 */
+        CHECK(ui_list_sel(p) == 0,
+              "m22: selection returns to the top (window recentres)");
+    }
+
+    /* Restore the clean world for subsequent tests. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    if (p) {
+        while (ui_list_cat(p) != 0) {
+            ui_messaging_cycle_cat(1);
+        }
+        ui_messaging_refresh();
+    }
+}
+
+/* N17: refresh must PRESERVE the selection by the chat's STABLE uid — a
+ * position goes stale the moment the list re-sorts, and an incoming message
+ * must never yank the selection (and the window) back to the top. And a
+ * SHRINKING list must clamp the stale selection and re-window around it,
+ * never leave m->sel pointing past the list. Before the fix:
+ * ui_messaging_refresh() reset sel = 0 (fill_chat_items) and win_start = 0
+ * (ui_list_set_category) on every message, and ui_list_refresh() clamped
+ * win_start but never clamped m->sel. */
+void test_n17_refresh_preserves_uid_and_clamps(void)
+{
+    test_shell_ensure_init();
+
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    for (int i = 0; i < 300; i++) {
+        char id[32], name[32];
+        snprintf(id, sizeof id, "n17_%03d@c.us", i);
+        snprintf(name, sizeof name, "N17 %03d", i);
+        tr_event_t ce = ev_chat(id, name);
+        sync_apply(&ce);
+    }
+
+    ui_shell_request_screen(UI_SCREEN_CHATLIST);
+    ui_shell_run_iteration();
+    list_page_t *p = ui_messaging_page();
+    CHECK(p != NULL, "n17: chatlist page handle");
+
+    if (p) {
+        /* Land on the catch-all cell so the slice holds all 300 chats. */
+        while (ui_list_cat(p) != 0) {
+            ui_messaging_cycle_cat(1);
+        }
+        ui_messaging_refresh();
+        ui_list_select(p, 250);
+        CHECK(ui_list_sel(p) == 250,
+              "n17: selection lands deep in the list");
+        CHECK(ui_list_win_start(p) > 0,
+              "n17: the window followed the deep selection");
+
+        /* An incoming-message refresh must not yank the selection: the
+         * uid, not the position, is the identity. */
+        ui_messaging_refresh();
+        CHECK(ui_list_sel(p) == 250,
+              "n17: refresh preserves the selection (chat_uid_t, not position)");
+        CHECK(ui_list_win_start(p) > 0,
+              "n17: refresh re-windows around the preserved selection");
+
+        /* A shrinking list clamps the stale selection and recentres the
+         * window — the selection never points past the list. */
+        model_chats_live_reset();
+        sync_reset();
+        for (int i = 0; i < 3; i++) {
+            char id[32], name[32];
+            snprintf(id, sizeof id, "n17s_%d@c.us", i);
+            snprintf(name, sizeof name, "N17S %d", i);
+            tr_event_t ce = ev_chat(id, name);
+            sync_apply(&ce);
+        }
+        ui_messaging_refresh();
+        CHECK(ui_list_sel(p) < 8,
+              "n17: a shrinking list clamps the stale selection");
+        CHECK(ui_list_win_start(p) == 0,
+              "n17: the clamped selection recentres the window to the top");
+    }
+
+    /* Restore the clean world for subsequent tests. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    if (p) {
+        while (ui_list_cat(p) != 0) {
+            ui_messaging_cycle_cat(1);
+        }
+        ui_messaging_refresh();
+    }
+}
+
+/* NAV-1 + NAV-2 (spec §3) on Leg 1 semantics: the conversation page's two
+ * modes (CHAT_MODE_NAV / CHAT_MODE_TYPE, ui_chat_view.h). A fresh chat opens
+ * in NAV — the field dark, the newest message selected. A typing key enters
+ * TYPE (focus + caret, the key itself processed); in TYPE UP/DOWN are the
+ * field's keys. BACK #1 (SHOULDER-R) returns to NAV keeping the draft. In
+ * NAV UP/DOWN walk the message SELECTION — one message per press and per
+ * §14.8 repeat tick, clamped at the oldest and the newest, the view
+ * following the selected bubble. */
+void test_nav_zones_scroll(void)
+{
+    test_shell_ensure_init();
+
+    nav_fill_thread(20);   /* under the 24-slot pool cap: the thread
+     * overflows the viewport, and every arrival grows the window (the pin
+     * counts exactly below capacity) */
+
+    ui_chatview_set_back_cb(NULL);
+    ui_chatview_test_forget();   /* a FRESH open: TYPE-first (#2) */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_chatview_open(model_chat_uid_by_id("1@c.us"), "Sam");
+    ui_field_t *f = ui_compose_field();
+
+    /* Eli #2 (10/12, direct order — the spec override is recorded in the
+     * commit): a fresh conversation opens in TYPE — the compose row
+     * focused, the pre-Leg-1 focus-first behaviour. Leg 1's NAV-open is
+     * inverted; BACK #1 is the documented way into NAV. */
+    CHECK(ui_field_focused(f), "nav: a fresh conversation opens in TYPE");
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "nav: a fresh conversation is in TYPE mode");
+    CHECK(ui_chatview_nav_zone() == NAV_ZONE_FIELD,
+          "nav: the zone follows the focus");
+
+    /* BACK #1 (the two-tap rule): TYPE -> NAV, the page stays. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 1000),
+          "nav: BACK is consumed in TYPE");
+    CHECK(!ui_field_focused(f), "nav: BACK #1 deactivated the field");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "nav: BACK #1 landed in NAV");
+    CHECK(ui_chatview_nav_zone() == NAV_ZONE_THREAD,
+          "nav: unfocused, the zone is the thread");
+
+    /* NAV-1: a typing key is the way back into TYPE — focus, caret, and
+     * the key itself lands in the field. */
+    CHECK(ui_chatview_key(HAL_KEY_DIGIT_5, 0, 1100),
+          "nav-1: a character key is consumed in NAV");
+    CHECK(ui_field_focused(f), "nav-1: typing refocuses the field");
+    CHECK(ui_field_caret_on(f), "nav-1: the caret reappears");
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "nav: typing entered TYPE mode");
+    CHECK(ui_chatview_nav_zone() == NAV_ZONE_FIELD,
+          "nav: the zone flipped with the focus");
+
+    /* NAV-2: in the FIELD zone UP/DOWN are the field's keys — with enough
+     * committed text that the caret is NOT on the first line. (Eli #3 hands
+     * UP to the page exactly when it IS: empty field, caret at top.) */
+    ui_field_insert(f,
+        "012345678901234567890123456789012345678901234567890123456789");
+    /* The zone's real guarantee: field keys never walk the thread's
+     * selection (walking IS the NAV zone's job). The scroll comparison the
+     * old test made is at the mercy of LVGL's deferred reflow when the
+     * field grows — the selection invariant is deterministic. */
+    int sel_before = ui_chatview_selected();
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 1200),
+          "nav-2: UP is consumed in the FIELD zone");
+    CHECK(ui_field_focused(f),
+          "nav-2: UP stayed in the field (caret not at the top)");
+    CHECK(ui_chatview_key(HAL_KEY_DOWN, 0, 1300),
+          "nav-2: DOWN is consumed in the FIELD zone");
+    CHECK(ui_chatview_selected() == sel_before,
+          "nav-2: field keys never walk the thread's selection");
+
+    /* BACK #1: TYPE -> NAV, the draft survives, the page stays open. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 1400),
+          "nav: BACK is consumed in TYPE");
+    CHECK(!ui_field_focused(f), "nav: BACK #1 deactivated the field");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "nav: BACK #1 landed in NAV");
+    CHECK(ui_chatview_nav_zone() == NAV_ZONE_THREAD,
+          "nav: unfocused, the zone is the thread");
+    /* The draft survives either as committed text or as the in-flight
+     * T9 composition (a digit in T9 mode composes a word, it does not
+     * commit digits). */
+    CHECK(strlen(ui_field_text(f)) > 0 || ui_field_word(f)[0] != '\0',
+          "nav: BACK #1 kept the typed draft");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "nav: BACK #1 did not leave the page");
+
+    int y0 = ui_chatview_scroll_y();
+    CHECK(y0 > 0, "nav: a 20-message thread is scrolled to the bottom");
+
+    /* The first walk key lands on a message (nothing was selected yet —
+     * BACK #1 does not pick one). */
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 1500), "nav: UP consumed in NAV");
+    int sel_new = ui_chatview_selected();
+    CHECK(sel_new >= 0, "nav: the first walk selects a message");
+
+    /* UP walks the selection one message per press. */
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 1600), "nav-1: UP consumed in NAV");
+    CHECK(ui_chatview_selected() == sel_new - 1,
+          "nav-1: one press walks one message");
+
+    /* Held-key repeat: the same hook, one message per tick — forty ticks
+     * clamp at the oldest resident. */
+    for (int i = 0; i < 40; i++) {
+        ui_chatview_key(HAL_KEY_UP, UI_KEY_REPEAT_START_MS, 2000 + i);
+    }
+    CHECK(ui_chatview_selected() == 0,
+          "nav-1: the selection clamps at the oldest message");
+
+    /* Walking back down returns to the newest — still in NAV. Exactly 19
+     * presses: the walk 0 -> 19; a 20th press at the bottom is #4's
+     * transition, asserted separately below. */
+    for (int i = 0; i < 19; i++) {
+        ui_chatview_key(HAL_KEY_DOWN, UI_KEY_REPEAT_START_MS, 3000 + i);
+    }
+    CHECK(ui_chatview_selected() == sel_new,
+          "nav-1: DOWN walks back to the newest");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "nav-1: walking up to the newest stays in NAV");
+
+    /* Eli #4 (10/12): the NEXT DOWN at the bottom is not a clamp — it
+     * leaves NAV and focuses the compose row, the symmetric complement of
+     * #3 (UP at the top of the text leaves TYPE for NAV). */
+    CHECK(ui_chatview_key(HAL_KEY_DOWN, 0, 3200),
+          "nav-1: DOWN at the bottom is consumed");
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "nav-1: DOWN at the newest enters TYPE (#4)");
+    CHECK(ui_field_focused(f), "nav-1: the compose row took focus (#4)");
+
+    /* Eli #3: in TYPE, UP when the caret cannot go further up — here the
+     * field is emptied — leaves TYPE and lands in NAV on the bottom-most
+     * visible message. */
+    ui_compose_clear();
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 3300), "nav: UP consumed in TYPE");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "nav: UP at the top leaves TYPE (#3)");
+    CHECK(!ui_field_focused(f), "nav: the field lost focus (#3)");
+    CHECK(ui_chatview_selected() >= 0,
+          "nav: NAV landed on the bottom-most visible message (#3)");
+
+    /* Back to a quiet state for the next test. */
+    ui_compose_clear();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* Leg 1, the page's two faces: the SHOULDER-L cap follows the mode
+ * (DELETE while typing, OPTIONS while navigating — the strip reads the
+ * page keymap live, so the label table is the contract), and the SECOND
+ * BACK in NAV leaves the chat page (the first BACK only deactivated the
+ * field). */
+void test_chat_mode_faces(void)
+{
+    test_shell_ensure_init();
+
+    nav_fill_thread(20);
+
+    ui_chatview_set_back_cb(NULL);
+    ui_chatview_test_forget();   /* a FRESH open: TYPE-first (#2) */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_chatview_open(model_chat_uid_by_id("1@c.us"), "Sam");
+    ui_field_t *f = ui_compose_field();
+
+    /* Fresh open is TYPE (Eli #2, 10/12): the cap reads DELETE. */
+    const keymap_t *km_type = ui_chatview_keymap();
+    CHECK(km_type->shoulder_l == ACT_DELETE,
+          "faces: TYPE binds SHOULDER-L to DELETE");
+    CHECK(strcmp(ui_keymap_label(km_type->shoulder_l), "DELETE") == 0,
+          "faces: the TYPE cap reads DELETE");
+
+    /* BACK #1: TYPE -> NAV, cap flips to OPTIONS, page stays. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 1000),
+          "faces: BACK #1 is consumed");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "faces: BACK #1 returned to NAV");
+    const keymap_t *km_nav = ui_chatview_keymap();
+    CHECK(km_nav->shoulder_l == ACT_OPEN_OPTIONS,
+          "faces: NAV binds SHOULDER-L to OPTIONS");
+    CHECK(strcmp(ui_keymap_label(km_nav->shoulder_l), "OPTIONS") == 0,
+          "faces: the NAV cap reads OPTIONS");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "faces: BACK #1 kept the page");
+
+    /* A typing key from NAV flips the cap back to DELETE. */
+    CHECK(ui_chatview_key(HAL_KEY_DIGIT_7, 0, 2000),
+          "faces: a digit is consumed in NAV");
+    CHECK(ui_chatview_keymap()->shoulder_l == ACT_DELETE,
+          "faces: typing re-bound SHOULDER-L to DELETE");
+
+    /* BACK #1 -> NAV, BACK #2: the page leaves. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 3000),
+          "faces: BACK is consumed");
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 4000),
+          "faces: BACK #2 is consumed");
+    CHECK(ui_shell_screen() != UI_SCREEN_CONV,
+          "faces: BACK #2 left the chat page");
+
+    /* Back to a quiet state for the next test. */
+    ui_compose_clear();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* Leg 2 (chat D-pad nav): inline message expansion. A truncated record
+ * (a body spilled past the store's inline ceiling) expands to the full
+ * text via OK on the selected message or a bubble tap, and collapses via
+ * OK / tap / BACK — BACK collapses BEFORE it leaves the screen. A message
+ * whose whole text is visible is never expanded. */
+void test_chat_expand_collapse(void)
+{
+    test_shell_ensure_init();
+
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    hal_notify_clear_log();
+    tr_event_t c = ev_chat("1@c.us", "Sam");
+    sync_apply(&c);
+    /* Short message (oldest): whole text visible, never expandable. */
+    tr_event_t e1 = ev_msg("exp-short", "1@c.us", "short one",
+                           ui_msg_ts_from_local(0, 9, 0), false, true);
+    sync_apply(&e1);
+    /* Long message (newest): past the store's 216 B inline ceiling the
+     * body spills, and past the UI record's 255 B ceiling too — so the
+     * collapsed bubble is cut (marker) and the reader can expand. Eli
+     * #1.5: it rides the LIVE path now — a tr_event through sync into
+     * model_messages_append_ext. The old direct-to-store append hid the
+     * real bug: the transport event's body used to cap at 256 B, so a
+     * long relay message was cut BEFORE the store ever saw it — no
+     * spill, no flag, nothing to expand. tr_event_t.body now carries
+     * the store's full DP_MSG_SPILL_MAX. */
+    static char long_body[300];
+    memset(long_body, 'x', sizeof long_body - 1);
+    long_body[sizeof long_body - 11] = '\0';
+    memcpy(long_body + strlen(long_body), "TAILMARK77", 11);
+    /* Full body streams straight to SD; tr_event_t carries only the 255-byte
+     * preview + body_len (reclaiming ~200 KB PSRAM from r_q[256]). */
+    CHECK(msg_store_stream_body_chunk("exp-long", 0, long_body,
+                                      strlen(long_body), true) == 0,
+          "expand: streamed 300 B body to SD");
+    tr_event_t e2 = ev_msg("exp-long", "1@c.us", long_body,
+                           ui_msg_ts_from_local(0, 9, 1), false, true);
+    e2.body_len = (uint32_t)strlen(long_body);
+    sync_apply(&e2);
+
+    ui_chatview_set_back_cb(NULL);
+    ui_chatview_test_forget();   /* a FRESH open: TYPE-first (#2) */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_chatview_open(model_chat_uid_by_id("1@c.us"), "Sam");
+
+    /* Eli #2: a fresh open is in TYPE; BACK #1 reaches NAV, and the first
+     * walk key lands on the newest message. */
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "expand: a fresh open is in TYPE (#2)");
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 900),
+          "expand: BACK #1 is consumed");
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 950), "expand: UP is consumed");
+    int newest = ui_chatview_selected();
+    CHECK(newest >= 0, "expand: the walk lands on the newest message");
+    CHECK(ui_chatview_expanded() == -1,
+          "expand: nothing is expanded on open");
+    /* Eli 10/12 #1: the collapsed bubble ends with a visible ellipsis at
+     * the cut point — never mid-word with no marker — and the cut never
+     * carries the tail. */
+    const char *ct = ui_chatview_test_body_text(newest);
+    size_t ctn = strlen(ct);
+    CHECK(ctn >= 3 && strcmp(ct + ctn - 3, "...") == 0,
+          "expand: the collapsed body ends in '...' at the cut (#1)");
+    CHECK(strstr(ct, "TAILMARK77") == NULL,
+          "expand: the collapsed body cuts before the tail (#1)");
+
+    /* OK on the selected (truncated) message expands it. */
+    int h_coll = ui_chatview_test_bubble_h(newest);
+    CHECK(ui_chatview_key(HAL_KEY_OK, 0, 1000),
+          "expand: OK is consumed in NAV");
+    CHECK(ui_chatview_expanded() == newest,
+          "expand: OK expanded the selected message");
+    CHECK(strstr(ui_chatview_test_expanded_text(), "TAILMARK77") != NULL,
+          "expand: the expanded text carries the spill's tail");
+    /* #1.5: the bubble's label ACTUALLY renders the full body — the
+     * expansion is not just buffered, it is displayed. */
+    CHECK(strstr(ui_chatview_test_body_text(newest), "TAILMARK77") != NULL,
+          "expand: the rendered bubble carries the full body (#1.5)");
+    /* BUG-A: the box GREWS with the text. The content asserts above passed
+     * while Eli's web test saw a label with the full text and a box that
+     * never resized — geometry is half the contract. */
+    CHECK(ui_chatview_test_bubble_h(newest) > h_coll,
+          "expand: the bubble box grows (#BUG-A)");
+
+    /* OK again collapses. */
+    CHECK(ui_chatview_key(HAL_KEY_OK, 0, 2000),
+          "expand: OK collapses too");
+    CHECK(ui_chatview_expanded() == -1,
+          "expand: OK #2 collapsed the message");
+
+    /* BACK #1 collapses the expansion BEFORE it leaves the screen. */
+    CHECK(ui_chatview_key(HAL_KEY_OK, 0, 3000),
+          "expand: OK re-expanded");
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 4000),
+          "expand: BACK is consumed");
+    CHECK(ui_chatview_expanded() == -1,
+          "expand: BACK #1 collapsed the expansion");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "expand: BACK #1 stayed on the page");
+    /* BACK #2 now leaves the page as always. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 5000),
+          "expand: BACK #2 is consumed");
+    CHECK(ui_shell_screen() != UI_SCREEN_CONV,
+          "expand: BACK #2 left the page");
+
+    /* Re-open for the tap half: the push lands on_show, which (#2) puts
+     * the page in TYPE; BACK #1 reaches NAV with the selection intact
+     * (the newest survived the exit), then the finger. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_chatview_open(model_chat_uid_by_id("1@c.us"), "Sam");
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "expand: the re-open lands in TYPE (#2)");
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 5500),
+          "expand: BACK #1 is consumed (re-open)");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "expand: BACK #1 back in NAV (re-open)");
+    newest = ui_chatview_selected();
+    CHECK(newest >= 0, "expand: the selection survived the re-open");
+
+    /* A tap on the truncated bubble selects and expands; a second tap
+     * collapses — the finger lands on the same state as the D-pad. */
+    lv_obj_t *b = ui_chatview_test_bubble(newest);
+    CHECK(b != NULL, "expand: the bubble seam resolves");
+    int h2 = ui_chatview_test_bubble_h(newest);
+    lv_obj_send_event(b, LV_EVENT_RELEASED, NULL);
+    CHECK(ui_chatview_expanded() == newest,
+          "expand: a tap expanded the message");
+    CHECK(ui_chatview_test_bubble_h(newest) > h2,
+          "expand: a tap grows the box too (#BUG-A)");
+    lv_obj_send_event(b, LV_EVENT_RELEASED, NULL);
+    CHECK(ui_chatview_expanded() == -1,
+          "expand: a second tap collapsed it");
+
+    /* The finger lands on the LABEL, not the bubble: LVGL targets the
+     * deepest object under the pointer and bubbles up. The handler must
+     * resolve through the child or tap-to-expand dies on real input —
+     * exactly Eli's web retest route. */
+    lv_obj_t *lbl = ui_chatview_test_label(newest);
+    CHECK(lbl != NULL, "expand: the label seam resolves");
+    lv_obj_send_event(lbl, LV_EVENT_RELEASED, NULL);
+    CHECK(ui_chatview_expanded() == newest,
+          "expand: a tap on the LABEL expands (#BUG-A touch route)");
+    lv_obj_send_event(lbl, LV_EVENT_RELEASED, NULL);
+    CHECK(ui_chatview_expanded() == -1,
+          "expand: a second label tap collapses");
+
+    /* UP walks to the short message: selecting works, expanding does not
+     * — there is no more text to show. Eli #1: OK on it is an honest
+     * no-op, NOT a voice note (the old fall-through). */
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 6000),
+          "expand: UP is consumed in NAV");
+    int short_idx = ui_chatview_selected();
+    CHECK(short_idx >= 0 && short_idx < newest,
+          "expand: UP walked to the short message");
+    CHECK(ui_chatview_key(HAL_KEY_OK, 0, 7000),
+          "expand: OK on a whole message is consumed (#1)");
+    CHECK(ui_chatview_expanded() == -1,
+          "expand: a whole message stays collapsed (#1)");
+
+    /* 12 KB chunked SD-streamed message + paged Reader overlay (> 4 KB). */
+    static char huge_body[12000];
+    memset(huge_body, 'a', sizeof huge_body - 1);
+    huge_body[sizeof huge_body - 1] = '\0';
+    memcpy(huge_body, "HEADMARK12K ", 12);
+    memcpy(huge_body + sizeof huge_body - 13, " ENDMARK12K!", 12);
+    size_t hlen = strlen(huge_body);
+
+    /* Unsealed partial stream (done=false) must NOT expose partial file. */
+    CHECK(msg_store_stream_body_chunk("exp-12k", 0, huge_body, 2048, false) == 0,
+          "reader-12k: partial chunk 0 written");
+    tr_event_t e3 = ev_msg("exp-12k", "1@c.us", huge_body,
+                           ui_msg_ts_from_local(0, 9, 2), false, true);
+    e3.body_len = (uint32_t)hlen;
+    sync_apply(&e3);
+
+    /* Now stream all remaining chunks and seal on final chunk (done=true). */
+    for (uint32_t off = 2048; off < (uint32_t)hlen; off += 2048) {
+        size_t chunk = (hlen - off) > 2048 ? 2048 : (hlen - off);
+        bool done = (off + chunk >= hlen);
+        CHECK(msg_store_stream_body_chunk("exp-12k", off,
+                                          huge_body + off, chunk, done) == 0,
+              "reader-12k: chunk written to SD");
+    }
+
+    ui_chatview_test_forget();
+    ui_chatview_open(model_chat_uid_by_id("1@c.us"), "Sam");
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 8000), "reader-12k: BACK to NAV");
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 8050), "reader-12k: UP selects 12 KB msg");
+    int idx12 = ui_chatview_selected();
+    CHECK(idx12 >= 0, "reader-12k: selected newest 12 KB msg");
+    const char *p12 = ui_chatview_test_body_text(idx12);
+    CHECK(strstr(p12, "HEADMARK12K") != NULL && strstr(p12, "ENDMARK12K!") == NULL,
+          "reader-12k: collapsed bubble shows preview only");
+
+    /* OK opens the full-screen paged Reader overlay. */
+    CHECK(ui_chatview_key(HAL_KEY_OK, 0, 8100), "reader-12k: OK opens reader");
+    CHECK(ui_chatview_reader_open(), "reader-12k: reader overlay is open");
+    CHECK(ui_chatview_reader_page() == 1, "reader-12k: starts on page 1");
+    CHECK(ui_chatview_reader_pages() >= 3, "reader-12k: multi-page count >= 3");
+    CHECK(ui_chatview_reader_total_bytes() == (uint32_t)hlen,
+          "reader-12k: reports exact 12 KB total byte length");
+    CHECK(strstr(ui_chatview_test_expanded_text(), "HEADMARK12K") != NULL,
+          "reader-12k: page 1 carries head marker");
+
+    /* Walk RIGHT through all pages until the final page carries ENDMARK12K!. */
+    int total_pages = ui_chatview_reader_pages();
+    for (int p = 2; p <= total_pages; p++) {
+        CHECK(ui_chatview_key(HAL_KEY_RIGHT, 0, 8200 + (uint32_t)p * 50),
+              "reader-12k: RIGHT advances page");
+        CHECK(ui_chatview_reader_page() == p, "reader-12k: page counter advances");
+    }
+    CHECK(strstr(ui_chatview_test_expanded_text(), "ENDMARK12K!") != NULL,
+          "reader-12k: final page carries 12 KB tail marker");
+    /* LEFT steps back one page. */
+    CHECK(ui_chatview_key(HAL_KEY_LEFT, 0, 8600), "reader-12k: LEFT steps back");
+    CHECK(ui_chatview_reader_page() == total_pages - 1,
+          "reader-12k: LEFT decremented page");
+    /* BACK closes the Reader overlay without leaving the chat. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 8700),
+          "reader-12k: BACK closes reader");
+    CHECK(!ui_chatview_reader_open(), "reader-12k: reader overlay closed");
+    CHECK(ui_chatview_expanded() == -1, "reader-12k: expansion cleared");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "reader-12k: BACK stayed on conversation screen");
+
+    /* Back to a quiet state for the next test. */
+    ui_compose_clear();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* Leg 3 helper: the store carries a message with this body whose reply id
+ * is `want_reply_id` (the window read path round-trips the metadata). */
+static bool store_msg_reply(chat_uid_t uid, const char *body,
+                            const char *want_reply_id)
+{
+    dp_msg_window_t w;
+    if (model_messages_acquire_window(uid, 0, UI_MSG_MAX_PER_CHAT, &w) < 0) {
+        return false;
+    }
+    ui_chat_msgs_t out;
+    memset(&out, 0, sizeof out);
+    model_messages_window_to_msgs(&w, &out);
+    model_messages_window_release(&w);
+    bool found = false;
+    for (int i = 0; i < out.count; i++) {
+        if (strcmp(out.msgs[i].body, body) == 0) {
+            found = strcmp(out.msgs[i].reply_to_id, want_reply_id) == 0;
+        }
+    }
+    return found;
+}
+
+/* Leg 3: reply (RIGHT in NAV) and forward (LEFT in NAV). Reply parks the
+ * attachment, focuses the field, and the send carries the metadata into
+ * the record; BACK cancels the quote cleanly. Forward opens the chat list
+ * as the target picker: a row sends the text there and lands the reader
+ * back in their thread; BACK cancels. The OPTIONS sidebar exposes the
+ * same three actions as command rows. */
+void test_chat_reply_forward(void)
+{
+    test_shell_ensure_init();
+
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    hal_notify_clear_log();
+    tr_event_t c1 = ev_chat("1@c.us", "Sam");
+    sync_apply(&c1);
+    tr_event_t c2 = ev_chat("2@c.us", "Dana");
+    sync_apply(&c2);
+    tr_event_t m1 = ev_msg("rep-a", "1@c.us", "first half",
+                           ui_msg_ts_from_local(0, 9, 0), false, true);
+    sync_apply(&m1);
+    tr_event_t m2 = ev_msg("rep-b", "1@c.us", "second half",
+                           ui_msg_ts_from_local(0, 9, 1), false, true);
+    sync_apply(&m2);
+    /* The dirty store refills the chat list's rows on the next iteration —
+     * the forward picker below walks them, so they must be current. */
+    ui_shell_run_iteration();
+
+    chat_uid_t sam = model_chat_uid_by_id("1@c.us");
+    chat_uid_t dana = model_chat_uid_by_id("2@c.us");
+
+    ui_chatview_set_back_cb(NULL);
+    ui_chatview_test_forget();   /* a FRESH open: TYPE-first (#2) */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_chatview_open(sam, "Sam");
+    ui_field_t *f = ui_compose_field();
+
+    /* Eli #2: a fresh open is in TYPE with nothing selected. BACK #1
+     * reaches NAV; the first walk key lands on the newest message, which
+     * is the one RIGHT answers. */
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "reply: a fresh open is in TYPE (#2)");
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 900),
+          "reply: BACK #1 is consumed");
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 950), "reply: UP is consumed");
+
+    /* RIGHT in NAV answers the selected (newest) message. */
+    CHECK(ui_chatview_key(HAL_KEY_RIGHT, 0, 1000),
+          "reply: RIGHT is consumed in NAV");
+    CHECK(ui_compose_replying(),
+          "reply: RIGHT parked the reply attachment");
+    CHECK(strcmp(ui_compose_reply_preview(), "second half") == 0,
+          "reply: the preview is the answered message's text");
+    CHECK(ui_field_focused(f),
+          "reply: answering lands in TYPE — the field takes focus");
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "reply: the mode followed the focus");
+
+    /* BACK #1 cancels the quote — cleanly back in NAV, page stays. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 2000),
+          "reply: BACK is consumed");
+    CHECK(!ui_compose_replying(),
+          "reply: BACK #1 cancelled the quote");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "reply: BACK #1 landed in NAV");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "reply: BACK #1 stayed on the page");
+
+    /* RIGHT again, type, send: the record carries the reply metadata. */
+    CHECK(ui_chatview_key(HAL_KEY_RIGHT, 0, 3000),
+          "reply: RIGHT re-armed");
+    ui_field_insert(f, "answer42");
+    CHECK(ui_compose_send(4000),
+          "reply: the send went through");
+    CHECK(!ui_compose_replying(),
+          "reply: the send spent the attachment");
+    CHECK(store_msg_reply(sam, "answer42", "rep-b"),
+          "reply: the sent record carries reply_to_id + preview");
+
+    /* BACK #1 out of the post-send TYPE, then walk UP to the oldest
+     * message: LEFT in NAV forwards the selection — the chat list opens
+     * as the target picker. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 5000),
+          "fwd: BACK #1 is consumed in TYPE");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "fwd: BACK #1 landed in NAV");
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 5500),
+          "fwd: UP is consumed in NAV");
+    CHECK(ui_chatview_key(HAL_KEY_UP, 0, 5600),
+          "fwd: UP walked to the oldest message");
+    CHECK(ui_chatview_selected() == 0,
+          "fwd: the oldest message is selected");
+    CHECK(ui_chatview_key(HAL_KEY_LEFT, 0, 6000),
+          "fwd: LEFT is consumed in NAV");
+    CHECK(ui_messaging_forward_active(),
+          "fwd: LEFT armed the forward picker");
+    CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST,
+          "fwd: the chat list opened as the picker");
+    int guard = 0;
+    while (ui_messaging_selected_chat() != dana && guard++ < 8) {
+        ui_shell_test_key(HAL_KEY_DOWN, 0);
+    }
+    CHECK(ui_messaging_selected_chat() == dana,
+          "fwd: walked the rows to the target chat");
+    ui_shell_test_key(HAL_KEY_OK, 0);   /* ACT_ACTIVATE -> chatlist_activate */
+    CHECK(!ui_messaging_forward_active(),
+          "fwd: the pick retired the mode");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "fwd: the pick landed the reader back in the thread");
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "fwd: the return lands in TYPE (#2)");
+
+    /* Dana's chat carries the forwarded text; Sam's does not duplicate it. */
+    bool in_dana = false, dup_in_sam = 0;
+    {
+        dp_msg_window_t w;
+        if (model_messages_acquire_window(dana, 0, UI_MSG_MAX_PER_CHAT, &w)
+                >= 0) {
+            ui_chat_msgs_t out;
+            memset(&out, 0, sizeof out);
+            model_messages_window_to_msgs(&w, &out);
+            model_messages_window_release(&w);
+            for (int i = 0; i < out.count; i++) {
+                if (strcmp(out.msgs[i].body, "first half") == 0) {
+                    in_dana = true;
+                }
+            }
+        }
+        if (model_messages_acquire_window(sam, 0, UI_MSG_MAX_PER_CHAT, &w)
+                >= 0) {
+            ui_chat_msgs_t out;
+            memset(&out, 0, sizeof out);
+            model_messages_window_to_msgs(&w, &out);
+            model_messages_window_release(&w);
+            for (int i = 0; i < out.count; i++) {
+                if (strcmp(out.msgs[i].body, "first half") == 0) {
+                    dup_in_sam++;
+                }
+            }
+        }
+    }
+    CHECK(in_dana, "fwd: the target chat received the text");
+    CHECK(dup_in_sam == 1,
+          "fwd: the source chat never received its own message back");
+
+    /* BACK cancels a pending forward: the picker pops, the mode dies. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 6900),
+          "fwd: BACK #1 is consumed (to NAV)");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "fwd: BACK #1 landed in NAV");
+    CHECK(ui_chatview_key(HAL_KEY_LEFT, 0, 7000),
+          "fwd: LEFT re-armed");
+    CHECK(ui_messaging_forward_active(),
+          "fwd: armed again");
+    /* Eli #5: while the picker is up, the banner reads "Forward message"
+     * in place of the category name. */
+    CHECK(ui_list_banner_override_get(ui_messaging_page()) != NULL &&
+          strcmp(ui_list_banner_override_get(ui_messaging_page()),
+                 "Forward message") == 0,
+          "fwd: the banner reads Forward message (#5)");
+    ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);   /* BACK pops the page */
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "fwd: BACK returned to the thread");
+    CHECK(!ui_messaging_forward_active(),
+          "fwd: BACK cancelled the forward");
+    CHECK(ui_list_banner_override_get(ui_messaging_page()) == NULL,
+          "fwd: the cancel cleared the banner (#5)");
+
+    /* The OPTIONS sidebar carries the three actions as command rows. */
+    int n = 0;
+    const opt_entry_t *opts = ui_opts_conv(&n);
+    CHECK(n == 3 && opts != NULL,
+          "opts: the conversation sidebar has three rows");
+    if (n == 3) {
+        CHECK(opts[0].action == OPT_ACTION_CMD && opts[0].fn &&
+              strcmp(opts[0].label, "Reply") == 0,
+              "opts: Reply is a command row");
+        CHECK(opts[1].action == OPT_ACTION_CMD && opts[1].fn &&
+              strcmp(opts[1].label, "Forward") == 0,
+              "opts: Forward is a command row");
+        CHECK(opts[2].action == OPT_ACTION_CMD && opts[2].fn &&
+              strcmp(opts[2].label, "Expand") == 0,
+              "opts: Expand is a command row");
+        /* The command entries run the same actions as the keys — and the
+         * sidebar only opens from NAV, so the page must be in NAV: a BACK
+         * #1 leaves the TYPE the forward-cancel landed in. */
+        if (ui_chatview_mode() != CHAT_MODE_NAV) {
+            ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 7500);
+        }
+        opts[0].fn();   /* cmd_reply */
+        CHECK(ui_compose_replying(),
+              "opts: the Reply row parked the attachment");
+        ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 8000);   /* cancel */
+    }
+
+    /* Back to a quiet state for the next test. */
+    ui_compose_clear();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* BUG-B (Eli's web retest): every route to the voice/STT controls is gated
+ * on TYPE — the key_down funnel (OK and STAR), the centre cap's touch
+ * target and the mic tile. In NAV all four are inert: a capture started
+ * from NAV would record over a reader who is browsing. The one exception
+ * is a capture already in flight, which stays stoppable (the g_mic_ok
+ * rule) — asserted by lifting it from NAV. */
+void test_chat_voice_gate_nav(void)
+{
+    test_shell_ensure_init();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    hal_notify_clear_log();
+    tr_event_t c = ev_chat("1@c.us", "Sam");
+    sync_apply(&c);
+    tr_event_t m = ev_msg("vg-1", "1@c.us", "hello",
+                          ui_msg_ts_from_local(0, 9, 0), false, true);
+    sync_apply(&m);
+
+    ui_chatview_set_back_cb(NULL);
+    ui_chatview_test_forget();
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_chatview_open(model_chat_uid_by_id("1@c.us"), "Sam");
+    CHECK(ui_chatview_mode() == CHAT_MODE_TYPE,
+          "gate: a fresh open is in TYPE");
+
+    /* TYPE: the OK press starts the voice note (the ordinary meaning). */
+    CHECK(ui_compose_key_down(HAL_KEY_OK, 1000),
+          "gate: the TYPE OK press is consumed");
+    CHECK(ui_compose_test_capture_running(),
+          "gate: the TYPE OK press records");
+    CHECK(ui_compose_key(HAL_KEY_OK, 0, 1100),
+          "gate: the release is consumed");
+    CHECK(!ui_compose_test_capture_running(),
+          "gate: the released note retires");
+    ui_compose_tick(1460);   /* the double-press window (350 ms) closes: deliver + idle */
+
+    /* NAV: every route is inert. */
+    CHECK(ui_chatview_key(HAL_KEY_SHOULDER_R, 0, 1200),
+          "gate: BACK #1 is consumed");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "gate: BACK #1 lands in NAV");
+    CHECK(!ui_compose_key_down(HAL_KEY_OK, 1300),
+          "gate: the OK press in NAV is declined");
+    CHECK(!ui_compose_test_capture_running(),
+          "gate: OK in NAV starts nothing");
+    CHECK(!ui_compose_key_down(HAL_KEY_STAR, 1400),
+          "gate: the STAR press in NAV is declined");
+    CHECK(!ui_compose_test_capture_running(),
+          "gate: STAR in NAV starts nothing");
+    lv_obj_t *cap = ui_shell_centre_cap();
+    CHECK(cap != NULL, "gate: the centre cap seam resolves");
+    lv_obj_send_event(cap, LV_EVENT_PRESSED, NULL);
+    lv_obj_send_event(cap, LV_EVENT_PRESSING, NULL);
+    lv_obj_send_event(cap, LV_EVENT_RELEASED, NULL);
+    CHECK(!ui_compose_test_capture_running(),
+          "gate: the centre cap in NAV records nothing");
+    lv_obj_t *mic = ui_compose_test_stt_btn();
+    CHECK(mic != NULL, "gate: the mic tile seam resolves");
+    lv_obj_send_event(mic, LV_EVENT_PRESSED, NULL);
+    lv_obj_send_event(mic, LV_EVENT_PRESSING, NULL);
+    lv_obj_send_event(mic, LV_EVENT_RELEASED, NULL);
+    CHECK(!ui_compose_test_capture_running(),
+          "gate: the mic tile in NAV records nothing");
+
+    /* The in-flight exception: a note started in TYPE stays the capture
+     * control after focus leaves — lifting it from NAV delivers it. */
+    ui_compose_set_focus(true);
+    CHECK(ui_compose_key_down(HAL_KEY_OK, 2000),
+          "gate: the TYPE press starts again");
+    CHECK(ui_compose_test_capture_running(),
+          "gate: recording again");
+    ui_compose_set_focus(false);   /* focus lost mid-note (the BACK #1 path) */
+    CHECK(ui_compose_test_capture_running(),
+          "gate: an in-flight note survives focus loss");
+    CHECK(ui_compose_key(HAL_KEY_OK, 0, 2100),
+          "gate: the release finishes the in-flight note");
+    CHECK(!ui_compose_test_capture_running(),
+          "gate: lifting the in-flight note works from NAV");
+    ui_compose_tick(2500);   /* window closes cleanly — no deferred delivery leaks */
+
+    /* Back to a quiet state for the next test. */
+    ui_compose_clear();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* NOTIF-3 (spec §4), the page side: a fresh message in the OPEN chat never
+ * badges (sync.c's gate — tested at the model level). At the bottom it
+ * simply scrolls into view; a reader who scrolled UP keeps their position
+ * and the messages above the viewport are pinned as the "↓ N new" chip.
+ * Reaching the bottom by hand spends the pin; a fresh visit spends it too. */
+void test_notif_chip_pin(void)
+{
+    test_shell_ensure_init();
+
+    nav_fill_thread(20);
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_chatview_open(model_chat_uid_by_id("1@c.us"), "Sam");
+
+    /* At the bottom: a new message scrolls into view, no pin. */
+    tr_event_t m = ev_msg("pin-1", "1@c.us", "new while reading",
+                          ui_msg_ts_from_local(0, 10, 0), false, true);
+    sync_apply(&m);
+    ui_chatview_refresh();
+    CHECK(ui_chatview_new_pending() == 0,
+          "notif3: a bottom reader sees the message, no pin");
+    CHECK(!ui_chatview_chip_shown(), "notif3: no chip at the bottom");
+    int y_bottom = ui_chatview_scroll_y();
+
+    /* Scroll up: the reader holds their position. Leg 1: a fresh chat now
+     * opens in NAV, but the walk is explicit — UP walks the SELECTION and
+     * the view follows only when the selected bubble leaves the viewport,
+     * so walk until the view actually scrolls (bounded). */
+    ui_field_set_focus(ui_compose_field(), false);
+    for (int i = 0; i < 40 && ui_chatview_scroll_y() >= y_bottom; i++) {
+        ui_chatview_key(HAL_KEY_UP, 0, 5000 + i);
+    }
+    int y_up = ui_chatview_scroll_y();
+    CHECK(y_up < y_bottom, "notif3: the reader scrolled up");
+
+    /* A message above the held viewport: pinned, position held. */
+    tr_event_t m2 = ev_msg("pin-2", "1@c.us", "arrived above",
+                           ui_msg_ts_from_local(0, 10, 1), false, true);
+    sync_apply(&m2);
+    ui_chatview_refresh();
+    CHECK(ui_chatview_scroll_y() == y_up,
+          "notif3: the reading position is held, not yanked");
+    CHECK(ui_chatview_new_pending() == 1,
+          "notif3: the message above the viewport is counted");
+    CHECK(ui_chatview_chip_shown(), "notif3: the pin chip is on screen");
+
+    /* A second arrival stacks on the pin. */
+    tr_event_t m3 = ev_msg("pin-3", "1@c.us", "and another",
+                           ui_msg_ts_from_local(0, 10, 2), false, true);
+    sync_apply(&m3);
+    ui_chatview_refresh();
+    CHECK(ui_chatview_new_pending() == 2, "notif3: the pin stacks");
+
+    /* The reader scrolls back down (the scroll event fires on the program
+     *matic clamp): the pin is spent. */
+    ui_chatview_scroll(100000);
+    CHECK(ui_chatview_new_pending() == 0,
+          "notif3: reaching the bottom spends the pin");
+    CHECK(!ui_chatview_chip_shown(), "notif3: the chip hides");
+
+    /* Re-arm, then a fresh visit spends it too (the list opens at bottom).
+     * Walk the selection to the oldest — guaranteed above the viewport. */
+    for (int i = 0; i < 40; i++) {
+        ui_chatview_key(HAL_KEY_UP, 0, 6000 + i);
+    }
+    tr_event_t m4 = ev_msg("pin-4", "1@c.us", "one more",
+                           ui_msg_ts_from_local(0, 10, 3), false, true);
+    sync_apply(&m4);
+    ui_chatview_refresh();
+    CHECK(ui_chatview_new_pending() == 1, "notif3: the pin re-armed");
+    ui_chatview_open(model_chat_uid_by_id("1@c.us"), "Sam");   /* a real visit: land at the bottom */
+    CHECK(ui_chatview_new_pending() == 0 && !ui_chatview_chip_shown(),
+          "notif3: a fresh visit lands at the bottom, pin spent");
+
+    /* Back to a quiet state for the next test. */
+    ui_compose_clear();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* NOTIF-1 + NOTIF-2 (spec §4), the list side: an inbound message for a chat
+ * that is not open updates its row badge in place — the refresh path the
+ * shell's dirty flag drives, no page rebuild — and activating the row
+ * opens the conversation and clears the badge for good. (The restart
+ * persistence of the clear is test_notif2_clear_persists above, at the
+ * model level where the journal lives.) */
+void test_notif_list_badge(void)
+{
+    test_shell_ensure_init();
+
+    ui_shell_request_screen(UI_SCREEN_CHATLIST);
+    ui_shell_run_iteration();
+    list_page_t *p = ui_messaging_page();
+    CHECK(p != NULL, "notif-list: the chat list is up");
+
+    /* Replace the demo source with a live store holding one badged chat. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    hal_notify_clear_log();
+    tr_event_t dad = ev_chat("123@c.us", "Dad");
+    sync_apply(&dad);
+    tr_event_t m = ev_msg("nl-1", "123@c.us", "call me",
+                          ui_msg_ts_from_local(0, 9, 30), false, true);
+    sync_apply(&m);
+
+    ui_messaging_refresh();
+    CHECK(ui_list_row_badge(p, 0) == 1,
+          "notif1: the row badge shows the unread count");
+    CHECK(ui_list_row_badge(p, 99) == -1,
+          "notif1: out-of-range rows report nothing");
+
+    /* A second arrival updates the same row in place. */
+    tr_event_t m2 = ev_msg("nl-2", "123@c.us", "you there?",
+                           ui_msg_ts_from_local(0, 9, 31), false, true);
+    sync_apply(&m2);
+    ui_messaging_refresh();
+    CHECK(ui_list_row_badge(p, 0) == 2,
+          "notif1: the badge rises in place, no rebuild");
+
+    /* NOTIF-2: CENTER on the row opens the chat and clears the badge. */
+    ui_list_select(p, 0);
+    ui_shell_test_key(HAL_KEY_OK, 0);   /* ACT_ACTIVATE -> chatlist_activate */
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "notif2: activating the row opened the conversation");
+    chat_uid_t idad = model_chat_uid_by_id("123@c.us");
+    ui_chat_t row;
+    bool sms;
+    CHECK(idad >= 0 && model_chat_get(idad, &row, &sms) == 0 &&
+          row.unread == 0,
+          "notif2: opening the chat cleared its badge");
+    ui_messaging_refresh();
+    CHECK(ui_list_row_badge(p, 0) == 0,
+          "notif2: the row's badge is gone");
+
+    /* Back to a quiet state for the next test. */
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+void test_compose_picker_ok(void)
+{
+    test_shell_ensure_init();
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_t *f = ui_compose_field();
+    CHECK(f && !ui_field_picker_open(f), "compose-picker: starts clean");
+
+    /* Press `1` on the empty compose field: the picker opens. */
+    CHECK(ui_compose_key(HAL_KEY_DIGIT_1, 0, 1000),
+          "compose-picker: 1 is consumed");
+    CHECK(ui_field_picker_open(f), "compose-picker: 1 opens the picker");
+
+    /* OK must NOT start a voice note: key_down hands it through untouched. */
+    CHECK(!ui_compose_key_down(HAL_KEY_OK, 2000),
+          "compose-picker: OK does not start a capture");
+
+    /* The release commits the highlighted mark (index 0 = '.'). */
+    CHECK(ui_compose_key(HAL_KEY_OK, 0, 2100), "compose-picker: OK is consumed");
+    CHECK(!ui_field_picker_open(f), "compose-picker: the picker closes");
+    const char *t = ui_field_text(f);
+    size_t n = strlen(t);
+    CHECK(n >= 2 && t[n - 2] == '.' && t[n - 1] == ' ',
+          "compose-picker: the mark landed in the field");
+    ui_compose_clear();
+    ui_shell_show_screen(UI_SCREEN_HOME);
+}
+
+/* Audit 2026-11-30 #14: a capture started on the conversation page outlived
+ * the page — leaving by BACK/END kept the draft alive and a 100 ms timer
+ * running, and a capture whose window closed after the exit fired into the
+ * old chat from HOME. The composer now tears down when the page leaves:
+ * ui_compose_clear() in the page's on_hide tears the capture and the draft
+ * down. Driven through the shell's public show_screen() seam (the real page
+ * teardown path) — the capture is armed with a valid chat, released inside
+ * the 350 ms window, the page leaves mid-window, and the tick past the
+ * window must fire nothing. */
+static int g_sent_count = 0;
+static void counting_sent(void)
+{
+    g_sent_count++;
+}
+
+void test_conv_capture_torn_down(void)
+{
+    test_shell_ensure_init();
+    g_sent_count = 0;
+    ui_compose_set_on_sent(counting_sent);
+
+    /* Show the conversation page and arm a chat. */
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);             /* fresh field, g_chat = 0 */
+
+    /* Hold OK: the capture starts (key_down swallows the press). */
+    CHECK(ui_compose_key_down(HAL_KEY_OK, 1000),
+          "conv-teardown: the capture starts");
+    /* Release: the provisional stop opens the 350 ms double-press window. */
+    CHECK(ui_compose_key(HAL_KEY_OK, 0, 1500),
+          "conv-teardown: the release is consumed");
+    CHECK(g_sent_count == 0, "conv-teardown: nothing delivers inside the window");
+
+    /* Leave the page mid-window. */
+    ui_shell_show_screen(UI_SCREEN_HOME);
+
+    /* Tick past the window: nothing may be delivered — the capture and the
+     * draft were torn down on the way out. */
+    ui_compose_tick(2000);
+    CHECK(g_sent_count == 0, "conv-teardown: nothing delivers after the page leaves");
+}
+
+/* Audit m5-R3: a pill tap on the compose screen collapses the ribbon, and
+ * the compose row must re-anchor itself (the box moves to the bottom edge).
+ * The field's own view syncs — the missing half was the OWNER's re-anchor,
+ * which the field's height-change hook now drives. Asserted on the public
+ * height/position seam so the test reads the page, not the internals. */
+void test_compose_reanchors_after_pill_tap(void)
+{
+    test_shell_ensure_init();
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+
+    ui_field_t *f = ui_compose_field();
+    CHECK(f != NULL, "compose-anchor: the field exists");
+
+    /* Type digits until the field is composing under the Latin sample dict. */
+    for (const char *p = "4663"; *p; p++) {
+        hal_key_t key = (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0'));
+        CHECK(ui_compose_key(key, 0, 1000), "compose-anchor: digit consumed");
+    }
+    CHECK(ui_field_ribbon_shown(f), "compose-anchor: the ribbon shows while composing");
+    int h_before = ui_compose_height();
+    int y_before = ui_compose_root_y();
+
+    /* The pill-tap sequence: commit the highlighted candidate and sync the
+     * view — exactly what on_pill_tap does. */
+    ui_field_commit_at(f, 0, false);
+    ui_field_refresh(f);
+
+    CHECK(!ui_field_ribbon_shown(f), "compose-anchor: the ribbon collapsed");
+    int h_after = ui_compose_height();
+    int y_after = ui_compose_root_y();
+    CHECK(h_after < h_before, "compose-anchor: the block re-measured");
+    CHECK(y_after > y_before, "compose-anchor: the box moved down to the bottom edge");
+
+    ui_compose_clear();
+    ui_shell_show_screen(UI_SCREEN_HOME);
+}
+
+/* UI-7: collapsing the 34 px candidate ribbon by EITHER touch path — a pill
+ * tap, or a tap on the text line (caret-tap) — must re-anchor the compose
+ * row in the same frame: the field's height-change hook tells the owner,
+ * the owner re-anchors (ui_compose.c on_field_change). The invariant the
+ * softkey strip cares about: the row's BOTTOM edge — y + height, i.e. the
+ * row's position relative to the strip — is unchanged by the collapse. */
+void test_compose_reanchors_both_tap_paths(void)
+{
+    test_shell_ensure_init();
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_t *f = ui_compose_field();
+    CHECK(f != NULL && f->box != NULL && f->pill[0] != NULL,
+          "ui7: field, line and pills exist");
+
+    for (int path = 0; path < 2; path++) {
+        ui_compose_clear();
+        for (const char *p = "4663"; *p; p++) {
+            hal_key_t key = (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0'));
+            CHECK(ui_compose_key(key, 0, 1000u + (uint32_t)path),
+                  "ui7: digit consumed");
+        }
+        CHECK(ui_field_ribbon_shown(f), "ui7: the ribbon shows while composing");
+        int y0 = ui_compose_root_y();
+        int h0 = ui_compose_height();
+        CHECK(y0 + h0 == ui_content_h(),
+              "ui7: the row's bottom edge sits on the page edge before the tap");
+        /* The real gestures, through the view's own handlers: a pill tap
+         * (lv_event RELEASED on the pill) and a caret tap (RELEASED on the
+         * line). Both collapse the ribbon inside the field's view sync. */
+        if (path == 0) {
+            lv_obj_send_event(f->pill[0], LV_EVENT_RELEASED, NULL);
+        } else {
+            lv_obj_send_event(f->box, LV_EVENT_RELEASED, NULL);
+        }
+        CHECK(!ui_field_ribbon_shown(f), "ui7: the ribbon collapsed");
+        int y1 = ui_compose_root_y();
+        int h1 = ui_compose_height();
+        CHECK(h1 < h0, "ui7: the block re-measured shorter");
+        CHECK(y1 > y0, "ui7: the box moved down to the bottom edge");
+        CHECK(y1 + h1 == y0 + h0,
+              "ui7: the row's bottom edge — its position relative to the softkey strip — is unchanged");
+        CHECK(y1 + h1 == ui_content_h(),
+              "ui7: the row still sits on the page edge after the tap");
+    }
+
+    ui_compose_clear();
+    ui_shell_show_screen(UI_SCREEN_HOME);
+}
+
+/* UI-7, second half: the focused SEARCH field owns the same contract — a
+ * ribbon collapse re-reserves the head band in the same frame (the change
+ * callback wired in ui_messaging.c), so the row is not stranded
+ * ribbon-height above the list. */
+void test_search_relayouts_after_pill_tap(void)
+{
+    test_shell_ensure_init();
+    ui_shell_show_screen(UI_SCREEN_CHATLIST);
+    ui_field_t *f = ui_messaging_search_field();
+    CHECK(f != NULL && f->pill[0] != NULL, "ui7-search: the box exists");
+
+    ui_field_set_focus(f, true);
+    ui_field_refresh(f);
+    for (const char *p = "4663"; *p; p++) {
+        ui_messaging_key((hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), 0, 1000);
+    }
+    CHECK(ui_field_ribbon_shown(f), "ui7-search: the ribbon shows while composing");
+    int h0 = ui_field_height(f);
+    list_page_t *mp = ui_messaging_page();
+    lv_obj_t *rows0 = mp ? ui_list_rows_box(mp) : NULL;
+    int ry0 = rows0 ? (int)lv_obj_get_y(rows0) : -1;
+
+    lv_obj_send_event(f->pill[0], LV_EVENT_RELEASED, NULL);
+    CHECK(!ui_field_ribbon_shown(f), "ui7-search: the ribbon collapsed");
+    int h1 = ui_field_height(f);
+    int ry1 = rows0 ? (int)lv_obj_get_y(rows0) : -1;
+    CHECK(h1 < h0, "ui7-search: the box re-measured shorter");
+    CHECK(rows0 != NULL && ry1 != ry0,
+          "ui7-search: the head band re-reserved — the rows moved in the same frame");
+
+    ui_messaging_clear_search();
+    ui_field_set_focus(f, false);
+    ui_field_refresh(f);
+    ui_shell_show_screen(UI_SCREEN_HOME);
+}
+
+/* UI-1: the status-bar mode readout must render all six lang/mode
+ * combinations IN FULL at 320 px — "En/T9" clipped to "En/T" at the old
+ * 54 px slot. Every readout is measured in the chrome font against the
+ * slot width (UI_SB_MODE_W), and the readout's right edge must stay left
+ * of the ringer glyph's slot (the static pin in ui_shell.c). */
+void test_shell_mode_readout_fits(void)
+{
+    test_shell_ensure_init();
+    lv_font_t *font = ui_font_chrome();
+    for (int lang = 0; lang < MODEL_KB_COUNT; lang++) {
+        for (int mode = 0; mode < MODEL_KBM_COUNT; mode++) {
+            model_settings_set_keyboard_lang((uint8_t)lang);
+            model_settings_set_keyboard_mode((uint8_t)mode);
+            ui_shell_run_iteration();
+            const char *s = ui_shell_test_mode_readout();
+            CHECK(s != NULL && s[0] != '\0', "ui1: the readout has text");
+            if (!s || !s[0]) {
+                continue;
+            }
+            lv_point_t size;
+            lv_text_get_size(&size, s, font, 0, 0, LV_COORD_MAX,
+                             LV_TEXT_FLAG_NONE);
+            CHECK(size.x <= UI_SB_MODE_W,
+                  "ui1: all six lang/mode readouts render in full at 320 px");
+        }
+    }
+    model_settings_set_keyboard_lang(MODEL_KB_LATIN);
+    model_settings_set_keyboard_mode(MODEL_KBM_T9);
+    ui_shell_run_iteration();
+}
+
+/* Audit 2026-11-30 #10/#11: measure_prefix_w() must not split a multi-byte
+ * UTF-8 character right before the caret, mid-text composition must splice
+ * `f->word` at `f->caret_idx` in the rendered label, and ribbon windowing
+ * must keep every highlighted candidate visible (including hi == 3 when +ADD
+ * shares page 0, and every 4th candidate on pages 1+). */
+void test_field_view_utf8_and_ribbon(void)
+{
+    test_shell_ensure_init();
+
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "field-view: sample dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+
+    ui_field_t vf;
+    ui_field_init(&vf, &e, &d);
+    ui_field_build(&vf, lv_screen_active(), 0, 0, 300);
+    lv_obj_update_layout(vf.root);
+
+    /* Single-line LTR prefix measurement after 2-byte UTF-8 ('é' = C3 A9) and
+     * 4-byte emoji ('😀' = F0 9F 98 80). Splitting buf[n-1] stripped the
+     * continuation byte(s) and collapsed the caret back onto 'a'. */
+    memcpy(vf.text, "a", 2);
+    vf.len = 1;
+    ui_field_set_caret(&vf, 1);
+    ui_field_refresh(&vf);
+    lv_obj_update_layout(vf.root);
+    int32_t x_a = lv_obj_get_x(vf.caret);
+
+    memcpy(vf.text, "a\xc3\xa9", 4);
+    vf.len = 3;
+    ui_field_set_caret(&vf, 3);
+    ui_field_refresh(&vf);
+    lv_obj_update_layout(vf.root);
+    int32_t x_ae_end = lv_obj_get_x(vf.caret);
+
+    memcpy(vf.text, "a\xc3\xa9z", 5);
+    vf.len = 4;
+    ui_field_set_caret(&vf, 3);
+    ui_field_refresh(&vf);
+    lv_obj_update_layout(vf.root);
+    int32_t x_ae_mid = lv_obj_get_x(vf.caret);
+
+    CHECK(x_ae_end > x_a,
+          "field-view: caret x after 2-byte UTF-8 advances past 'é'");
+    CHECK(x_ae_mid == x_ae_end,
+          "field-view: caret x mid-string after 'é' matches end-of-'aé'");
+
+    memcpy(vf.text, "a\xf0\x9f\x98\x80z", 7);
+    vf.len = 6;
+    ui_field_set_caret(&vf, 5);
+    ui_field_refresh(&vf);
+    lv_obj_update_layout(vf.root);
+    int32_t x_em = lv_obj_get_x(vf.caret);
+    CHECK(x_em > x_a,
+          "field-view: caret x after 4-byte emoji advances past the glyph");
+
+    /* Mid-text composition renders at caret_idx, not appended to the end. */
+    ui_field_clear(&vf);
+    memcpy(vf.text, "hello world ", 13);
+    vf.len = 12;
+    ui_field_set_caret(&vf, 6);
+    field_type(&vf, "4663", 1000);
+    ui_field_refresh(&vf);
+    CHECK(strcmp(lv_label_get_text(vf.line), "hello goodworld ") == 0,
+          "field-view: mid-text composing word renders at caret_idx");
+
+    /* Ribbon windowing (#11): on "466" (exact_n == 0, +ADD on page 0),
+     * stepping highlight to hi == 3 must display cand[3] in a visible pill. */
+    ui_field_clear(&vf);
+    field_type(&vf, "466", 2000);
+    if (vf.ncand >= 4) {
+        for (int i = 0; i < 3; i++) {
+            field_key(&vf, HAL_KEY_RIGHT, 2500 + (uint32_t)i);
+        }
+        CHECK(ui_field_highlight(&vf) == 3, "field-view: highlight at cand[3]");
+        ui_field_refresh(&vf);
+        bool shown3 = false;
+        for (int i = 0; i < 3; i++) {
+            if (!lv_obj_has_flag(vf.pill[i], LV_OBJ_FLAG_HIDDEN) &&
+                strcmp(lv_label_get_text(vf.pill_lbl[i]), vf.cand[3].word) == 0) {
+                shown3 = true;
+            }
+        }
+        CHECK(shown3, "field-view: cand[3] is visible when +ADD took slot 3 on page 0");
+    }
+
+    /* On "4663" (pages 1+ have 3 candidate slots + n/N), hi == 7 must be
+     * visible in pill[0..2] rather than hidden off-window. */
+    ui_field_clear(&vf);
+    field_type(&vf, "4663", 3000);
+    if (vf.ncand >= 8) {
+        for (int i = 0; i < 7; i++) {
+            field_key(&vf, HAL_KEY_RIGHT, 3500 + (uint32_t)i);
+        }
+        CHECK(ui_field_highlight(&vf) == 7, "field-view: highlight at cand[7]");
+        ui_field_refresh(&vf);
+        bool shown7 = false;
+        for (int i = 0; i < 3; i++) {
+            if (!lv_obj_has_flag(vf.pill[i], LV_OBJ_FLAG_HIDDEN) &&
+                strcmp(lv_label_get_text(vf.pill_lbl[i]), vf.cand[7].word) == 0) {
+                shown7 = true;
+            }
+        }
+        CHECK(shown7, "field-view: cand[7] is visible on 3-slot paged ribbon");
+    }
+
+    if (vf.blink_timer) {
+        lv_timer_delete(vf.blink_timer);
+        vf.blink_timer = NULL;
+    }
+    lv_obj_delete(vf.root);
+    vf.root = NULL;
+}
+
+/* Audit 2026-11-30 #8/#19: BACK with picker open on compose dismisses only the
+ * picker (never exiting CONV or deleting text), ui_compose_send() preserves
+ * the draft when emit_mine refuses, and UP/DOWN move the multi-line caret. */
+void test_compose_picker_back_and_send(void)
+{
+    test_shell_ensure_init();
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+
+    ui_field_t *f = ui_compose_field();
+    CHECK(ui_compose_key(HAL_KEY_DIGIT_1, 0, 1000),
+          "compose-back: 1 opens picker on empty compose");
+    CHECK(ui_field_picker_open(f), "compose-back: picker is open");
+    CHECK(ui_compose_key(HAL_KEY_BACK, 0, 1100),
+          "compose-back: BACK is consumed to dismiss picker (CONV stays open)");
+    CHECK(!ui_field_picker_open(f), "compose-back: picker dismissed");
+    CHECK(!ui_compose_key(HAL_KEY_BACK, 0, 1200),
+          "compose-back: second BACK on empty closed compose yields to page");
+
+    /* F5a refusal path: no chat selected (DP_CHAT_UID_NONE). Any other uid
+     * resolves to a real or JSON-source chat and is kept, so NONE is the
+     * case where the send is refused. The draft must NOT be cleared. */
+    ui_compose_set_chat(DP_CHAT_UID_NONE);
+    ui_field_insert(f, "draft");
+    CHECK(!ui_compose_send(1500),
+          "compose-send: refused send returns false");
+    CHECK(strcmp(ui_field_text(f), "draft") == 0,
+          "compose-send: draft is preserved on failure");
+
+    /* UP/DOWN repeatable + routed on compose (#8). */
+    CHECK(ui_compose_repeatable(HAL_KEY_UP) && ui_compose_repeatable(HAL_KEY_DOWN),
+          "compose-updown: UP and DOWN are repeatable on compose");
+    ui_compose_clear();
+    char two_lines[70];
+    memset(two_lines, 'a', 40);
+    two_lines[40] = '\0';
+    ui_field_insert(f, two_lines);
+    int end_c = ui_field_caret(f);
+    CHECK(ui_compose_key(HAL_KEY_UP, 0, 1600) && ui_field_caret(f) < end_c,
+          "compose-updown: UP moves caret to previous line");
+    CHECK(ui_compose_key(HAL_KEY_DOWN, 0, 1700) && ui_field_caret(f) == end_c,
+          "compose-updown: DOWN moves caret back down");
+
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_shell_show_screen(UI_SCREEN_HOME);
+}
+
+/* Leg 45: the mode readout in the status bar (every page, readout only),
+ * the DELETE/BACK softkey caps on the conversation page, and the centre
+ * mode cell. Driven through the real seams — the funnel for the caps, the
+ * cell's own tap/hold paths, the model's mutators for the readout, and the
+ * shared status-bar formatter — the same paths the screens take. */
+void test_mode_readout_45(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_load();
+    ui_shell_push_screen(UI_SCREEN_HOME);
+
+    /* (1) The readout, all six lang/mode combinations, changing the instant
+     *     the model setting changes — one poll, no event plumbing. */
+    static const struct { uint8_t lang, mode; const char *expected; } combos[] = {
+        { MODEL_KB_LATIN,  MODEL_KBM_T9,  "En/T9"  },
+        { MODEL_KB_LATIN,  MODEL_KBM_ABC, "En/ABC" },
+        { MODEL_KB_LATIN,  MODEL_KBM_123, "En/123" },
+        { MODEL_KB_HEBREW, MODEL_KBM_T9,  "עב/T9"  },
+        { MODEL_KB_HEBREW, MODEL_KBM_ABC, "עב/ABC" },
+        { MODEL_KB_HEBREW, MODEL_KBM_123, "עב/123" },
+    };
+    for (size_t i = 0; i < sizeof(combos) / sizeof(combos[0]); i++) {
+        model_settings_set_keyboard_lang(combos[i].lang);
+        model_settings_set_keyboard_mode(combos[i].mode);
+        ui_shell_run_iteration();
+        const char *text = ui_shell_test_mode_readout();
+        CHECK(text && strcmp(text, combos[i].expected) == 0,
+              "45: status-bar readout shows <lang>/<mode>");
+        /* The centre cap on HOME is the home page's own action — never the
+         * conversation page's send/voice-note words (the page owns the cap
+         * only while it is on top). */
+        const char *cap = ui_shell_test_centre_cap();
+        CHECK(cap && strcmp(cap, "SEND") != 0 && strcmp(cap, "VOICE") != 0 &&
+              strcmp(cap, "REC") != 0 && strcmp(cap, "LOCK") != 0 &&
+              strcmp(cap, "SELECT") != 0,
+              "45: the centre cap on HOME is not the conversation control");
+    }
+
+    /* (1b) Status bar Wi-Fi icon tracks hal_net_state() dynamically. */
+    hal_net_disconnect();
+    ui_shell_run_iteration();
+    CHECK(!ui_status_bar_test_item_visible(SB_ITEM_WIFI),
+          "sb-wifi: hidden while disconnected");
+    hal_net_connect("HomeNet", "goodpass", false);
+    ui_shell_run_iteration();
+    CHECK(ui_status_bar_test_item_visible(SB_ITEM_WIFI),
+          "sb-wifi: visible once connected");
+    hal_net_disconnect();
+    ui_shell_run_iteration();
+    CHECK(!ui_status_bar_test_item_visible(SB_ITEM_WIFI),
+          "sb-wifi: hides again on disconnect");
+
+    /* (2) The CONV page's keymap — mode-aware: unfocused = NAV (shoulder_l
+     *     = OPTIONS); focusing the field flips it to TYPE (shoulder_l =
+     *     DELETE). Either way shoulder_r is BACK. A previous test (or the
+     *     TYPE-first default, Eli #2) may have left the field focused, so
+     *     the NAV face is asserted from a known-unfocused state. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    if (ui_field_focused(ui_compose_field())) {
+        ui_compose_back_tap();   /* Back #1: TYPE -> NAV */
+    }
+    const keymap_t *km = ui_chatview_keymap();
+    CHECK(km && km->shoulder_l == ACT_OPEN_OPTIONS,
+          "45: NAV keymap shoulder_l binds ACT_OPEN_OPTIONS");
+    CHECK(km && km->shoulder_r == ACT_GO_BACK,
+          "45: keymap shoulder_r binds ACT_GO_BACK");
+    CHECK(km && ui_keymap_label(km->shoulder_l) &&
+          strcmp(ui_keymap_label(km->shoulder_l), "OPTIONS") == 0,
+          "45: OPTIONS cap reads OPTIONS in NAV");
+    CHECK(km && ui_keymap_label(km->shoulder_r) &&
+          strcmp(ui_keymap_label(km->shoulder_r), "BACK") == 0,
+          "45: BACK cap reads BACK");
+    ui_compose_set_focus(true);
+    km = ui_chatview_keymap();
+    CHECK(km && km->shoulder_l == ACT_DELETE,
+          "45: TYPE keymap shoulder_l binds ACT_DELETE");
+    CHECK(km && ui_keymap_label(km->shoulder_l) &&
+          strcmp(ui_keymap_label(km->shoulder_l), "DELETE") == 0,
+          "45: DELETE cap reads DELETE in TYPE");
+    ui_compose_set_focus(false);
+
+    /* (3) The two-tap BACK rule through the caps — the funnel. First tap
+     *     exits typing and keeps the draft; second tap leaves the page. */
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_t *f = ui_compose_field();
+    ui_field_set_focus(f, true);
+    ui_field_insert(f, "hello");
+    ui_shell_test_softkey_tap(HAL_KEY_SHOULDER_R);   /* the BACK cap */
+    CHECK(!ui_field_focused(f), "45: BACK cap #1 deactivates the field");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0,
+          "45: the draft survives the first tap");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "45: BACK cap #1 stays on the page");
+    ui_shell_test_softkey_tap(HAL_KEY_SHOULDER_R);   /* the BACK cap again */
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "45: BACK cap #2 leaves the page");
+
+    /* (4) The DELETE cap: the field's own deletion path, via the funnel. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_set_focus(f, true);
+    ui_field_insert(f, "hello");
+    ui_shell_test_softkey_tap(HAL_KEY_SHOULDER_L);   /* the DELETE cap */
+    CHECK(strcmp(ui_field_text(f), "hell") == 0,
+          "45: DELETE cap removes one character via the field's own path");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "45: DELETE cap never leaves the page");
+
+    /* (5) The centre cap: the takeover strip's middle cap — the send/voice-
+     *     note control, exactly the default three-cap path's middle cap.
+     *     VOICE while the field is empty, SEND once there is text, REC while
+     *     a note runs; the status bar keeps the mode/language readout. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_shell_typing_sync(ui_compose_field());   /* the production on_show path */
+    /* Leg 1: showing the chat page lands in NAV (the field unfocused), so
+     * the TYPE premise is set AFTER the page shows — through the one focus
+     * path, which is what the production typing keys use too. */
+    ui_field_set_mode(f, UI_FIELD_MODE_T9);
+    ui_compose_set_focus(true);
+
+    const char *cap = ui_shell_test_centre_cap();
+    CHECK(cap && strcmp(cap, "SELECT") == 0,
+          "45: the centre cap shows SELECT on an empty field (Eli label-only)");
+
+    /* Text in the field: the cap STILL reads SELECT (Eli 10/12 label-only —
+     * the resting word never changes; sending is the CALL button's job) —
+     * repainted through the same production relayout path the page takes.
+     * Tapping the cap through the generic funnel must NOT send — the page
+     * owns the cap (regression check). */
+    ui_field_insert(f, "hello");
+    ui_compose_relayout();   /* the page's repaint path, fired by the field change */
+    CHECK(strcmp(ui_shell_test_centre_cap(), "SELECT") == 0,
+          "45: the centre cap stays SELECT once text is typed");
+    ui_shell_test_softkey_tap(HAL_KEY_OK);   /* the generic funnel is guarded */
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "45: the generic OK tap does not leave the page");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0,
+          "45: the draft survives the guarded tap");
+
+    /* A live note turns the cap back to the capture control (#41 B4). */
+    ui_compose_clear();   /* drop the draft: the field is empty again */
+    ui_compose_key_down(HAL_KEY_OK, 0x100);   /* hold OK: the voice note starts */
+    CHECK(strcmp(ui_shell_test_centre_cap(), "REC") == 0,
+          "45: the centre cap shows REC while a note runs");
+
+    /* The release ends the note here (the double-press window keeps the
+     * deliver deferred); the tick delivers it and the cap returns to its
+     * resting word, SELECT. */
+    ui_compose_key(HAL_KEY_OK, 0, 0x400);
+    ui_compose_tick(0x1000);   /* the deferred window closes: deliver + reset */
+    CHECK(strcmp(ui_shell_test_centre_cap(), "SELECT") == 0,
+          "45: the centre cap returns to SELECT once the note ends");
+
+    /* The status bar keeps the mode/language readout the caps never show. */
+    ui_shell_run_iteration();
+    CHECK(strcmp(ui_shell_test_mode_readout(), "En/T9") == 0,
+          "45: the status bar keeps the mode/language readout");
+
+    /* Regression (Eli 10/12, BUG-B override): the old shape — OK starting a
+     * note while the field was unfocused — is now gated: NAV declines it.
+     * The stuck-capture regression it guarded lives on in its new shape: a
+     * note started in TYPE that loses focus mid-hold still finishes on
+     * release (the g_mic_ok path), never stuck in RECORDING. */
+    ui_compose_back_tap();   /* Back #1: unfocus the field */
+    CHECK(!ui_field_focused(f), "45: Back #1 unfocuses the field");
+    CHECK(!ui_compose_key_down(HAL_KEY_OK, 0x2000),
+          "45: OK in NAV no longer starts recording (BUG-B gate)");
+    CHECK(strcmp(ui_shell_test_centre_cap(), "SELECT") == 0,
+          "45: the cap stays SELECT — NAV records nothing");
+    ui_compose_set_focus(true);
+    CHECK(ui_compose_key_down(HAL_KEY_OK, 0x2100),
+          "45: the TYPE press starts the note again");
+    ui_compose_set_focus(false);   /* focus lost mid-hold */
+    CHECK(ui_compose_test_capture_running(),
+          "45: the in-flight note survives the focus loss");
+    CHECK(ui_compose_key(HAL_KEY_OK, 500, 0x2500),
+          "45: hardware OK release is consumed while field unfocused");
+    CHECK(strcmp(ui_shell_test_centre_cap(), "SELECT") == 0,
+          "45: centre cap returns to SELECT on release (not stuck in REC)");
+    ui_compose_tick(0x3000);   /* window closes cleanly */
+
+    /* Back #2 leaves CONV; on HOME the shared centre cap's compose touch
+     * handlers must stay inert and never overwrite OPEN with REC/VOICE. */
+    ui_compose_back_tap();
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "45: Back #2 leaves CONV for HOME");
+    CHECK(strcmp(ui_shell_test_centre_cap(), "OPEN") == 0,
+          "45: HOME centre cap is OPEN after leaving CONV");
+    lv_obj_t *centre = ui_shell_centre_cap();
+    lv_obj_send_event(centre, LV_EVENT_PRESSED, NULL);
+    CHECK(strcmp(ui_shell_test_centre_cap(), "OPEN") == 0,
+          "45: pressing centre cap on HOME does not change it to REC/VOICE");
+    /* Re-entering CONV: with no chat open (forgotten), on_show leaves the
+     * page in NAV — the never-opened path. The #2 TYPE-first re-entry is
+     * asserted in test_chat_expand_collapse (the re-open lands in TYPE). */
+    ui_chatview_test_forget();
+    if (ui_field_focused(ui_compose_field())) {
+        ui_compose_set_focus(false);   /* deterministic never-opened entry */
+    }
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    CHECK(!ui_field_focused(ui_compose_field()),
+          "45: re-entering CONV (no chat open) lands in NAV, field unfocused");
+    CHECK(ui_chatview_mode() == CHAT_MODE_NAV,
+          "45: re-entering CONV is NAV");
+    CHECK(ui_chatview_key(HAL_KEY_DIGIT_5, 0, 1000),
+          "45: a typing key on the NAV page is consumed");
+    CHECK(ui_field_focused(ui_compose_field()),
+          "45: one typing key enters TYPE");
+    ui_compose_back_tap();   /* leave TYPE before the next test's teardown */
+
+    /* back to factory state for the tests that follow */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_push_screen(UI_SCREEN_HOME);
+}
+
+/* Leg 44 (compose row): Back (two-tap), Delete (the field's own path) and
+ * the sticky keyboard-mode indicator. Driven through the real seams —
+ * ui_compose_back_tap()/ui_compose_delete_tap() and the shared field — the
+ * same path the buttons take. */
+void test_compose_row_44(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+
+    /* (1) The two-tap Back rule — FIRST tap exits typing (the field
+     *     deactivates, the ribbon hides, the draft survives), SECOND tap
+     *     leaves the page. Pre-fix there was no Back button: the shoulder
+     *     deleted a character instead of exiting typing — the rule this
+     *     test pins is the new control's, stated in ui_compose.c. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV, "44: the CONV page is on top");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_t *f = ui_compose_field();
+    ui_field_set_focus(f, true);   /* establish the "typing" premise */
+    CHECK(ui_field_focused(f), "44: the field is focused (typing)");
+    ui_field_insert(f, "hello");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0, "44: a draft is in the field");
+
+    ui_compose_back_tap();
+    CHECK(!ui_field_focused(f), "44: Back #1 deactivates the field");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0, "44: the draft survives tap 1");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "44: Back #1 does NOT leave the page");
+
+    ui_compose_back_tap();
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "44: Back #2 leaves the page");
+
+    /* (2) Delete: the field's own deletion path, and never a page leave. */
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_set_focus(f, true);
+    ui_field_insert(f, "hello");
+    ui_compose_delete_tap();
+    CHECK(strcmp(ui_field_text(f), "hell") == 0,
+          "44: Delete removes one character via the field's own path");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV, "44: Delete never leaves the page");
+
+    /* An empty field: Delete keeps its no-op shape — nothing is lost,
+     * nothing leaves the page (the field declines the key). */
+    ui_field_clear(f);
+    ui_compose_delete_tap();
+    CHECK(strcmp(ui_field_text(f), "") == 0, "44: empty field stays empty");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "44: Delete on an empty field stays on the page");
+
+    /* (3) The sticky keyboard mode: the mode is the phone's state, not the
+     *     page's — it persists across a page change and a "reboot", and a
+     *     fresh field opens in the saved mode. */
+    ui_field_set_focus(f, true);
+    CHECK(ui_field_mode(f) == UI_FIELD_MODE_T9, "44: factory mode is T9");
+    ui_field_cycle_mode(f);
+    CHECK(ui_field_mode(f) == UI_FIELD_MODE_ABC, "44: mode cycles to ABC");
+
+    ui_shell_show_screen(UI_SCREEN_HOME);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    CHECK(ui_field_mode(ui_compose_field()) == UI_FIELD_MODE_ABC,
+          "44: mode survives a page change");
+
+    model_settings_reset();
+    CHECK(model_settings_load() == 0, "44: settings reload ok");
+    CHECK(model_settings()->keyboard_mode == MODEL_KBM_ABC,
+          "44: the mode persisted to storage and came back");
+
+    /* Fresh field (a new page-opening field) opens in the saved mode. */
+    ui_field_t f2;
+    ui_field_init(&f2, ui_typing_engine(), ui_typing_dict());
+    CHECK(ui_field_mode(&f2) == UI_FIELD_MODE_ABC,
+          "44: a fresh field opens in the saved mode");
+
+    /* (4) Language is persisted too (the sentinel "עב" is its display form). */
+    model_settings_set_keyboard_lang(MODEL_KB_HEBREW);
+    model_settings_reset();
+    CHECK(model_settings_load() == 0, "44: settings reload ok");
+    CHECK(model_settings()->keyboard_lang == MODEL_KB_HEBREW,
+          "44: the language persisted and came back");
+    CHECK(model_settings()->keyboard_mode == MODEL_KBM_ABC,
+          "44: and the mode came back side by side");
+
+    /* Factory state for the tests that follow */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_show_screen(UI_SCREEN_HOME);
+}
+
+/* Audit 2026-11-30 #13 (a): BACK and MENU belong to an open sidebar. Before
+ * the fix BACK popped the page underneath (and on HOME also opened Quick
+ * Actions, stranding two overlays) and MENU activated the covered page.
+ * Driven through the shell's real KEY_UP path (ui_shell_test_key), the same
+ * entry ui_input's callback uses. */
+
+/* M3 (phase-0 audit): BACK in a populated editor deletes a character
+ * instead of popping the page — on the device the Back shoulder is
+ * SHOULDER_R, and the field's BACK is backspace. Driven through the shell's
+ * real key path (headless: ui_field_* needs no view). Fails on the old code,
+ * where SHOULDER_R fell through the page's keymap and popped the page. */
+void test_editor_back_deletes_not_pops(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    model_settings_set_flavour_text("ABCD");
+
+    ui_shell_push_screen(UI_SCREEN_FLAVOUR_TEXT);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "editor-back: flavour page is on top");
+    CHECK(strlen(ui_field_text(ui_flavourtext_field())) == 4,
+          "editor-back: the draft is seeded from the model");
+
+    /* SHOULDER_R (the device's Back shoulder) deletes one character and
+     * stays on the page — it must not pop back to HOME. */
+    ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "editor-back: SHOULDER_R did not pop the editor page");
+    CHECK(strlen(ui_field_text(ui_flavourtext_field())) == 3,
+          "editor-back: SHOULDER_R deleted one character");
+
+    /* The desktop BACK key deletes one character too (the page hook path). */
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "editor-back: BACK did not pop the editor page");
+    CHECK(strlen(ui_field_text(ui_flavourtext_field())) == 2,
+          "editor-back: BACK deleted one character");
+
+    /* An empty draft hands BACK to the shell: the page pops. (Bounded:
+     * the draft only shrinks while the page stays up.) */
+    for (int i = 0; i < 8; i++) {
+        if (strlen(ui_field_text(ui_flavourtext_field())) == 0) break;
+        ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);
+        if (ui_shell_screen() != UI_SCREEN_FLAVOUR_TEXT) break;
+    }
+    if (ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT) {
+        ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);   /* on the empty draft */
+    }
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "editor-back: BACK on an empty draft pops the page");
+
+    /* The dial page (NUM mode): SHOULDER_R deletes a digit and never
+     * pops — the numeric field stays honest (only digits, the rows
+     * re-rank after the delete). */
+    ui_shell_push_screen(UI_SCREEN_DIAL);
+    CHECK(ui_shell_screen() == UI_SCREEN_DIAL,
+          "editor-back: dial page is on top");
+    ui_dial_open("5");
+    CHECK(ui_dial_number()[0] == '5',
+          "editor-back: the dial number line is seeded");
+    CHECK(ui_dial_key(HAL_KEY_SHOULDER_R, 0, 100),
+          "editor-back: dial SHOULDER_R is consumed by the field");
+    CHECK(strcmp(ui_dial_number(), "") == 0,
+          "editor-back: dial SHOULDER_R deleted the digit");
+
+    /* Factory state for the tests that follow. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
+/* Audit M4-R3: a TOUCH BACK (the right softkey cap, HAL_KEY_SHOULDER_R)
+ * on a dial page must run through the page's own key path — the field, the
+ * row re-rank and the CALL target — instead of the shell mutating the field
+ * behind the page and leaving the rows stale. Driven through the shell's
+ * ONE softkey funnel (ui_shell_test_softkey_tap). Fails on the pre-fix
+ * tree, where the box showed the deleted digit while row 0 and the CALL
+ * target still said "999". */
+void test_softkey_tap_back_on_dial(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+
+    ui_shell_push_screen(UI_SCREEN_DIAL);
+    CHECK(ui_shell_screen() == UI_SCREEN_DIAL,
+          "softkey-tap: dial page is on top");
+    ui_dial_open(NULL);
+    for (int i = 0; i < 3; i++) {
+        CHECK(ui_dial_key(HAL_KEY_DIGIT_9, 0, 100 + (uint32_t)i * 10),
+              "softkey-tap: a 9 is consumed");
+    }
+    CHECK(strcmp(ui_dial_number(), "999") == 0,
+          "softkey-tap: the number line holds 999");
+    CHECK(ui_dial_row_label(0) != NULL &&
+          strcmp(ui_dial_row_label(0), "999") == 0,
+          "softkey-tap: row 0 is the typed number 999");
+    CHECK(strcmp(ui_dial_call_title(), "999") == 0,
+          "softkey-tap: the CALL target is 999");
+
+    /* The right-cap touch: the shell's one BACK path. */
+    ui_shell_test_softkey_tap(HAL_KEY_SHOULDER_R);
+
+    CHECK(ui_shell_screen() == UI_SCREEN_DIAL,
+          "softkey-tap: the touch did not pop the page");
+    CHECK(strcmp(ui_dial_number(), "99") == 0,
+          "softkey-tap: the box re-derives to 99");
+    CHECK(ui_dial_row_label(0) != NULL &&
+          strcmp(ui_dial_row_label(0), "99") == 0,
+          "softkey-tap: row 0 re-derives to 99");
+    CHECK(strcmp(ui_dial_row_sub(0), "Not saved") == 0,
+          "softkey-tap: row 0\'s sub re-derives");
+    CHECK(strcmp(ui_dial_call_title(), "99") == 0,
+          "softkey-tap: the CALL target re-derives to 99");
+
+    /* Factory state for the tests that follow. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
+/* Audit M4-R3: BACK during a word-1 T9 composition must delete the
+ * composition, never pop the page. The field's committed text is empty
+ * (the word lives in f->word), so the buggy text-only emptiness test sent
+ * BACK straight to ACT_GO_BACK and stranded the half-typed word. */
+void test_softkey_tap_back_in_composition(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    model_settings_set_flavour_text("");
+
+    ui_shell_push_screen(UI_SCREEN_FLAVOUR_TEXT);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "softkey-tap-b: flavour page is on top");
+    ui_field_t *f = ui_flavourtext_field();
+    CHECK(f != NULL && ui_field_text(f)[0] == '\0',
+          "softkey-tap-b: the draft is empty");
+
+    CHECK(ui_flavourtext_key(HAL_KEY_DIGIT_4, 0, 1000),
+          "softkey-tap-b: a 4 is consumed");
+    CHECK(ui_flavourtext_key(HAL_KEY_DIGIT_3, 0, 1010),
+          "softkey-tap-b: a 3 is consumed");
+    CHECK(ui_field_word(f)[0] != '\0',
+          "softkey-tap-b: a word is in flight");
+    size_t before = strlen(ui_field_word(f));
+
+    ui_shell_test_softkey_tap(HAL_KEY_BACK);
+
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "softkey-tap-b: BACK did not pop the page");
+    CHECK(strlen(ui_field_word(f)) < before,
+          "softkey-tap-b: the composition shrank");
+
+    /* Factory state for the tests that follow. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
+/* Audit M4-R3: BACK with the punctuation picker open closes the picker
+ * and deletes NOTHING — the committed text survives. */
+void test_softkey_tap_back_picker_open(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+
+    ui_shell_push_screen(UI_SCREEN_CONV);
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "softkey-tap-c: conv page is on top");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+
+    ui_field_t *f = ui_compose_field();
+    ui_field_insert(f, "hello");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0,
+          "softkey-tap-c: the field holds committed text");
+
+    CHECK(ui_compose_key(HAL_KEY_DIGIT_1, 0, 1000),
+          "softkey-tap-c: 1 opens the picker");
+    CHECK(ui_field_picker_open(f),
+          "softkey-tap-c: the picker is open");
+
+    ui_shell_test_softkey_tap(HAL_KEY_BACK);
+
+    CHECK(!ui_field_picker_open(f),
+          "softkey-tap-c: BACK closed the picker");
+    CHECK(strcmp(ui_field_text(f), "hello") == 0,
+          "softkey-tap-c: nothing was deleted");
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "softkey-tap-c: the page did not pop");
+
+    ui_compose_clear();
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
+/* Audit M4-R3: BACK on a truly empty editor pops the page, as before. */
+void test_softkey_tap_back_empty_pops(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    model_settings_set_flavour_text("");
+
+    ui_shell_push_screen(UI_SCREEN_FLAVOUR_TEXT);
+    CHECK(ui_shell_screen() == UI_SCREEN_FLAVOUR_TEXT,
+          "softkey-tap-d: flavour page is on top");
+    CHECK(ui_field_text(ui_flavourtext_field())[0] == '\0',
+          "softkey-tap-d: the draft is empty");
+
+    ui_shell_test_softkey_tap(HAL_KEY_BACK);
+
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "softkey-tap-d: BACK on an empty draft pops the page");
+
+    /* Factory state for the tests that follow. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+}
+
+void test_shell_back_and_menu_under_sidebar(void)
+{
+    test_shell_ensure_init();
+    ui_shell_test_key(HAL_KEY_HOME, 0);   /* real go_home(): stack = HOME */
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME, "sidebar-back: HOME is the top");
+
+    /* HOME, no overlay: CENTER opens the main menu, so the stack is
+     * HOME -> MENU. */
+    ui_shell_test_key(HAL_KEY_OK, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_MENU, "sidebar-back: CENTER pushed MENU");
+    CHECK(!ui_sidebar_is_open(), "sidebar-back: the new page opened clean");
+
+    /* BACK with the menu's sidebar open closes the overlay and leaves MENU
+     * on the stack; the bug popped the page underneath instead. */
+    ui_sidebar_open_for(UI_SCREEN_MENU);
+    CHECK(ui_sidebar_is_open(), "sidebar-back: the overlay is open");
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(!ui_sidebar_is_open(), "sidebar-back: BACK closed the overlay");
+    CHECK(ui_shell_screen() == UI_SCREEN_MENU,
+          "sidebar-back: BACK did not pop the page under it");
+
+    /* MENU with the overlay open runs the overlay's own option (MENU has
+     * exactly one, Settings, which acts in place) — not the covered page. */
+    ui_sidebar_open_for(UI_SCREEN_MENU);
+    ui_shell_test_key(HAL_KEY_MENU, 0);
+    CHECK(!ui_sidebar_is_open(), "sidebar-menu: MENU ran the overlay's option");
+    CHECK(ui_shell_screen() == UI_SCREEN_MENU,
+          "sidebar-menu: the covered page was not activated");
+
+    /* With no overlay BACK is the page's again: MENU pops back to HOME. */
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "sidebar-back: without an overlay BACK pops");
+
+    /* The same BACK on HOME must never leave two overlays up (the HOME
+     * stack bottom used to open Quick Actions beside the open sidebar). */
+    ui_sidebar_open_for(UI_SCREEN_HOME);
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(!ui_sidebar_is_open(), "sidebar-home-back: BACK closed the overlay");
+    CHECK(!ui_quick_is_open(),
+          "sidebar-home-back: BACK did not also open Quick Actions");
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "sidebar-home-back: HOME is still the top");
+}
+
+/* Audit 2026-11-30 #13 (b): a HELD key with a shortcut assignment must not
+ * fire while the sidebar is open — its rows are the target then. The closed
+ * sidebar case is checked too, so the guard cannot pass by being dead. */
+void test_shell_held_shortcut_under_sidebar(void)
+{
+    test_shell_ensure_init();
+
+    /* Factory map: T9-1 calls Mom (contact 0). */
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    model_settings_reset();
+    ui_shortcuts_refresh();
+    CHECK(ui_shortcut_contact_for(HAL_KEY_DIGIT_1) == 0,
+          "sidebar-hold: factory T9-1 calls Mom");
+
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME, "sidebar-hold: HOME is the top");
+
+    ui_sidebar_open_for(UI_SCREEN_HOME);
+    ui_shell_test_key(HAL_KEY_DIGIT_1, UI_LONG_PRESS_MS + 100);
+    CHECK(ui_sidebar_is_open(), "sidebar-hold: the overlay kept the pad");
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "sidebar-hold: the held shortcut did not navigate away");
+
+    /* Overlay closed: the very same hold does fire (the call stub). */
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(!ui_sidebar_is_open(), "sidebar-hold: BACK closed the overlay");
+    ui_shell_test_key(HAL_KEY_DIGIT_1, UI_LONG_PRESS_MS + 100);
+    CHECK(ui_shell_screen() == UI_SCREEN_STUB,
+          "sidebar-hold: with no overlay the hold fires the shortcut");
+    ui_shell_test_key(HAL_KEY_HOME, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME, "sidebar-hold: back on HOME");
+}
+
+/* Audit 2026-11-30 #13 (c): dismissing Quick Actions with a key must re-arm
+ * the HOME wallpaper loop the sheet's presence stopped. The sheet is opened
+ * by its real gesture (ui_shell_test_pull_down -> page_vswipe), so the test
+ * sees the same timer state production does. */
+void test_shell_quick_dismiss_rearms_wallpaper(void)
+{
+    test_shell_ensure_init();
+
+    /* The tick loop only exists with a real wallpaper chosen (factory NONE). */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_CITY);
+    model_settings_set_wallpaper_animate(true);
+
+    ui_shell_test_key(HAL_KEY_HOME, 0);   /* go_home(): stack HOME + sync */
+    CHECK(!ui_quick_is_open(), "quick-dismiss: the sheet starts closed");
+    CHECK(ui_shell_wallpaper_timer_armed(),
+          "quick-dismiss: HOME with a wallpaper arms the tick loop");
+
+    ui_shell_test_pull_down();
+    CHECK(ui_quick_is_open(), "quick-dismiss: the pull-down opened the sheet");
+    CHECK(!ui_shell_wallpaper_timer_armed(),
+          "quick-dismiss: an open sheet stops the wallpaper loop");
+
+    /* The bug: the dismiss closed the sheet but left g_wp_timer NULL until
+     * HOME was re-entered, freezing the animation. */
+    ui_shell_test_key(HAL_KEY_BACK, 0);
+    CHECK(!ui_quick_is_open(), "quick-dismiss: BACK closed the sheet");
+    CHECK(ui_shell_wallpaper_timer_armed(),
+          "quick-dismiss: the dismissing key re-armed the wallpaper loop");
+
+    /* Restore the factory wallpaper choice and drop the loop. */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    ui_shell_show_screen(UI_SCREEN_HOME);
+    CHECK(!ui_shell_wallpaper_timer_armed(),
+          "quick-dismiss: NONE leaves no loop behind");
+}
+
+/* stage1+stage3 merge: keep both */
+/* Stage 2 — the flavour editor page: the draft never writes the model,
+ * BACK cancels and the old value stands, OK commits.
+ * View-level (plain build only, like the other shell/view tests). */
+void test_flavourtext_page(void)
+{
+    test_shell_ensure_init();
+
+    model_settings_reset();
+    model_settings_set_flavour_text("OLD");
+
+    ui_flavourtext_build(lv_screen_active());
+    ui_flavourtext_on_show();
+    ui_field_t *f = ui_flavourtext_field();
+    CHECK(f != NULL && strcmp(ui_field_text(f), "OLD") == 0,
+          "flavour-page: on_show seeds the draft from the model");
+
+    /* OK is the page's save action — the field never sees it. */
+    CHECK(!ui_flavourtext_key(HAL_KEY_OK, 0, 0),
+          "flavour-page: OK falls through to the shell");
+
+    /* Typing a draft is consumed by the field and never writes the model. */
+    CHECK(ui_flavourtext_key(HAL_KEY_DIGIT_2, 0, 1000),
+          "flavour-page: a draft is consumed by the field");
+    CHECK(strcmp(model_settings()->flavour_text, "OLD") == 0,
+          "flavour-page: the model never sees a draft");
+
+    /* BACK retreats the composing word, then the committed characters,
+     * and falls back to the shell once the box is empty. */
+    CHECK(ui_flavourtext_key(HAL_KEY_BACK, 0, 1200),
+          "flavour-page: BACK retreats the draft word");
+    CHECK(ui_flavourtext_key(HAL_KEY_BACK, 0, 1300),
+          "flavour-page: BACK deletes a character");
+    CHECK(ui_flavourtext_key(HAL_KEY_BACK, 0, 1400),
+          "flavour-page: BACK deletes another");
+    CHECK(ui_flavourtext_key(HAL_KEY_BACK, 0, 1500),
+          "flavour-page: BACK deletes the last character");
+    CHECK(!ui_flavourtext_key(HAL_KEY_BACK, 0, 1600),
+          "flavour-page: BACK on an empty box hands back to the shell");
+    CHECK(strcmp(model_settings()->flavour_text, "OLD") == 0,
+          "flavour-page: the old value stands after the cancel");
+
+    /* A changed draft commits — the persisted value is the draft. */
+    model_settings_set_flavour_text("OLD");
+    ui_flavourtext_on_show();
+    ui_flavourtext_key(HAL_KEY_DIGIT_2, 0, 2000);
+    char draft[128];
+    ui_field_take_text(f, draft, sizeof draft);   /* commits the draft word */
+    CHECK(strcmp(draft, "OLD") != 0,
+          "flavour-page: the draft grows");
+    CHECK(ui_flavourtext_commit(),
+          "flavour-page: OK commits a changed draft");
+    CHECK(strcmp(model_settings()->flavour_text, draft) == 0,
+          "flavour-page: the committed draft is persisted");
+
+    /* An unchanged draft saves nothing. */
+    model_settings_set_flavour_text("OLD");
+    ui_flavourtext_on_show();
+    CHECK(!ui_flavourtext_commit(),
+          "flavour-page: an unchanged draft is a no-op");
+
+    /* Factory restored for the tests that follow. */
+    model_settings_set_flavour_text("OK: MENU  ·  END: LOCK");
+}
+
+/* Stage 1 — the key-affordance hint on HOME: ACCENT colour (not TEXT_DIM),
+ * above the wallpaper canvas at all times. View-level (runs in the plain
+ * build, like the other shell/view tests in this file). */
+void test_home_hint_role_and_zorder(void)
+{
+    test_shell_ensure_init();
+
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    lv_obj_t *root = ui_home_build(lv_screen_active());
+    CHECK(root != NULL, "home-hint: built");
+    lv_obj_t *hint = ui_home_hint();
+    CHECK(hint != NULL, "home-hint: exists");
+    CHECK(hint && lv_label_get_text(hint)
+                && strcmp(lv_label_get_text(hint), "OK: MENU  ·  END: LOCK") == 0,
+          "home-hint: string unchanged");
+    CHECK(hint && lv_color_eq(lv_obj_get_style_text_color(hint, 0), ui_color(UI_ROLE_ACCENT)),
+          "home-hint: ACCENT colour");
+
+    /* A wallpaper attached: the canvas must sit at the back and the hint
+     * strictly above it. */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_CITY);
+    ui_home_restyle();
+    lv_obj_t *canvas = ui_wallpaper_attach(root);   /* idempotent: same canvas */
+    CHECK(canvas != NULL, "home-hint: canvas attached");
+    CHECK(canvas && lv_obj_get_parent(canvas) == root, "home-hint: canvas in root");
+    int n = lv_obj_get_child_count(root);
+    int h_idx = -1, c_idx = -1;
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *c = lv_obj_get_child(root, i);
+        if (c == hint) h_idx = i;
+        if (c == canvas) c_idx = i;
+    }
+    CHECK(c_idx == 0, "home-hint: canvas pinned at the back");
+    CHECK(h_idx > 0 && h_idx > c_idx, "home-hint: hint above the canvas");
+    CHECK(lv_color_eq(lv_obj_get_style_text_color(hint, 0), ui_color(UI_ROLE_ACCENT)),
+          "home-hint: restyle keeps ACCENT");
+
+    /* Controller state: back to NONE, restyle must not leave a canvas alive
+     * behind the hint. */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    ui_home_restyle();
+    CHECK(ui_wallpaper_get() == UI_WP_NONE, "home-hint: NONE restored");
+    CHECK(lv_color_eq(lv_obj_get_style_text_color(hint, 0), ui_color(UI_ROLE_ACCENT)),
+          "home-hint: NONE keeps ACCENT");
+}
+
+/* Stage 3 — the wallpaper selector, driven the way the panel drives it: the
+ * harness's screen request, then LEFT/RIGHT/OK/BACK through the production
+ * key path (the page's registry keymap, its cycle callback and its on_show /
+ * on_hide). Asserts the three things the stage promises: cycling wraps both
+ * ways, BACK leaves the stored choice alone, OK persists it — and that the
+ * preview is drawn through the model-less seam, not by writing the setting. */
+void test_wallpaper_selector(void)
+{
+    test_shell_ensure_init();
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+
+    ui_shell_request_screen(UI_SCREEN_WALLPAPER);
+    ui_shell_run_iteration();   /* the request lands: HOME -> the selector */
+    CHECK(ui_shell_screen() == UI_SCREEN_WALLPAPER,
+          "wallpaper-select: the page opens");
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_NONE,
+          "wallpaper-select: it opens on the stored design");
+    CHECK(ui_wallpaper_select_original() == UI_WP_NONE,
+          "wallpaper-select: the original is remembered");
+
+    /* RIGHT previews the next design — and writes nothing. */
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_ARABIAN_NIGHTS,
+          "wallpaper-select: RIGHT previews the next design");
+    CHECK(ui_wallpaper_get() == UI_WP_ARABIAN_NIGHTS,
+          "wallpaper-select: HOME's draw path renders the candidate");
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_NONE,
+          "wallpaper-select: the preview writes no setting");
+
+    /* LEFT steps back, and each direction wraps on the seven-design ring. */
+    ui_shell_test_key(HAL_KEY_LEFT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_NONE,
+          "wallpaper-select: LEFT previews the previous design");
+    ui_shell_test_key(HAL_KEY_LEFT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_BATTLESTATION,
+          "wallpaper-select: LEFT wraps NONE -> BATTLESTATION");
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_NONE,
+          "wallpaper-select: RIGHT wraps BATTLESTATION -> NONE");
+    for (int i = 0; i < 6; i++) {
+        ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    }
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_BATTLESTATION,
+          "wallpaper-select: six RIGHTs reach BATTLESTATION");
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_wallpaper_select_candidate() == UI_WP_NONE,
+          "wallpaper-select: the seventh RIGHT wraps to NONE");
+
+    /* BACK: the page pops and the stored choice is untouched. */
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);   /* preview ARABIAN NIGHTS */
+    ui_shell_test_key(HAL_KEY_SHOULDER_R, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "wallpaper-select: BACK returns to HOME");
+    CHECK(model_settings()->wallpaper == MODEL_WALLPAPER_NONE,
+          "wallpaper-select: BACK persists nothing");
+    CHECK(ui_wallpaper_get() == UI_WP_NONE,
+          "wallpaper-select: BACK leaves no preview frame behind");
+    ui_shell_run_iteration();   /* a frame after BACK must not repaint it */
+    CHECK(ui_wallpaper_get() == UI_WP_NONE,
+          "wallpaper-select: the preview stays gone on the next frame");
+
+    /* OK: the candidate is written through the settings path and the page
+     * pops back to the screen it came from. */
+    ui_shell_request_screen(UI_SCREEN_WALLPAPER);
+    ui_shell_run_iteration();
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);   /* ARABIAN NIGHTS */
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);   /* CITY           */
+    ui_shell_test_key(HAL_KEY_OK, 0);
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "wallpaper-select: OK returns to HOME");
+    CHECK(model_settings()->wallpaper == UI_WP_CITY,
+          "wallpaper-select: OK persists the design");
+    CHECK(ui_wallpaper_get() == UI_WP_CITY,
+          "wallpaper-select: the applied design is what HOME wears");
+
+    /* Factory state for the tests that follow. */
+    model_settings_set_wallpaper(MODEL_WALLPAPER_NONE);
+    ui_home_restyle();
+}
+
+/* Stage 4a — the chat list's strip is the device's chat GROUPS, and it is
+ * driven the way the panel drives it (the shell's screen request, then d-pad
+ * L/R through the page's own keymap and cycle callback). Asserts the four
+ * things the stage promises: the cells are groups (not chats) with the
+ * catch-all first and Archived last, cycling wraps at both ends, a group cell
+ * filters the rows to its members, and the whole strip never exceeds the
+ * renderer's cell budget.
+ *
+ * The chats come from the committed groups fixture through the explicit
+ * source path (no live store), which is the fresh-clone demo state; the group
+ * table is seeded in memory, the same call a 4b import will make. */
+void test_chat_strip_groups(void)
+{
+    /* The chat page builds on first show (lazy construction): its strip is
+     * resolved at that moment, so the world is set up before the shell boots. */
+    model_chats_live_reset();                       /* the fixture, not the store */
+    ui_chat_source_set_path("fixtures/chats.groups.json");
+
+    model_groups_reset();
+    CHECK(model_groups_add("Family") == 0, "strip-page: group 0");
+    CHECK(model_groups_add("Friends") == 1, "strip-page: group 1");
+    CHECK(model_groups_add("Book Club") == 2, "strip-page: group 2");
+    CHECK(model_groups_add("Neighbourhood") == 3, "strip-page: group 3");
+    CHECK(model_groups_add("Sports") == 4, "strip-page: group 4");
+    CHECK(model_groups_add("The Long Name Group That Truncates") == 5,
+          "strip-page: a long name is stored whole");
+    model_group_assign(NULL, "Family", 0);
+    model_group_assign(NULL, "Grandma", 0);
+    model_group_assign(NULL, "Dad", 0);            /* an SMS chat, too */
+    model_group_assign(NULL, "Alex", 1);
+    model_group_assign(NULL, "Sam", 1);
+    model_group_assign(NULL, "Book Club", 2);
+    model_group_assign(NULL, "Neighbourhood", 3);
+    model_group_assign(NULL, "Five-a-side", 4);
+    model_group_assign(NULL, "Long Name Group That Must Truncate With An Ellipsis", 5);
+
+    test_shell_ensure_init();
+
+    ui_shell_request_screen(UI_SCREEN_CHATLIST);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CHATLIST, "strip-page: the chat page opens");
+
+    /* Six groups + the catch-all + Archived: every cell is a GROUP, and the
+     * whole set fits the renderer's budget with nothing clamped away. */
+    CHECK(ui_messaging_cell_count() == 8,
+          "strip-page: 6 groups + All + Archived = 8 cells, none dropped");
+    list_page_t *p = ui_messaging_page();
+    CHECK(p != NULL && ui_list_cat(p) == 0, "strip-page: lands on the catch-all");
+
+    /* A chat assigned to a group appears under it: the Family cell's rows
+     * are the three Family chats (the SMS one included). */
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_list_cat(p) == 1, "strip-page: RIGHT selects the Family cell");
+    CHECK(ui_messaging_selected_chat() != DP_CHAT_UID_NONE, "strip-page: its rows are real chats");
+    const char *lbl = ui_list_selected_label(p);
+    CHECK(lbl && strcmp(lbl, "Family") == 0, "strip-page: row 0 of Family is Family");
+    ui_shell_test_key(HAL_KEY_DOWN, 0);
+    lbl = ui_list_selected_label(p);
+    CHECK(lbl && strcmp(lbl, "Grandma") == 0,
+          "strip-page: the whole group is listed, in list order");
+    ui_shell_test_key(HAL_KEY_DOWN, 0);
+    lbl = ui_list_selected_label(p);
+    CHECK(lbl && strcmp(lbl, "Dad") == 0,
+          "strip-page: an SMS chat in the group is listed too");
+    ui_shell_test_key(HAL_KEY_DOWN, 0);
+    CHECK(strcmp(ui_list_selected_label(p), "Dad") == 0,
+          "strip-page: the group's list ends after its members");
+
+    /* Cycling wraps at both ends: the last cell is Archived, and one more
+     * RIGHT is the catch-all again. */
+    ui_shell_test_key(HAL_KEY_LEFT, 0);
+    CHECK(ui_list_cat(p) == 0, "strip-page: LEFT steps back to the catch-all");
+    ui_shell_test_key(HAL_KEY_LEFT, 0);
+    CHECK(ui_list_cat(p) == 7, "strip-page: LEFT wraps the first cell to the last");
+    lbl = ui_list_selected_label(p);
+    CHECK(lbl && strcmp(lbl, "Older chats") == 0,
+          "strip-page: Archived is an ordinary cell with its summary row");
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);
+    CHECK(ui_list_cat(p) == 0, "strip-page: RIGHT wraps back to the catch-all");
+
+    /* The catch-all lists every chat again (the landing view hides none). */
+    CHECK(ui_messaging_selected_chat() != DP_CHAT_UID_NONE,
+          "strip-page: the catch-all starts at the first chat");
+
+    /* Leave the world as the later tests expect it. */
+    ui_chat_source_set_path(NULL);
+    model_groups_reset();
+}
+#endif
+
+/* N18: a cold window that resolves while the reader never left the bottom
+ * lands on the NEWEST message — the 50 ms re-acquire loop must scroll to
+ * the bottom when DP_WIN_LOADING resolves, never strand the reader at the
+ * oldest resident message (the skeleton's position). */
+void test_n18_cold_resolve_lands_bottom(void)
+{
+    test_shell_ensure_init();
+    nav_fill_thread(20);   /* overflows the viewport: the bottom is > 0 */
+    chat_uid_t uid = model_chat_uid_by_id("1@c.us");
+    CHECK(uid != DP_CHAT_UID_NONE, "n18-bottom: the chat is seeded");
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+
+    msg_store_test_force_loading(true);
+    ui_chatview_open(uid, "Sam");
+    CHECK(ui_chatview_skeleton_shown(),
+          "n18-bottom: the cold open shows the skeleton");
+    CHECK(ui_chatview_scroll_y() == 0,
+          "n18-bottom: nothing resident — the view sits at the top");
+
+    /* The retry loop's one iteration, with the window now resolvable. */
+    msg_store_test_force_loading(false);
+    ui_chatview_test_load_retry();
+    CHECK(!ui_chatview_skeleton_shown(),
+          "n18-bottom: the retry loop resolved the window");
+    CHECK(ui_chatview_scroll_y() > 0,
+          "n18-bottom: the resolve lands at the bottom (newest message), "
+          "not at the oldest resident one");
+
+    msg_store_test_force_loading(false);
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* N18: the re-acquire loop is BOUNDED — a persistent DP_PAGE_ERR_QUOTA or
+ * an SD I/O failure keeps reporting DP_WIN_LOADING forever, and an
+ * uncapped loop retries at 20 Hz forever (the toast storm). After the cap
+ * the loop stops; the honest skeleton stays on screen. A resolving window
+ * resets the counter. */
+void test_n18_load_retry_capped(void)
+{
+    test_shell_ensure_init();
+    nav_fill_thread(4);
+    chat_uid_t uid = model_chat_uid_by_id("1@c.us");
+    CHECK(uid != DP_CHAT_UID_NONE, "n18-cap: the chat is seeded");
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+
+    msg_store_test_force_loading(true);
+    ui_chatview_open(uid, "Sam");
+    CHECK(ui_chatview_skeleton_shown(),
+          "n18-cap: LOADING shows the skeleton");
+    CHECK(ui_chatview_load_loop_live(),
+          "n18-cap: the re-acquire loop runs while LOADING");
+
+    /* Pump the loop far past any sane cap. */
+    for (int i = 0; i < 200; i++) {
+        ui_chatview_test_load_retry();
+    }
+    CHECK(ui_chatview_load_retries() > 0,
+          "n18-cap: the retry loop counts its attempts");
+    CHECK(ui_chatview_load_retries() < 200,
+          "n18-cap: the attempts stop at the cap — no infinite retry");
+    CHECK(!ui_chatview_load_loop_live(),
+          "n18-cap: the loop pauses at the cap — no 20 Hz toast storm");
+
+    /* Lifting the forced LOADING resolves the window; the counter resets
+     * and the loop stops honestly on the terminal status. */
+    msg_store_test_force_loading(false);
+    ui_chatview_test_load_retry();
+    CHECK(!ui_chatview_skeleton_shown(),
+          "n18-cap: the window resolves once the error clears");
+    CHECK(ui_chatview_load_retries() == 0,
+          "n18-cap: a resolved window resets the retry counter");
+    CHECK(!ui_chatview_load_loop_live(),
+          "n18-cap: the loop is paused on a terminal status");
+
+    msg_store_test_force_loading(false);
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* N18: on_hide releases the window (M30) and pauses the loop; returning to
+ * the page (a BACK hop, the options screen) must RE-ACQUIRE the window so
+ * the thread is resident again — on_show re-acquires, and the open-chat pin
+ * (NOTIF-3) comes back with it. */
+void test_n18_on_show_reacquires_window(void)
+{
+    test_shell_ensure_init();
+    nav_fill_thread(4);
+    chat_uid_t uid = model_chat_uid_by_id("1@c.us");
+    CHECK(uid != DP_CHAT_UID_NONE, "n18-show: the chat is seeded");
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_chatview_open(uid, "Sam");
+    uint32_t a0 = ui_chatview_acquire_count();
+    CHECK(a0 > 0, "n18-show: opening a chat acquires its window");
+
+    ui_shell_show_screen(UI_SCREEN_HOME);   /* conv on_hide: release */
+    ui_shell_show_screen(UI_SCREEN_CONV);   /* conv on_show: re-acquire */
+    CHECK(ui_chatview_acquire_count() > a0,
+          "n18-show: returning to the page re-acquires the window");
+
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+
+/* #53: a non-empty field ALWAYS consumes BACK — even at caret_idx 0 — and a
+ * truly empty field hands BACK back to the page. A composing word likewise. */
+void test_field_back_consumed(void)
+{
+    /* Text, caret at start: consumed, text and caret untouched. */
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    ui_field_set_mode(&f, UI_FIELD_MODE_123);
+    memcpy(f.text, "abc", 4);
+    f.len = 3;
+    f.caret_idx = 0;
+    f.rows = 1;
+    CHECK(field_key(&f, HAL_KEY_BACK, 0),
+          "field-back: non-empty field consumes BACK at caret 0");
+    CHECK(strcmp(ui_field_text(&f), "abc") == 0,
+          "field-back: no character deleted at caret 0");
+    CHECK(ui_field_caret(&f) == 0, "field-back: caret stays at 0");
+
+    /* Empty field: BACK hands back (the page leaves). */
+    ui_field_t f2;
+    ui_field_init(&f2, NULL, NULL);
+    f2.rows = 1;
+    CHECK(!field_key(&f2, HAL_KEY_BACK, 0),
+          "field-back: empty field hands BACK back");
+
+    /* A composing word: BACK is consumed, the word retreats one letter. */
+    ui_field_t f3;
+    ui_field_init(&f3, NULL, NULL);
+    memcpy(f3.text, "ab", 3);
+    f3.len = 2;
+    f3.caret_idx = 2;
+    f3.rows = 1;
+    CHECK(field_key(&f3, HAL_KEY_DIGIT_2, 100),
+          "field-back: typing a word is consumed");
+    int word_len = (int)strlen(ui_field_word(&f3));
+    CHECK(word_len > 0, "field-back: word is composing");
+    CHECK(field_key(&f3, HAL_KEY_BACK, 200),
+          "field-back: BACK with a word composing is consumed");
+    CHECK(strlen(ui_field_word(&f3)) < (size_t)word_len,
+          "field-back: the word retreated one letter");
+
+    /* #53: a keystroke re-shows the caret. */
+    ui_field_t f4;
+    ui_field_init(&f4, NULL, NULL);
+    f4.rows = 1;
+    ui_field_set_caret_on(&f4, false);
+    field_key(&f4, HAL_KEY_DIGIT_2, 100);
+    CHECK(ui_field_caret_on(&f4), "field-back: a keystroke re-shows the caret");
+}
+
+/* Audit 2026-11-30 #4: caret RIGHT across a 2-byte Hebrew character and across
+ * a 4-byte emoji, starting mid-string, must advance one codepoint per press
+ * and never land on a UTF-8 continuation byte (0x80..0xBF). */
+void test_field_caret_utf8(void)
+{
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    ui_field_set_mode(&f, UI_FIELD_MODE_123);
+
+    /* 'a' (1B, 0..1) + 'ש' (2B, 1..3) + '😀' (4B, 3..7) + 'z' (1B, 7..8). */
+    const char *s = "a\xd7\xa9\xf0\x9f\x98\x80z";
+    f.len = (int)strlen(s);
+    memcpy(f.text, s, (size_t)f.len + 1);
+    ui_field_set_caret(&f, 1);   /* mid-string, at lead byte of Hebrew 'ש' */
+    CHECK(ui_field_caret(&f) == 1, "field-utf8: starts mid-string on Hebrew lead byte");
+
+    field_key(&f, HAL_KEY_RIGHT, 100);
+    CHECK(ui_field_caret(&f) == 3,
+          "field-utf8: RIGHT advances past 2-byte Hebrew in one press");
+    CHECK(((unsigned char)f.text[ui_field_caret(&f)] & 0xC0) != 0x80,
+          "field-utf8: caret after Hebrew is not on a continuation byte");
+
+    field_key(&f, HAL_KEY_RIGHT, 200);
+    CHECK(ui_field_caret(&f) == 7,
+          "field-utf8: RIGHT advances past 4-byte emoji in one press");
+    CHECK(((unsigned char)f.text[ui_field_caret(&f)] & 0xC0) != 0x80,
+          "field-utf8: caret after emoji is not on a continuation byte");
+
+    field_key(&f, HAL_KEY_RIGHT, 300);
+    CHECK(ui_field_caret(&f) == 8, "field-utf8: RIGHT reaches end of string");
+    field_key(&f, HAL_KEY_RIGHT, 400);
+    CHECK(ui_field_caret(&f) == 8, "field-utf8: RIGHT at end stays at end");
+
+    /* Pure Hebrew string ("שלום", 8 bytes): 4 RIGHT presses reach byte 8. */
+    ui_field_clear(&f);
+    const char *he = "\xd7\xa9\xd7\x9c\xd7\x95\xd7\x9d";
+    f.len = (int)strlen(he);
+    memcpy(f.text, he, (size_t)f.len + 1);
+    ui_field_set_caret(&f, 0);
+    for (int step = 1; step <= 4; step++) {
+        field_key(&f, HAL_KEY_RIGHT, 500 + (uint32_t)step);
+        int c = ui_field_caret(&f);
+        CHECK(c == step * 2, "field-utf8: RIGHT steps 2 bytes per Hebrew letter");
+        CHECK(c == f.len || ((unsigned char)f.text[c] & 0xC0) != 0x80,
+              "field-utf8: never lands on continuation byte");
+    }
+}
+
+/* Audit 2026-11-30 #10: a mid-text T9 commit into a buffer that already ends
+ * with a space must still insert the committed word's trailing space and keep
+ * the buffer's trailing space. */
+void test_field_midtext_commit(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "field-midtext: sample dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* Buffer ends with a space ("hello world "); caret sits mid-text at 6. */
+    memcpy(f.text, "hello world ", 13);
+    f.len = 12;
+    ui_field_set_caret(&f, 6);
+
+    field_type(&f, "4663", 1000);          /* composes "good" */
+    field_key(&f, HAL_KEY_DIGIT_0, 1500);  /* commits with space */
+    CHECK(strcmp(ui_field_text(&f), "hello good world ") == 0,
+          "field-midtext: mid-text T9 commit inserts word space and keeps trailing space");
+    CHECK(ui_field_caret(&f) == 11,
+          "field-midtext: caret sits after the newly committed word and space");
+}
+
+/* Caret-tap reorder fix: a touch on the line commits the pending word at
+ * its anchor (the caret the word composed at) and places the caret at the
+ * byte the finger asked. Three taps over three words; the text must hold
+ * the words in order and the caret must match the tap. */
+void test_field_tap_commits_word(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "field-tap: sample dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* Word 1: fresh field, compose, tap at byte 3 (inside the word). */
+    field_type(&f, "4663", 1000);
+    CHECK(ui_field_word(&f)[0] != '\0', "field-tap: word 1 composing");
+    CHECK(ui_field_place_caret(&f, 3) == 3,
+          "field-tap: first tap returns the caret it placed");
+    CHECK(strcmp(ui_field_text(&f), "Good") == 0,
+          "field-tap: word 1 committed at its anchor (no space, no reorder)");
+    CHECK(ui_field_word(&f)[0] == '\0',
+          "field-tap: no word left composing after a tap");
+    CHECK(ui_field_caret(&f) == 3, "field-tap: caret matches the first tap");
+
+    /* Word 2: park the caret at the end, compose, tap at byte 8 (end). */
+    ui_field_set_caret(&f, 4);
+    field_type(&f, "4663", 1500);
+    CHECK(ui_field_word(&f)[0] != '\0', "field-tap: word 2 composing");
+    CHECK(ui_field_place_caret(&f, 8) == 8,
+          "field-tap: second tap returns the caret it placed");
+    CHECK(strcmp(ui_field_text(&f), "Goodgood") == 0,
+          "field-tap: word 2 committed at its anchor, in order");
+    CHECK(ui_field_caret(&f) == 8, "field-tap: caret matches the second tap");
+
+    /* Word 3: park the caret at the end, compose, tap at byte 12 (end). */
+    ui_field_set_caret(&f, 8);
+    field_type(&f, "4663", 2000);
+    CHECK(ui_field_word(&f)[0] != '\0', "field-tap: word 3 composing");
+    CHECK(ui_field_place_caret(&f, 12) == 12,
+          "field-tap: third tap returns the caret it placed");
+    CHECK(strcmp(ui_field_text(&f), "Goodgoodgood") == 0,
+          "field-tap: word 3 committed at its anchor, text unchanged by caret moves");
+    CHECK(ui_field_caret(&f) == 12, "field-tap: caret matches the third tap");
+
+    /* Plain move with no pending word: text is untouched. */
+    CHECK(ui_field_place_caret(&f, 4) == 4,
+          "field-tap: a caret-only move returns the caret it placed");
+    CHECK(strcmp(ui_field_text(&f), "Goodgoodgood") == 0,
+          "field-tap: text survives a caret move");
+    CHECK(ui_field_caret(&f) == 4, "field-tap: caret matches the plain move");
+}
+
+/* T9-1 / T9-2 — auto-capitalisation. The armed state is DERIVED from the
+ * committed text in front of the caret (field start or spaces only, or a
+ * `.`, `!`, `?` or a newline, trailing auto-spaces allowed) — never latched,
+ * so it cannot silently turn off mid-word: a composing word is not in the
+ * text yet and the context stays stable for the whole word. Every case the
+ * spec lists: paragraph start, after ., after ?/!, after a newline, after a
+ * space following a digit (disarm), Hebrew (no-op), multi-tap words. */
+void test_field_auto_capitalisation(void)
+{
+    size_t len = 0;
+    uint8_t *blob = t9_blob(&len);
+    t9_dict_t d;
+    CHECK(blob && t9_dict_open(&d, blob, len) == T9_DICT_OK,
+          "caps: sample dictionary available");
+    if (!blob || d.status != T9_DICT_OK) {
+        return;
+    }
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, &d);
+
+    /* 1 — paragraph start: a fresh field is a sentence start, and the
+     * ribbon reflects the capital (T9-1). */
+    CHECK(ui_field_caps_armed(&f), "caps: a fresh field is armed");
+    field_type(&f, "4663", 1000);
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "caps: field start capitalises (T9-1)");
+    CHECK(ui_field_cand_word(&f, 0) != NULL &&
+          strcmp(ui_field_cand_word(&f, 0), "Good") == 0,
+          "caps: the ribbon reflects the capital (T9-1)");
+    field_key(&f, HAL_KEY_DIGIT_0, 1500);
+    CHECK(strcmp(ui_field_text(&f), "Good ") == 0,
+          "caps: the committed word keeps its capital");
+    CHECK(!ui_field_caps_armed(&f), "caps: disarmed after an ordinary word");
+
+    /* T9-2 — the fold never turns off mid-word: re-open the word (BACK
+     * re-hydrates it) and move the highlight; the capital holds. */
+    CHECK(field_key(&f, HAL_KEY_BACK, 2000), "caps: back consumed");
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "caps: re-hydration keeps the capital (T9-2)");
+    field_key(&f, HAL_KEY_RIGHT, 2100);
+    field_key(&f, HAL_KEY_LEFT, 2200);
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "caps: cycling the highlight never drops the capital (T9-2)");
+    field_key(&f, HAL_KEY_STAR, 2300);
+    CHECK(ui_field_word(&f)[0] == 'H',
+          "caps: a cycled candidate is capitalised too (T9-2)");
+    field_key(&f, HAL_KEY_DIGIT_0, 2400);
+    CHECK(!ui_field_caps_armed(&f), "caps: still disarmed mid-sentence");
+
+    /* 2 — after a full stop, through the picker (the real key path). */
+    ui_field_clear(&f);
+    field_key(&f, HAL_KEY_DIGIT_1, 3000);   /* the picker opens on '.' */
+    field_key(&f, HAL_KEY_OK, 3100);        /* '.' + a fresh space */
+    CHECK(strcmp(ui_field_text(&f), ". ") == 0, "caps: picker committed '.'");
+    CHECK(ui_field_caps_armed(&f), "caps: armed after '.'");
+    field_type(&f, "4663", 3200);
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "caps: capital after a full stop");
+    field_key(&f, HAL_KEY_DIGIT_0, 3300);   /* ". Good " */
+    field_key(&f, HAL_KEY_RIGHT, 3400);
+    field_key(&f, HAL_KEY_RIGHT, 3500);     /* inside the word: disarmed */
+    CHECK(!ui_field_caps_armed(&f), "caps: disarmed inside a sentence");
+
+    /* 3 — after ? and ! (the picker cycles the mark). */
+    field_key(&f, HAL_KEY_DIGIT_1, 4000);
+    field_key(&f, HAL_KEY_RIGHT, 4010);     /* ',' */
+    field_key(&f, HAL_KEY_RIGHT, 4020);     /* '?' */
+    field_key(&f, HAL_KEY_OK, 4030);
+    CHECK(strchr(ui_field_text(&f), '?') != NULL, "caps: picker cycled to '?'");
+    CHECK(ui_field_caps_armed(&f), "caps: armed after '?'");
+    field_key(&f, HAL_KEY_DIGIT_1, 4100);
+    field_key(&f, HAL_KEY_RIGHT, 4110);     /* ',' */
+    field_key(&f, HAL_KEY_RIGHT, 4120);     /* '?' */
+    field_key(&f, HAL_KEY_RIGHT, 4130);     /* '!' */
+    field_key(&f, HAL_KEY_OK, 4140);
+    CHECK(strchr(ui_field_text(&f), '!') != NULL, "caps: picker cycled to '!'");
+    CHECK(ui_field_caps_armed(&f), "caps: armed after '!'");
+
+    /* 4 — after a newline (a dictated line break arms the next word). */
+    ui_field_clear(&f);
+    ui_field_insert(&f, "dictated line\n");
+    CHECK(ui_field_caps_armed(&f), "caps: armed after a newline");
+    field_type(&f, "4663", 5000);
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "caps: capital after a line break");
+
+    /* 5 — a space following a digit disarms: a digit ends nothing. */
+    ui_field_clear(&f);
+    ui_field_insert(&f, "room 4");
+    CHECK(!ui_field_caps_armed(&f), "caps: a digit + space disarms");
+    field_type(&f, "4663", 6000);
+    CHECK(strcmp(ui_field_word(&f), "good") == 0,
+          "caps: no capital after a digit (the fold is a no-op)");
+
+    /* 6 — multi-tap words: the first letter takes the capital, later
+     * letters stay lowercase, and an in-place cycle of the first key keeps
+     * it (T9-2). */
+    ui_field_clear(&f);
+    field_key(&f, HAL_KEY_HASH, 7000);      /* T9 -> ABC */
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_ABC, "caps: ABC for multi-tap");
+    field_key(&f, HAL_KEY_DIGIT_4, 7100);   /* g */
+    CHECK(strcmp(ui_field_word(&f), "G") == 0,
+          "caps: multi-tap first letter capitalised");
+    field_key(&f, HAL_KEY_DIGIT_4, 7200);   /* in place: h */
+    CHECK(strcmp(ui_field_word(&f), "H") == 0,
+          "caps: in-place cycle keeps the capital (T9-2)");
+    field_key(&f, HAL_KEY_DIGIT_4, 7300);   /* in place: i */
+    CHECK(strcmp(ui_field_word(&f), "I") == 0,
+          "caps: second in-place cycle keeps the capital (T9-2)");
+    ui_field_clear(&f);
+    /* "Good" on the keypad: 4 (g), then 6 cycled m->n->o TWICE — the pause
+     * between the two o's is what starts the second letter — then 3 (d):
+     * one tap per LETTER, not per key. */
+    field_key(&f, HAL_KEY_DIGIT_4, 7400);                    /* g */
+    field_key(&f, HAL_KEY_DIGIT_6, 7500);                    /* m */
+    field_key(&f, HAL_KEY_DIGIT_6, 7600);                    /* n */
+    field_key(&f, HAL_KEY_DIGIT_6, 7700);                    /* o */
+    field_key(&f, HAL_KEY_DIGIT_6,
+              7700 + UI_FIELD_MT_TIMEOUT_MS + 100);          /* m */
+    field_key(&f, HAL_KEY_DIGIT_6,
+              7700 + UI_FIELD_MT_TIMEOUT_MS + 200);          /* n */
+    field_key(&f, HAL_KEY_DIGIT_6,
+              7700 + UI_FIELD_MT_TIMEOUT_MS + 300);          /* o */
+    field_key(&f, HAL_KEY_DIGIT_3, 7700 + UI_FIELD_MT_TIMEOUT_MS + 400); /* d */
+    CHECK(strcmp(ui_field_word(&f), "Good") == 0,
+          "caps: a multi-tap word capitalises only its first letter");
+    field_key(&f, HAL_KEY_DIGIT_0, 7700 + UI_FIELD_MT_TIMEOUT_MS + 500);
+    CHECK(strcmp(ui_field_text(&f), "Good ") == 0,
+          "caps: the multi-tap word commits capitalised");
+
+    /* 7 — Hebrew: no case, so the whole feature is a no-op, byte for byte. */
+    size_t hlen = 0;
+    uint8_t *hblob = t9_blob_he(&hlen);
+    CHECK(hblob != NULL, "caps: hebrew blob exists (run `just t9-sample`)");
+    if (hblob) {
+        t9_dict_t dh;
+        CHECK(t9_dict_open(&dh, hblob, hlen) == T9_DICT_OK,
+              "caps: hebrew blob opens");
+        t9_t eh;
+        t9_reset(&eh);
+        t9_set_language(&eh, T9_LANG_HEBREW);
+        ui_field_t hf;
+        ui_field_init(&hf, &eh, &dh);
+        CHECK(ui_field_caps_armed(&hf), "caps-he: armed at field start");
+        field_type(&hf, "8536", 8000);
+        char hw[64];
+        strncpy(hw, ui_field_word(&hf), sizeof hw - 1);
+        hw[sizeof hw - 1] = '\0';
+        CHECK((unsigned char)hw[0] >= 0x80, "caps-he: the word is Hebrew");
+        CHECK(ui_field_cand_word(&hf, 0) != NULL &&
+              strcmp(ui_field_cand_word(&hf, 0), hw) == 0,
+              "caps-he: the pill word is byte-identical (no case fold)");
+        field_key(&hf, HAL_KEY_DIGIT_0, 8500);
+        char ht[64];
+        ui_field_take_text(&hf, ht, sizeof ht);   /* trims the commit space */
+        CHECK(strcmp(ht, hw) == 0,
+              "caps-he: Hebrew commits unchanged — the fold is a no-op");
+    }
+}
+
+/* Audit 2026-11-30 #19: punct_insert() updates ui_field_caret() and rows;
+ * BACK with the picker open dismisses only the picker without deleting text
+ * or exiting an empty field; caret_line() counts UTF-8 codepoints. */
+void test_field_punct_and_picker_back(void)
+{
+    /* 1. Blind-cycle punct_insert() (picker_enabled == false). */
+    ui_field_t f;
+    ui_field_init(&f, NULL, NULL);
+    ui_field_set_picker_enabled(&f, false);
+
+    field_type(&f, "4663", 1000);
+    field_key(&f, HAL_KEY_DIGIT_0, 1500);
+    CHECK(strcmp(ui_field_text(&f), "4663 ") == 0 && ui_field_caret(&f) == 5,
+          "field-punct19: word + space sets caret to 5");
+    field_key(&f, HAL_KEY_DIGIT_1, 1600);
+    CHECK(strcmp(ui_field_text(&f), "4663. ") == 0,
+          "field-punct19: 1 inserts period + space");
+    CHECK(ui_field_caret(&f) == 6,
+          "field-punct19: ui_field_caret() advances past inserted mark and space");
+    field_key(&f, HAL_KEY_DIGIT_1, 1700);
+    CHECK(strcmp(ui_field_text(&f), "4663, ") == 0 && ui_field_caret(&f) == 6,
+          "field-punct19: cycling mark keeps caret at end");
+
+    /* punct_insert() refreshes rows when crossing UI_FIELD_CHARS_PER_LINE. */
+    ui_field_clear(&f);
+    memset(f.text, 'a', UI_FIELD_CHARS_PER_LINE - 1);
+    f.len = UI_FIELD_CHARS_PER_LINE - 1;
+    f.text[f.len] = '\0';
+    ui_field_set_caret(&f, f.len);
+    ui_field_update_rows(&f);
+    CHECK(ui_field_rows(&f) == 1, "field-punct19: 25 chars is 1 row");
+    field_key(&f, HAL_KEY_DIGIT_1, 1800);
+    CHECK(ui_field_rows(&f) == 2 && ui_field_caret(&f) == UI_FIELD_CHARS_PER_LINE + 1,
+          "field-punct19: punct_insert updates rows and caret");
+
+    /* 2. BACK with picker open on non-empty text dismisses only the picker. */
+    ui_field_t f2;
+    ui_field_init(&f2, NULL, NULL);
+    field_type(&f2, "4663", 2000);
+    field_key(&f2, HAL_KEY_DIGIT_0, 2500);
+    field_key(&f2, HAL_KEY_DIGIT_1, 2600);
+    CHECK(ui_field_picker_open(&f2), "field-picker-back: 1 opens picker");
+    CHECK(field_key(&f2, HAL_KEY_BACK, 2700),
+          "field-picker-back: BACK with picker open is consumed");
+    CHECK(!ui_field_picker_open(&f2), "field-picker-back: picker dismissed");
+    CHECK(strcmp(ui_field_text(&f2), "4663 ") == 0 && ui_field_ndigits(&f2) == 0,
+          "field-picker-back: committed text is untouched");
+
+    /* 3. BACK with picker open on an empty field dismisses only the picker. */
+    ui_field_t f3;
+    ui_field_init(&f3, NULL, NULL);
+    field_key(&f3, HAL_KEY_DIGIT_1, 3000);
+    CHECK(ui_field_picker_open(&f3), "field-picker-back: 1 opens picker on empty");
+    CHECK(field_key(&f3, HAL_KEY_BACK, 3100),
+          "field-picker-back: BACK dismisses picker instead of popping page");
+    CHECK(!ui_field_picker_open(&f3), "field-picker-back: picker closed");
+    CHECK(!field_key(&f3, HAL_KEY_BACK, 3200),
+          "field-picker-back: next BACK on empty closed field yields to page");
+
+    /* 4. caret_line() steps by 26 UTF-8 codepoints (52 bytes on Hebrew). */
+    ui_field_t f4;
+    ui_field_init(&f4, NULL, NULL);
+    for (int i = 0; i < 30; i++) {
+        memcpy(f4.text + i * 2, "\xd7\x90", 2);
+    }
+    f4.len = 60;
+    f4.text[60] = '\0';
+    ui_field_set_caret(&f4, 56);   /* line 1, col 2 (codepoint 28) */
+    field_key(&f4, HAL_KEY_UP, 4000);
+    CHECK(ui_field_caret(&f4) == 4,
+          "field-caret-line: UP steps 26 Hebrew codepoints preserving column");
+    field_key(&f4, HAL_KEY_DOWN, 4100);
+    CHECK(ui_field_caret(&f4) == 56,
+          "field-caret-line: DOWN returns to line 1 column 2");
+}
+
+void test_field_numeric(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    ui_field_t f;
+    ui_field_init(&f, &e, NULL);
+    ui_field_set_mode(&f, UI_FIELD_MODE_NUM);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_NUM, "dial: numeric mode set");
+
+    for (const char *p = "0521"; *p; p++) {
+        CHECK(ui_field_key(&f, (hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')),
+                           0, 0),
+              "dial: a digit is consumed");
+    }
+    CHECK(strcmp(ui_field_text(&f), "0521") == 0,
+          "dial: the digits stay digits");
+    CHECK(ui_field_word(&f)[0] == '\0', "dial: no composing word");
+    CHECK(ui_field_pill_count(&f) == 0 && ui_field_ndigits(&f) == 0,
+          "dial: no T9 query and no ribbon");
+    CHECK(!ui_field_spelling(&f), "dial: nothing is being spelled");
+
+    /* 0 and 1 are DIGITS in a number, not space and punctuation. */
+    CHECK(ui_field_key(&f, HAL_KEY_DIGIT_1, 0, 0), "dial: 1 appends");
+    CHECK(ui_field_key(&f, HAL_KEY_DIGIT_0, 0, 0), "dial: 0 appends");
+    CHECK(strcmp(ui_field_text(&f), "052110") == 0,
+          "dial: 1 and 0 are literal digits here");
+
+    /* `*` and `#` are reserved for #23/#24: consumed, no effect. */
+    CHECK(ui_field_key(&f, HAL_KEY_STAR, 0, 0), "dial: * is consumed");
+    CHECK(ui_field_key(&f, HAL_KEY_HASH, 0, 0), "dial: # is consumed");
+    CHECK(strcmp(ui_field_text(&f), "052110") == 0,
+          "dial: * and # change nothing");
+
+    /* OK and the arrows belong to the page, not the number line. */
+    CHECK(!ui_field_key(&f, HAL_KEY_OK, 0, 0), "dial: OK is the page's");
+    CHECK(!ui_field_key(&f, HAL_KEY_UP, 0, 0), "dial: UP is the list's");
+    CHECK(!ui_field_key(&f, HAL_KEY_DOWN, 0, 0), "dial: DOWN is the list's");
+
+    /* BACK deletes one digit; an empty line yields the key to the page. */
+    CHECK(ui_field_key(&f, HAL_KEY_BACK, 0, 0), "dial: back deletes");
+    CHECK(strcmp(ui_field_text(&f), "05211") == 0, "dial: one digit removed");
+    ui_field_clear(&f);
+    CHECK(!ui_field_key(&f, HAL_KEY_BACK, 0, 0),
+          "dial: back on an empty line leaves");
+
+    /* A number is capped, and the mode switch loses nothing. */
+    for (int i = 0; i < UI_FIELD_NUM_MAX + 6; i++) {
+        ui_field_key(&f, HAL_KEY_DIGIT_1, 0, 0);
+    }
+    CHECK((int)strlen(ui_field_text(&f)) == UI_FIELD_NUM_MAX,
+          "dial: the number line is capped");
+    ui_field_set_mode(&f, UI_FIELD_MODE_T9);
+    CHECK(ui_field_mode(&f) == UI_FIELD_MODE_T9 &&
+          (int)strlen(ui_field_text(&f)) == UI_FIELD_NUM_MAX,
+          "dial: a mode switch keeps the text");
+}
+
+void test_dial_matches(void)
+{
+    t9_t e;
+    t9_reset(&e);
+    int hits[MODEL_CONTACTS_MAX];
+
+    int n = model_dial_matches(&e, "", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == model_contacts_count(),
+          "dial: an empty query lists the whole book");
+    CHECK(n > 0 && strcmp(model_contact_name(hits[0]), "Mom") == 0,
+          "dial: the book starts in model order");
+
+    /* 666 is Mom's T9 key: a name found by its digits. */
+    n = model_dial_matches(&e, "666", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 1 && strcmp(model_contact_name(hits[0]), "Mom") == 0,
+          "dial: 666 finds Mom by her name key");
+
+    /* The name-prefix rank sits above every number-substring rank: both Mom
+     * (666) and Netanel (6382635) begin with 6, so they lead. */
+    n = model_dial_matches(&e, "6", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == model_contacts_count() &&
+          strcmp(model_contact_name(hits[0]), "Mom") == 0 &&
+          strcmp(model_contact_name(hits[1]), "Netanel") == 0 &&
+          strcmp(model_contact_name(hits[2]), "Dad") == 0,
+          "dial: the 6-prefixed names outrank the number hits");
+
+    /* The 05x numbers, in contact order. */
+    const char *want05[] = { "Mom", "Dad", "Netanel", "Doctor", "Rina",
+                             "Shmuel" };
+    n = model_dial_matches(&e, "05", hits, MODEL_CONTACTS_MAX);
+    bool ok = n == 6;
+    for (int i = 0; ok && i < n; i++) {
+        ok = strcmp(model_contact_name(hits[i]), want05[i]) == 0;
+    }
+    CHECK(ok, "dial: 05 matches the six 05x contacts in order");
+
+    /* An exact number wins the first row. */
+    n = model_dial_matches(&e, "0521234567", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 1 && strcmp(model_contact_name(hits[0]), "Mom") == 0,
+          "dial: a typed known number ranks Mom first");
+
+    /* Substring ranks: Work's number, then the name keys of Doctor and
+     * Rina (362867, 7462), all containing 62. */
+    n = model_dial_matches(&e, "746", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 2 && strcmp(model_contact_name(hits[0]), "Rina") == 0 &&
+          strcmp(model_contact_name(hits[1]), "Shmuel") == 0,
+          "dial: 746 is Rina then Shmuel by name prefix");
+
+    n = model_dial_matches(&e, "62", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 3 && strcmp(model_contact_name(hits[0]), "Work") == 0 &&
+          strcmp(model_contact_name(hits[1]), "Doctor") == 0 &&
+          strcmp(model_contact_name(hits[2]), "Rina") == 0,
+          "dial: 62 is the number hit then the name hits");
+
+    n = model_dial_matches(&e, "999", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 0, "dial: 999 matches nothing");
+
+    /* Without an engine the name side is off; numbers still match. */
+    n = model_dial_matches(NULL, "666", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 0, "dial: no engine, no name match");
+    n = model_dial_matches(NULL, "05", hits, MODEL_CONTACTS_MAX);
+    CHECK(n == 6, "dial: no engine still matches numbers");
+}
+
+#if !__has_feature(address_sanitizer)
+/* Phase 0 gate (roadmap §4, Work Item 7/Gate + audit M5): cycle all 23 screens
+ * with HOME's PSRAM wallpaper canvas attached, open UI_SCREEN_CONV with all 24
+ * pooled bubble slots populated and live, and cycle every face x size Settings
+ * offers through ui_appearance_apply(), then assert the four memory invariants:
+ *   1. ui_shell_font_cache_live() <= primary-LRU + fallback ceiling
+ *   2. LVGL heap peak <= lvgl_heap_max_bytes (audit B2)
+ *   3. internal-SRAM live bytes <= sram_dynamic_live_max_bytes
+ *   4. PSRAM peak <= psram_total_used_max_bytes - psram_static_bss_max_bytes
+ *      (audit M5: host builds expand DP_BIG_BSS to nothing and have no
+ *      .ext_ram.bss section, while budget_check.py enforces the S3 ELF's
+ *      .ext_ram.bss <= psram_static_bss_max_bytes; bounding the host's
+ *      dp_mem_peak_bytes(DP_MEM_REGION_PSRAM) against the remaining budget
+ *      proves static .ext_ram.bss + dynamic PSRAM peak <= psram_total_used_max_bytes).
+ * Every ceiling comes from docs/constraints.json via generated dp_constraints.h.
+ * Full-app boot, so like the other view tests it runs in the plain build only. */
+_Static_assert(DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES >
+               DP_CONSTRAINT_PSRAM_STATIC_BSS_MAX_BYTES,
+               "psram_total_used_max_bytes must exceed psram_static_bss_max_bytes");
+void test_mem_budget_and_font_lru(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+
+    /* Attach a real HOME wallpaper so its RGB565 PSRAM canvas (DP_MEM_SUBSYS_UI)
+     * stays live simultaneously with the 23 built pages, the 24-slot bubble pool
+     * and the font caches — the true resident peak on a configured device. */
+    model_settings_set_wallpaper(UI_WP_CITY);
+    ui_home_restyle();
+
+    /* Cycle all 23 screens in order so every lazy page is constructed. */
+    for (int i = 0; i < UI_SCREEN_COUNT; i++) {
+        ui_shell_request_screen((ui_screen_id_t)i);
+        ui_shell_run_iteration();
+    }
+
+    /* Audit M5: open UI_SCREEN_CONV with a full 24-message thread so all 24
+     * pooled bubble slots are live (unhidden) and restyled across every font
+     * switch below, rather than skipped by ui_chatview_restyle()'s HIDDEN guard. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    tr_event_t ce = ev_chat("c-m5", "Sam");
+    snprintf(ce.last, sizeof ce.last, "hi");
+    snprintf(ce.time, sizeof ce.time, "20:00");
+    sync_apply(&ce);
+    chat_uid_t cid = model_chat_uid_by_id("c-m5");
+    for (int m = 0; m < UI_MSG_MAX_PER_CHAT; m++) {
+        char id[16], body[48];
+        snprintf(id, sizeof id, "m5-%d", m);
+        snprintf(body, sizeof body, "message slot %d", m);
+        tr_event_t me = ev_msg(id, "c-m5", body,
+                               ui_msg_ts_from_local(0, 20, (uint8_t)(m % 60)),
+                               (m % 2 == 0), true);
+        sync_apply(&me);
+    }
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_request_screen(UI_SCREEN_CONV);
+    ui_shell_run_iteration();
+    ui_chatview_open(cid, "Sam");
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "mem-budget: UI_SCREEN_CONV is live before font sweep");
+
+    /* Settings: every face x every size each role offers (spec §14.12).
+     * Sizes mirror the rings ui_theme.c ships; the test would pass with a
+     * narrower set, so a drift in either file is visible, not hidden. */
+    static const uint8_t role_sizes[UI_FONT_ROLE_COUNT][3] = {
+        { 24, 32 },          /* header  */
+        { 24, 20, 28 },      /* text    */
+        { 16, 20 },          /* subtext */
+    };
+    static const int role_size_n[UI_FONT_ROLE_COUNT] = { 2, 3, 2 };
+    for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
+        for (int f = 0; f < UI_FACE_COUNT; f++) {
+            for (int s = 0; s < role_size_n[r]; s++) {
+                model_settings_set_font(r, (uint8_t)f, role_sizes[r][s]);
+                ui_appearance_apply();
+                ui_shell_run_iteration();
+            }
+        }
+    }
+
+    const uint32_t host_psram_peak_max =
+        DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES -
+        DP_CONSTRAINT_PSRAM_STATIC_BSS_MAX_BYTES;
+    const uint32_t psram_peak = dp_mem_peak_bytes(DP_MEM_REGION_PSRAM);
+    const uint32_t lvgl_peak = dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_LVGL);
+    const uint32_t sram_live = dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM);
+    const uint32_t sram_peak = dp_mem_peak_bytes(DP_MEM_REGION_INTERNAL_SRAM);
+    printf("test_mem_budget_and_font_lru: psram_peak=%u B (limit %u B = "
+           "total %u B - static_bss %u B), lvgl_peak=%u B (limit %u B), "
+           "sram_live=%u B, sram_peak=%u B (limit %u B)\n",
+           (unsigned)psram_peak, (unsigned)host_psram_peak_max,
+           (unsigned)DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES,
+           (unsigned)DP_CONSTRAINT_PSRAM_STATIC_BSS_MAX_BYTES,
+           (unsigned)lvgl_peak,
+           (unsigned)DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES,
+           (unsigned)sram_live, (unsigned)sram_peak,
+           (unsigned)DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES);
+
+    /* The accessor now counts the primary LRU (<= 8) plus the Hebrew/emoji
+     * data-script fallback table (<= FB_MAX x 2 = 16, audit B2 / M6): the
+     * Phase 0 cap is 8 for the LRU and 16 for the fallbacks, budget 24 total. */
+    CHECK(ui_shell_font_cache_live() <= DP_CONSTRAINT_FONT_CACHE_MAX_LIVE_INSTANCES + DP_CONSTRAINT_FONT_FALLBACK_MAX_LIVE_INSTANCES,
+          "mem-budget: font cache + fallbacks <= budget across the full cycle");
+    CHECK(lvgl_peak <= DP_CONSTRAINT_LVGL_HEAP_MAX_BYTES,
+          "mem-budget: LVGL peak <= ceiling across the full cycle (audit B2)");
+    CHECK(sram_live > 0,
+          "mem-budget: internal SRAM live > 0 (production callers tracked, audit B1)");
+    CHECK(sram_live <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+          "mem-budget: internal SRAM live <= ceiling after the full cycle");
+    CHECK(sram_peak <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+          "mem-budget: internal SRAM peak <= ceiling across the full cycle");
+    CHECK(psram_peak <= host_psram_peak_max,
+          "mem-budget: peak PSRAM <= total ceiling minus static .ext_ram.bss ceiling (audit M5)");
+
+    /* Restore the factory world for later tests. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ui_chatview_refresh();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_home_restyle();
+    ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
+#endif
+#if !__has_feature(address_sanitizer)
+/* Audit B2 / M6: force the missing-TTF fallback path and prove no builtin
+ * face ever enters the LRU cache or reaches font_cache_evict(). The cache
+ * is snapshotted first; a failed load must leave it untouched and the
+ * abort inside font_cache_evict() must never fire. */
+void test_font_fallback_failure_path(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+
+    int before = ui_shell_font_cache_live();
+
+    /* Every primary load fails: the roles fall back to the Montserrat
+     * builtins. Inserting a builtin into g_font_cache would either grow
+     * the count or trip the evict-time abort — both would fail here. */
+    /* One px per role: the cache is keyed by (face, px), not by role — a
+     * fixed px would let only the first role's loads miss, and the other
+     * roles would never exercise the failing-load path. */
+    ui_shell_test_font_fail(true);
+    for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
+        for (int f = 0; f < UI_FACE_COUNT; f++) {
+            model_settings_set_font(r, (uint8_t)f, (uint8_t)(20 + r));
+            ui_appearance_apply();
+        }
+    }
+    CHECK(ui_shell_font_cache_live() == before,
+          "b2-fallback: failed loads never populate the cache");
+    CHECK(ui_shell_font_cache_live() <= DP_CONSTRAINT_FONT_CACHE_MAX_LIVE_INSTANCES + DP_CONSTRAINT_FONT_FALLBACK_MAX_LIVE_INSTANCES,
+          "b2-fallback: cache+fallbacks <= budget with all loads failing");
+    ui_shell_test_font_fail(false);
+
+    /* Restore the factory world for later tests. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
+#endif
+
+/* Audit M8: targeted font-eviction + restyle test. Boots the shell once,
+ * forces the 8-slot LRU to evict (all roles x all faces x the same px, so
+ * distinct faces pile past the cap), then restyles every role back to the
+ * factory world and runs one frame — the paths where an evicted face leaves
+ * a dangling pointer. Runs under BOTH plain and ASan builds: the ASan
+ * build is what turns a stale-face use into a loud abort instead of a
+ * silent pixel glitch. */
+void test_font_eviction_restyle(void)
+{
+    test_shell_ensure_init();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+
+    /* Audit m2-R2 (B1/B2): the lazy pages must build against a heap subtext
+       face — the shipped factory subtext face is the baked Pixelify 16
+       descriptor (static memory, never evicted), so binding caps/ind to it
+       would never prove anything. Boot the subtext role as a heap TTF
+       (VT323 18, the face the audit used) before the pages build. */
+    model_settings_set_font(UI_FONT_SUBTEXT, UI_FACE_VT323, 18);
+    ui_appearance_apply();
+    ui_shell_run_iteration();
+
+    /* Build the lazy pages while the factory faces are live and bound —
+       the wallpaper overlay (name plate + chips) and the compose page's
+       field (picker caps + page indicator + candidate ribbon). This is the
+       lazy-build path a plain boot never walks. */
+    ui_shell_request_screen(UI_SCREEN_WALLPAPER);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_WALLPAPER,
+          "m2-R2: the wallpaper page builds lazily");
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    ui_shell_request_screen(UI_SCREEN_CONV);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "m2-R2: the conversation page builds lazily");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    CHECK(ui_compose_field() != NULL, "m2-R2: compose field built");
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+
+    /* One px per role: distinct (face, px) pairs pile past the 8-slot LRU,
+     * so font_cache_evict() genuinely runs under ASan (the cache is keyed
+     * by face+px, not by role). Count evictions across the sweep: the test
+     * must fail if the evict path stops happening (a no-op
+     * font_cache_evict() would otherwise pass silently). */
+    uint32_t evict0 = ui_shell_font_evict_count();
+    for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
+        for (int f = 0; f < UI_FACE_COUNT; f++) {
+            model_settings_set_font(r, (uint8_t)f, (uint8_t)(20 + r));
+            ui_appearance_apply();
+            ui_shell_run_iteration();
+        }
+    }
+    uint32_t evicted = ui_shell_font_evict_count() - evict0;
+    printf("m8: font evictions during the cycle = %u\n", (unsigned)evicted);
+    CHECK(evicted > 0,
+          "m8: eviction genuinely ran across the sweep (font_cache_evict fired)");
+
+    /* Every distinct (face, px) the roles resolved during the sweep must
+     * have been evicted at least once and all live faces counted honestly. */
+    CHECK(ui_shell_font_cache_live() <= DP_CONSTRAINT_FONT_CACHE_MAX_LIVE_INSTANCES + DP_CONSTRAINT_FONT_FALLBACK_MAX_LIVE_INSTANCES,
+          "m8: eviction cycle keeps cache+fallbacks <= budget");
+
+    /* Restore the factory world and run one frame through every path the
+     * evict/restyle cycle exercised. */
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+
+    /* Audit m2-R2 (B1): re-enter the wallpaper overlay and preview a design.
+       show_candidate() re-texts the name plate — reading a stale role face
+       here aborts under ASan unless the page re-binds on restyle. */
+    ui_shell_request_screen(UI_SCREEN_WALLPAPER);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_WALLPAPER,
+          "m2-R2: the wallpaper page re-opens after the sweep");
+    ui_shell_test_key(HAL_KEY_RIGHT, 0);   /* show_candidate: plate re-text */
+    ui_shell_run_iteration();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+
+    /* Audit m2-R2 (B2): re-enter the compose page and exercise the paths
+       that bind role faces without a restyle — candidate typing/paging and
+       the punctuation picker. All under the restored factory theme; the
+       sweep above is what evicted the factory faces the overlay/field
+       built on. */
+    ui_shell_request_screen(UI_SCREEN_CONV);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "m2-R2: the conversation page re-opens after the sweep");
+    ui_compose_set_chat(0);
+    ui_compose_clear();
+    ui_field_t *f = ui_compose_field();
+    CHECK(f != NULL, "m2-R2: compose field is live");
+    if (f) {
+        uint32_t now = 1000;
+        for (const char *p = "46637"; *p; p++) {
+            ui_compose_key((hal_key_t)(HAL_KEY_DIGIT_0 + (*p - '0')), 0, now);
+            now += 100;
+        }
+        for (int i = 0; i < 8; i++) {
+            ui_compose_key(HAL_KEY_RIGHT, 0, now);
+            now += 100;
+        }
+        /* The picker: paint_picker() re-reads every cap label's face. */
+        ui_compose_key(HAL_KEY_DIGIT_1, 0, now);
+        CHECK(ui_field_picker_open(f),
+              "m2-R2: the punctuation picker opens after the sweep");
+        ui_shell_run_iteration();
+    }
+
+    /* Leave the shell clean for the tests that follow: drop the draft,
+       close the picker and return to HOME — anything left on the stack
+       would leak into the editor-back path downstream. */
+    ui_compose_clear();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
+
+/* Audit round 3 B1-R3 (CONV hidden-slot UAF): build the conversation page
+ * against a heap subtext face (VT323 18 — the audit's face), open a 4-message
+ * chat so slots 4..23 stay HIDDEN, drive >=9 distinct (face, px) steps so the
+ * 8-slot LRU genuinely evicts the factory heap faces, then open a chat with
+ * MORE messages than the first (6). build_chain() must never leave a label
+ * bound to a freed face: restyle re-binds every slot (hidden included) and
+ * build_chain sets the font BEFORE the text. Under ASan this aborts at
+ * lv_label_set_text_static() inside build_chain(); the plain build is the
+ * same path with the same silent glitch. */
+void test_chatview_hidden_slot_font_eviction(void)
+{
+    test_shell_ensure_init();
+
+    /* The lazy pages must build against a heap subtext face — the shipped
+       factory subtext face is the baked Pixelify 16 descriptor (static
+       memory, never evicted), so the eviction would never fire and the
+       test would be vacuous. Same face the audit used. */
+    model_settings_set_font(UI_FONT_SUBTEXT, UI_FACE_VT323, 18);
+    ui_appearance_apply();
+    ui_shell_run_iteration();
+
+    /* Two chats: Family (4 messages) and Sam (6 messages — MORE than the
+       first, so slots 4..5 become visible after the sweep). */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+
+    tr_event_t ce = ev_chat("c-ev4", "Family");
+    sync_apply(&ce);
+
+    struct { bool mine; uint8_t ack; const char *from; const char *body; int day, hh, mm; } c4[4] = {
+        { false, UI_MSG_ACK_PENDING, "Imma", "We're having dinner at 7", 0, 18, 30 },
+        { true,  UI_MSG_ACK_READ,    NULL,  "Can't make it — project due tomorrow", 0, 19, 12 },
+        { false, UI_MSG_ACK_PENDING, "Abba", "Bring the bread then", 0, 19, 45 },
+        { false, UI_MSG_ACK_PENDING, "Imma", "Dinner at 7, bring bread", 0, 20, 31 },
+    };
+    for (int i = 0; i < 4; i++) {
+        tr_event_t e;
+        memset(&e, 0, sizeof e);
+        e.kind = TR_EV_MESSAGE;
+        snprintf(e.chat_id, sizeof e.chat_id, "c-ev4");
+        snprintf(e.msg_id, sizeof e.msg_id, "c-ev4-m%d", i);
+        snprintf(e.body, sizeof e.body, "%s", c4[i].body);
+        if (c4[i].from) { snprintf(e.from, sizeof e.from, "%s", c4[i].from); }
+        e.ts = ui_msg_ts_from_local(c4[i].day, c4[i].hh, c4[i].mm);
+        e.mine = c4[i].mine;
+        e.ack = c4[i].ack;
+        e.fresh = true;
+        sync_apply(&e);
+    }
+
+    ce = ev_chat("c-ev6", "Sam");
+    sync_apply(&ce);
+
+    struct { bool mine; uint8_t ack; const char *from; const char *body; int day, hh, mm; } c6[6] = {
+        { false, UI_MSG_ACK_PENDING, "Dad", "Guess what coming home", 0, 14, 2 },
+        { true,  UI_MSG_ACK_SERVER,  NULL,  "No way",               0, 14, 5 },
+        { true,  UI_MSG_ACK_DEVICE,  NULL,  "Is that the new place?", 0, 14, 6 },
+        { true,  UI_MSG_ACK_FAILED,  NULL,  "The cat from the park?!", 0, 14, 7 },
+        { false, UI_MSG_ACK_PENDING, NULL,  "He followed me all the way home", 0, 14, 9 },
+        { true,  UI_MSG_ACK_PENDING, NULL,  "[voice note]",         0, 14, 12 },
+    };
+    for (int i = 0; i < 6; i++) {
+        tr_event_t e;
+        memset(&e, 0, sizeof e);
+        e.kind = TR_EV_MESSAGE;
+        snprintf(e.chat_id, sizeof e.chat_id, "c-ev6");
+        snprintf(e.msg_id, sizeof e.msg_id, "c-ev6-m%d", i);
+        snprintf(e.body, sizeof e.body, "%s", c6[i].body);
+        if (c6[i].from) { snprintf(e.from, sizeof e.from, "%s", c6[i].from); }
+        e.ts = ui_msg_ts_from_local(c6[i].day, c6[i].hh, c6[i].mm);
+        e.mine = c6[i].mine;
+        e.ack = c6[i].ack;
+        e.fresh = true;
+        sync_apply(&e);
+    }
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_request_screen(UI_SCREEN_CONV);
+    ui_shell_run_iteration();
+    CHECK(ui_shell_screen() == UI_SCREEN_CONV,
+          "B1-R3: the conversation page builds lazily");
+    chat_uid_t i_family = model_chat_uid_by_id("c-ev4");
+    CHECK(i_family >= 0, "B1-R3: Family resolved before the sweep");
+    ui_chatview_open(i_family, "Family");
+    ui_shell_run_iteration();
+
+    /* >=9 font-cache steps: every role x every face at a distinct size.
+       This is what evicts the heap faces the page built on. */
+    uint32_t evict0 = ui_shell_font_evict_count();
+    int step = 0;
+    for (int r = 0; r < UI_FONT_ROLE_COUNT; r++) {
+        for (int f = 0; f < UI_FACE_COUNT; f++) {
+            model_settings_set_font(r, (uint8_t)f, (uint8_t)(18 + step % 5));
+            ui_appearance_apply();
+            ui_shell_run_iteration();
+            step++;
+        }
+    }
+    uint32_t evicted = ui_shell_font_evict_count() - evict0;
+    printf("B1-R3: font evictions during the sweep = %u (%d steps)\n",
+           (unsigned)evicted, step);
+    CHECK(step >= 9, "B1-R3: >=9 font-cache steps driven");
+    CHECK(evicted > 0,
+          "B1-R3: eviction genuinely ran across the sweep");
+
+    /* The bug path: open a chat with MORE messages than the one we opened.
+       Slots 0..3 restyle to the sweep's face; slots 4..5 still held the
+       build-time heap face and must be re-bound (or set before the text). */
+    /* Fresh indexes: message arrival re-sorts the live list. */
+    chat_uid_t i_sam = model_chat_uid_by_id("c-ev6");
+    CHECK(i_sam >= 0, "B1-R3: Sam resolved after the sweep");
+    ui_chatview_open(i_sam, "Sam");
+    ui_shell_run_iteration();
+
+    ui_chat_msgs_t m_loaded;
+    CHECK(ui_chat_messages_load(i_sam, &m_loaded) == 0 && m_loaded.count == 6,
+          "B1-R3: the 6-message chat loaded after the sweep");
+
+    /* Leave the shell clean for the tests that follow. */
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    ui_chatview_refresh();
+    model_settings_reset();
+    hal_storage_remove(HAL_STORAGE_USER, "settings");
+    ui_appearance_apply();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+}
+
+/* Audit B1: the allocator seams must account honestly on the host. The
+ * untagged ALWAYSINTERNAL rule, explicit region pinning and subsys tags are
+ * what make the `SRAM live <= 204800` gate non-vacuous — exercise them
+ * directly. Deltas are relative to live counters captured before the checks,
+ * so the shell being up (LVGL + font cache) cannot hide a regression. */
+void test_dp_mem_budget_seams(void)
+{
+    test_shell_ensure_init();
+    uint32_t sram0 = dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM);
+    uint32_t psram0 = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
+    uint32_t other0 = dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_OTHER);
+
+    CHECK(sram0 > 0,
+          "b1: production boot tracks non-zero internal SRAM");
+    CHECK(sram0 <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+          "b1: production internal SRAM baseline fits under ceiling");
+
+    /* Untagged <= 256 B: internal SRAM, subsys OTHER. */
+    uint8_t *p256 = (uint8_t *)dp_mem_alloc(256);
+    CHECK(p256 != NULL, "b1: 256-B untagged alloc succeeds");
+    memset(p256, 0xAB, 256);
+    CHECK(p256[0] == 0xAB && p256[255] == 0xAB, "b1: payload is writable");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0 + 256,
+          "b1: 256-B untagged alloc lands in internal SRAM");
+    CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_OTHER) == other0 + 256,
+          "b1: untagged alloc is tagged OTHER");
+
+    /* Untagged > 256 B: PSRAM. */
+    uint8_t *p257 = (uint8_t *)dp_mem_alloc(257);
+    CHECK(p257 != NULL, "b1: 257-B untagged alloc succeeds");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == psram0 + 257,
+          "b1: 257-B untagged alloc lands in PSRAM");
+
+    /* Explicit region pinning beats the size rule. */
+    uint8_t *big_sram = (uint8_t *)dp_sram_alloc(DP_MEM_SUBSYS_MODEL, 4096);
+    CHECK(big_sram != NULL, "b1: 4-KB explicit SRAM alloc succeeds");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0 + 256 + 4096,
+          "b1: 4-KB explicit SRAM alloc lands in internal SRAM");
+    CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_MODEL) >= 4096,
+          "b1: explicit SRAM alloc is tagged MODEL");
+
+    uint8_t *small_psram = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_STORAGE, 16);
+    CHECK(small_psram != NULL, "b1: 16-B explicit PSRAM alloc succeeds");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == psram0 + 257 + 16,
+          "b1: 16-B explicit PSRAM alloc lands in PSRAM");
+
+    /* dp_lv_*: always PSRAM, always subsys LVGL. */
+    uint32_t lv_live_before = dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_LVGL);
+    char *lv = (char *)dp_lv_malloc(128);
+    CHECK(lv != NULL, "b1: dp_lv_malloc succeeds");
+    uint32_t live_after128 = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
+    memset(lv, 0x5A, 128);
+    char *lv_grown = (char *)dp_lv_realloc(lv, 4096);
+    CHECK(lv_grown != NULL, "b1: dp_lv_realloc succeeds");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == live_after128 - 128 + 4096,
+          "b1: realloc grows the same region");
+    CHECK(lv_grown[0] == 0x5A, "b1: realloc preserves the payload");
+    CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_LVGL) >= lv_live_before + 4096,
+          "b1: realloc is tagged LVGL");
+    dp_lv_free(lv_grown);
+
+    /* Frame accounting moved at least once per call (not zero). */
+    /* (not asserted — reset state varies by test order; the accounting in
+     * the counters above is the check that matters) */
+
+    dp_mem_free(p256);
+    dp_mem_free(p257);
+    dp_mem_free(big_sram);
+    dp_mem_free(small_psram);
+
+    /* Baselines restored: no leak, no accounting drift. */
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0,
+          "b1: internal SRAM live returns to baseline");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == psram0,
+          "b1: PSRAM live returns to baseline");
+    CHECK(dp_mem_live_bytes_subsys(DP_MEM_SUBSYS_OTHER) == other0,
+          "b1: OTHER subsys live returns to baseline");
+
+    /* Synthetic over-allocation: dp_mem_budget is instrumentation (see
+     * dp_mem_budget.h), so allocating 1 B past the remaining internal-SRAM
+     * headroom must push both live and peak past sram_dynamic_live_max_bytes —
+     * proving the ceiling comparison fires on an overrun — and freeing it must
+     * restore the live baseline cleanly. */
+    if (sram0 <= DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES) {
+        size_t over_bytes =
+            (size_t)(DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES - sram0) + 1u;
+        uint8_t *over = (uint8_t *)dp_sram_alloc(DP_MEM_SUBSYS_MODEL, over_bytes);
+        CHECK(over != NULL, "b1: synthetic over-ceiling SRAM alloc succeeds");
+        CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) >
+                  DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+              "b1: synthetic over-allocation trips the internal-SRAM ceiling check");
+        CHECK(dp_mem_peak_bytes(DP_MEM_REGION_INTERNAL_SRAM) >
+                  DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+              "b1: peak internal SRAM records the synthetic ceiling overrun");
+        dp_mem_free(over);
+        CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0,
+              "b1: internal SRAM live returns to baseline after over-allocation");
+    }
+}
+
+
+/* M3: tracked_realloc must honour new_size==0 (C/LVGL semantics) and count the
+ * transient overlap (old + new) in the peak. M2: 64-bit-aligned payload. */
+void test_dp_mem_realloc_semantics(void)
+{
+    uint32_t sram0 = dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM);
+    uint32_t psram0 = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
+
+    /* Payload alignment: dp_lv_malloc returns a 16-byte-aligned pointer. */
+    uint8_t *p = (uint8_t *)dp_lv_malloc(8);
+    CHECK(p != NULL, "m3: dp_lv_malloc succeeds");
+    CHECK(((uintptr_t)p % 16) == 0, "m3: payload is 16-byte aligned");
+
+    /* Grow: the transient overlap (old + new) must land in the peak.
+     * Use a fresh subsys so no earlier test pollutes the peak. */
+    uint32_t net_peak_before = dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_NET);
+    uint8_t *n = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_NET, 8);
+    CHECK(n != NULL, "m3: fresh setup alloc");
+    uint8_t *nbig = (uint8_t *)dp_lv_realloc(n, 4096);
+    CHECK(nbig != NULL, "m3: realloc grows");
+    CHECK(dp_mem_peak_bytes_subsys(DP_MEM_SUBSYS_NET) >= net_peak_before + 8 + 4096,
+          "m3: peak counts the old+new overlap");
+    memset(nbig, 0x11, 4096);
+    dp_mem_free(nbig);
+    dp_lv_free(p);
+
+    /* new_size == 0 releases the block: returns NULL, live drops by the payload. */
+    uint8_t *q = (uint8_t *)dp_psram_alloc(DP_MEM_SUBSYS_STORAGE, 1000);
+    CHECK(q != NULL, "m3: setup alloc");
+    uint32_t live_before_zero = dp_mem_live_bytes(DP_MEM_REGION_PSRAM);
+    CHECK(dp_lv_realloc(q, 0) == NULL, "m3: realloc to 0 returns NULL");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == live_before_zero - 1000,
+          "m3: realloc to 0 releases the block");
+
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_PSRAM) == psram0,
+          "m3: PSRAM live returns to baseline");
+    CHECK(dp_mem_live_bytes(DP_MEM_REGION_INTERNAL_SRAM) == sram0,
+          "m3: SRAM live returns to baseline");
+    (void)0;
+}
+
+
+/* ---------------------------------------------------------------------- */
+/* leg 36: drag vs tap on accumulated movement (not LVGL's per-frame vector) */
+/* ---------------------------------------------------------------------- */
+void test_drag_threshold(void)
+{
+    hal_stub_reset();
+
+    /* Stationary press: no movement at all, not a drag. */
+    hal_input_inject_touch(160, 300, true);
+    ui_input_poll();
+    CHECK(ui_input_drag_moved_px() == 0, "drag: stationary press accumulates 0px");
+    hal_input_inject_touch(160, 300, false);
+    ui_input_poll();
+    CHECK(!ui_input_drag_moved(), "drag: stationary release is not a drag");
+
+    /* Slow 10px/move walk: the per-frame vector stays at/below the bar, so
+     * LVGL's press_moved cannot see it — the accumulated tracker must. */
+    hal_stub_reset();
+    hal_input_inject_touch(160, 300, true);
+    ui_input_poll();
+    int y = 300;
+    for (int i = 0; i < 15; i++) {
+        y -= 10;
+        hal_input_inject_touch(160, y, true);
+        ui_input_poll();
+    }
+    CHECK(ui_input_drag_moved_px() == 150,
+          "drag: 15 moves of 10px accumulate to 150px");
+    CHECK(ui_input_drag_moved(),
+          "drag: accumulated travel over the threshold is not a tap");
+    hal_input_inject_touch(160, y, false);
+    ui_input_poll();
+    /* The accumulator survives the UP: the release path reads it. */
+    CHECK(ui_input_drag_moved_px() == 150,
+          "drag: release still sees the accumulated movement");
+    CHECK(ui_input_drag_moved(),
+          "drag: a slow drag release is not a tap");
+
+    /* A fresh press resets the accumulator. */
+    hal_stub_reset();
+    hal_input_inject_touch(160, 300, true);
+    ui_input_poll();
+    CHECK(ui_input_drag_moved_px() == 0,
+          "drag: a fresh press resets accumulation");
+    hal_input_inject_touch(160, 300, false);
+    ui_input_poll();
+}
+
+/* ---------------------------------------------------------------------- */
+/* leg 36: Shift+digit release ordering via the press-time resolution table */
+/* ---------------------------------------------------------------------- */
+void test_sdl_key_held(void)
+{
+    /* The production press records the resolution made at press time.
+     * Shift+8 with shift held resolves to STAR whatever happens next. */
+    sdl_key_held_reset();
+    sdl_key_held_press(8, HAL_KEY_STAR);   /* sym 8, resolved STAR */
+
+    /* Shift's own sym (7) was never recorded (resolve_key(shift) is a no-op). */
+    hal_key_t out;
+    CHECK(!sdl_key_held_release(7, &out),
+          "held-keys: shift-first release has no press recorded for it");
+
+    /* The 8 then releases replaying STAR from press time — never DIGIT_8. */
+    CHECK(sdl_key_held_release(8, &out) && out == HAL_KEY_STAR,
+          "held-keys: Shift+8 released after Shift came up replays STAR");
+    CHECK(!sdl_key_held_release(8, &out),
+          "held-keys: a released key does not release twice");
+
+    /* release_all drains the table and replays everything recorded. */
+    sdl_key_held_reset();
+    sdl_key_held_press(8, HAL_KEY_STAR);
+    sdl_key_held_press(9, HAL_KEY_HASH);
+    hal_key_t ks[4];
+    uint8_t n = sdl_key_held_release_all(ks, 4);
+    CHECK(n == 2 && ks[0] == HAL_KEY_STAR && ks[1] == HAL_KEY_HASH,
+          "held-keys: release_all replays every recorded press, in order");
+    CHECK(sdl_key_held_release_all(ks, 4) == 0,
+          "held-keys: an empty table releases nothing");
+
+    /* Re-press re-records: latest resolution wins. */
+    sdl_key_held_reset();
+    sdl_key_held_press(8, HAL_KEY_DIGIT_8);
+    sdl_key_held_press(8, HAL_KEY_STAR);
+    CHECK(sdl_key_held_release(8, &out) && out == HAL_KEY_STAR,
+          "held-keys: re-press re-records the latest resolution");
+
+    /* A release with no press is a stray: false, the caller falls back. */
+    CHECK(!sdl_key_held_release(99, &out),
+          "held-keys: a release with no matching press returns false");
+}
+
+/* ---------------------------------------------------------------------- */
+/* leg 36: stray KEY_UP is ignored by the shell input path                 */
+/* ---------------------------------------------------------------------- */
+static int g_release_cb_calls;
+static void release_cb_on_key(hal_key_t key, uint32_t held_ms)
+{
+    (void)key; (void)held_ms;
+    g_release_cb_calls++;
+}
+
+void test_stray_key_release(void)
+{
+    g_release_cb_calls = 0;
+    ui_input_set_cbs(release_cb_on_key, NULL);
+    hal_stub_reset();
+
+    hal_input_inject_key(HAL_KEY_BACK, false);   /* the stray release */
+    ui_input_poll();
+    CHECK(g_release_cb_calls == 0,
+          "stray key release: no release dispatched without a press");
+
+    hal_input_inject_key(HAL_KEY_BACK, true);
+    ui_input_poll();
+    hal_input_inject_key(HAL_KEY_BACK, false);
+    ui_input_poll();
+    CHECK(g_release_cb_calls == 1,
+          "stray key release: a real press+release dispatches once");
+    ui_input_set_cbs(NULL, NULL);
+}
+
+/* ---------------------------------------------------------------------- */
+/* leg 36: frame routing — bezel keys vs LCD touch (never a clamped tap)  */
+/* ---------------------------------------------------------------------- */
+static hal_key_t g_fake_bezel_button(int wx, int wy, bool *hit)
+{
+    if (wx >= 0 && wx < 50 && wy >= 0 && wy < 50) {
+        *hit = true;
+        return HAL_KEY_STAR;   /* the fake button */
+    }
+    *hit = false;
+    return HAL_KEY_HOME;
+}
+
+void test_frame_route_bezel(void)
+{
+    hal_stub_reset();
+    frame_route_set_window(400, 600);
+    frame_route_set_panel(50, 50, 1.0f);
+    frame_route_set_bezel_hit(g_fake_bezel_button);
+
+    uint16_t tx, ty;
+    bool tdown;
+    hal_key_t k;
+    bool kdown;
+
+    /* Bezel point: key down, never a touch, never consumed as a tap. */
+    CHECK(frame_route_message("{\"down\":true,\"x\":10,\"y\":10}",
+                              strlen("{\"down\":true,\"x\":10,\"y\":10}")),
+          "bezel: a bezel down is consumed");
+    CHECK(hal_stub_touch_count() == 0, "bezel: no touch injected");
+    CHECK(hal_stub_key_count() == 1 &&
+          hal_stub_key_at(0, &k, &kdown) && k == HAL_KEY_STAR && kdown,
+          "bezel: the bezel button's key is injected, pressed");
+
+    CHECK(frame_route_message("{\"up\":true,\"x\":10,\"y\":10}",
+                              strlen("{\"up\":true,\"x\":10,\"y\":10}")),
+          "bezel: a bezel up is consumed");
+    CHECK(hal_stub_key_count() == 2 &&
+          hal_stub_key_at(1, &k, &kdown) && k == HAL_KEY_STAR && !kdown,
+          "bezel: the bezel button's key is released");
+
+    /* Dead gap (neither bezel nor panel): consumed, no event at all. */
+    CHECK(frame_route_message("{\"down\":true,\"x\":380,\"y\":10}",
+                              strlen("{\"down\":true,\"x\":380,\"y\":10}")),
+          "bezel: a dead-gap point is consumed");
+    CHECK(hal_stub_touch_count() == 0 && hal_stub_key_count() == 2,
+          "bezel: a dead-gap point injects nothing");
+
+    /* Panel point: touch at the panel-space coordinate, no key. */
+    hal_stub_reset();
+    CHECK(frame_route_message("{\"down\":true,\"x\":210,\"y\":230}",
+                              strlen("{\"down\":true,\"x\":210,\"y\":230}")),
+          "bezel: a panel point is consumed");
+    CHECK(hal_stub_key_count() == 0, "bezel: a panel point injects no key");
+    CHECK(hal_stub_touch_count() == 1 &&
+          hal_stub_touch_at(0, &tx, &ty, &tdown) && tx == 160 && ty == 180 && tdown,
+          "bezel: a panel point injects a touch at the panel-space (160,180)");
+
+    frame_route_set_bezel_hit(NULL);
+    frame_route_set_window(320, 480);
+    frame_route_set_panel(0, 0, 1.0f);
+}
+
+/* ---------------------------------------------------------------------- */
+/* developer telemetry snapshot (Phase 2, item 5) — the HUD's data source  */
+/* ---------------------------------------------------------------------- */
+/* Drives a small cycle (boot, switch screen, one iteration) and asserts
+ * every field of the snapshot is populated and internally consistent:
+ * caps come from docs/constraints.json via the generated header, the
+ * per-tick delta is never larger than the session total, the text/JSON
+ * formatters render the required fields, and a torn-screen read cannot
+ * return an empty name. */
+void test_diag_snapshot(void)
+{
+    test_shell_ensure_init();
+    dp_diag_set_scene("diag-snapshot-test");
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+    ui_shell_run_iteration();   /* a settled frame */
+
+    dp_diag_reset_delta();
+    ui_shell_run_iteration();
+    dp_diag_sample();
+
+    const dp_diag_snapshot_t *s = dp_diag_last();
+
+    /* Caps are the ceiling constants, not invented numbers. */
+    CHECK(s->sram_cap_bytes == (uint32_t)DP_CONSTRAINT_SRAM_DYNAMIC_LIVE_MAX_BYTES,
+          "diag: sram_cap comes from docs/constraints.json");
+    CHECK(s->psram_cap_bytes == (uint32_t)DP_CONSTRAINT_PSRAM_TOTAL_USED_MAX_BYTES,
+          "diag: psram_cap comes from docs/constraints.json");
+
+    /* Live/peak are populated and never exceed the cap. */
+    CHECK(s->sram_live_bytes > 0, "diag: sram_live is populated");
+    CHECK(s->sram_peak_bytes >= s->sram_live_bytes,
+          "diag: sram_peak >= sram_live");
+    CHECK(s->sram_peak_bytes <= s->sram_cap_bytes,
+          "diag: sram_peak within cap");
+    CHECK(s->psram_live_bytes > 0, "diag: psram_live is populated");
+    CHECK(s->psram_peak_bytes >= s->psram_live_bytes,
+          "diag: psram_peak >= psram_live");
+    CHECK(s->psram_peak_bytes <= s->psram_cap_bytes,
+          "diag: psram_peak within cap");
+
+    /* Frame allocations: delta never exceeds the session totals. */
+    CHECK(s->allocs_app_total >= s->allocs_app_tick,
+          "diag: app tick <= session total");
+    CHECK(s->allocs_render_total >= s->allocs_render_tick,
+          "diag: render tick <= session total");
+
+    /* Page identity is a live, non-empty name (never a torn read). */
+    CHECK(s->screen != NULL && s->screen[0] != '\0',
+          "diag: current page name is populated");
+    CHECK(strcmp(s->screen, "home") == 0,
+          "diag: screen name matches ui_shell_screen() (home)");
+    CHECK(s->scene != NULL && s->scene[0] != '\0',
+          "diag: scene name is populated");
+    CHECK(strcmp(s->scene, "diag-snapshot-test") == 0,
+          "diag: scene name matches the seam");
+    CHECK(ui_shell_screen() == UI_SCREEN_HOME,
+          "diag: the UI thread reports HOME");
+    CHECK(s->pages_built >= 1, "diag: at least one page is built");
+    CHECK(s->font_live >= 0, "diag: font cache count is populated");
+
+    /* --- The two-page cost, measured on HOME vs STORAGE ---
+     * The complaint this snapshot exists for: "what did opening this page cost?"
+     * Pages are lazily built once per boot and only torn down by a power
+     * cycle, and the suite has already built every screen before this test
+     * runs — so the two snapshots here are honest about the in-suite
+     * invariant: a navigation to a second page cannot DEMOTE anything.
+     * lvgl_live and pages_built are monotonic non-decreasing across
+     * navigation, and sram_live (DMA buffers only) never moves. A reset
+     * build-from-scratch is the only place lvgl_live/pages_built actually
+     * rise; that is documented in the leg's commit body, not faked here. */
+    printf("diag: HOME snapshot — pages=%d lvgl_live=%uB lvgl_peak=%uB sram=%uB\n",
+            s->pages_built, (unsigned)s->lvgl_live_bytes,
+            (unsigned)s->lvgl_peak_bytes, (unsigned)s->sram_live_bytes);
+    dp_diag_reset_delta();
+    ui_shell_request_screen(UI_SCREEN_STORAGE);
+    ui_shell_run_iteration();
+    ui_shell_run_iteration();
+    dp_diag_sample();
+    const dp_diag_snapshot_t *s2 = dp_diag_last();
+    printf("diag: STORAGE snapshot — pages=%d lvgl_live=%uB lvgl_peak=%uB sram=%uB\n",
+            s2->pages_built, (unsigned)s2->lvgl_live_bytes,
+            (unsigned)s2->lvgl_peak_bytes, (unsigned)s2->sram_live_bytes);
+
+    CHECK(s2->screen != NULL && strcmp(s2->screen, "storage") == 0,
+          "diag: navigation lands on the storage page");
+    CHECK(s2->pages_built >= s->pages_built,
+          "diag: pages_built never decreases across navigation");
+    CHECK(s2->lvgl_live_bytes >= s->lvgl_live_bytes,
+          "diag: lvgl_live never decreases across navigation");
+    CHECK(s2->sram_live_bytes == s->sram_live_bytes,
+          "diag: sram_live stays put across navigation (DMA buffers only)");
+
+    /* Restore the shell to HOME for the tests that follow. */
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    ui_shell_run_iteration();
+
+    /* --- The since-last-read window (the 1 Hz read) ---
+     * Driven with a known number of allocations over three samples: the
+     * published window must be the SUM of all three, not one frame's worth.
+     * dp_diag_take() is the 1 Hz consumer's read; it closes the window,
+     * publishes it and starts a fresh one. */
+    dp_diag_take();   /* settle: close any inherited window */
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 25; j++) {
+            void *ptr = dp_mem_alloc(32);
+            dp_mem_free(ptr);
+        }
+        dp_diag_sample();
+    }
+    /* Take returns a pointer to the one published view, so copy the
+     * window values before the second take overwrites them. */
+    const dp_diag_snapshot_t *sw = dp_diag_take();
+    uint32_t sw_frames = sw->frames_agg, sw_agg = sw->allocs_app_agg;
+    uint32_t sw_max = sw->allocs_app_max_frame, sw_take_seq = sw->take_seq;
+    uint32_t sw_sample_seq = sw->sample_seq;
+    CHECK(sw_frames == 3, "diag: the published window holds all three samples");
+    CHECK(sw_agg == 75,
+          "diag: the window is the sum (3 frames x 25), not one frame's worth");
+    CHECK(sw_max == 25, "diag: worst frame is the per-frame max");
+    CHECK(sw_agg != sw->allocs_app_tick || sw_max == 0,
+          "diag: the published window and the last tick are different views");
+    CHECK(sw_take_seq > 0, "diag: take_seq advances on every read");
+    CHECK(sw_sample_seq > 0, "diag: sample_seq advances on every sample");
+
+    /* Sample-on-read: an idle second reports 0, not the previous burst. */
+    const dp_diag_snapshot_t *idle = dp_diag_take();   /* no samples in between */
+    CHECK(idle->frames_agg == 0, "diag: an idle read reports zero frames");
+    CHECK(idle->allocs_app_agg == 0,
+          "diag: an idle read reports 0 allocations, not the previous burst");
+    CHECK(idle->allocs_app_max_frame == 0, "diag: an idle read reports zero worst frame");
+    CHECK(idle->sample_seq == sw_sample_seq,
+          "diag: the sequence is frozen while the UI is idle — staleness is visible");
+    CHECK(idle->take_seq > sw_take_seq, "diag: take_seq advances on every read");
+
+    /* The formatters render the required fields. */
+    char buf[1024];
+    dp_diag_format(buf, sizeof buf);
+    CHECK(strstr(buf, "SRAM") && strstr(buf, "PSRAM") &&
+          strstr(buf, "LVGL") && strstr(buf, "PAGES") &&
+          strstr(buf, "ALLOCS") && strstr(buf, "UI-IO") &&
+          strstr(buf, "CACHE"),
+          "diag: text formatter renders SRAM/PSRAM/LVGL/PAGES/ALLOCS/UI-IO/CACHE");
+    dp_diag_format_bezel(buf, 96, buf + 96, 96);
+    CHECK(strstr(buf, "SRAM") && strstr(buf, "PSRAM") &&
+          strstr(buf, "LVGL") &&
+          strstr(buf + 96, "PAGES") && strstr(buf + 96, "UI-IO") &&
+          strstr(buf + 96, "W-IO"),
+          "diag: bezel formatter renders both lines (memory line + pages/stalls line)");
+    /* Both lines must fit the bezel strip: each line is one centered row of
+     * 6 px/char text; the ~65-char capacity is why the width is measured. */
+    CHECK(strlen(buf) <= 65 && strlen(buf + 96) <= 65,
+          "diag: bezel lines fit the strip without truncation");
+    dp_diag_format_json(buf, sizeof buf);
+    CHECK(strstr(buf, "\"sram_live\":") &&
+          strstr(buf, "\"psram_live\":") &&
+          strstr(buf, "\"lvgl_live\":") &&
+          strstr(buf, "\"lvgl_peak\":") &&
+          strstr(buf, "\"allocs_app_tick\":") &&
+          strstr(buf, "\"ui_stall_us\":") &&
+          strstr(buf, "\"font_live\":") &&
+          strstr(buf, "\"screen\":") &&
+          strstr(buf, "\"pages_built\":"),
+          "diag: JSON formatter renders the required fields");
+
+    dp_diag_set_scene("");
+}
+
+/* ==================================================================== */
+/* F5c — the Visible Degradation Contract (UI half of the paged store).  */
+/*                                                                       */
+/* Five behaviours, one per work item: the loading skeleton, the [!SD]    */
+/* badge + history chip, burst handling, quota-overrun honesty, and the   */
+/* flash-pressure reclaimer.                                              */
+/* ==================================================================== */
+
+/* Item 1 — the loading skeleton. When the window API reports DP_WIN_LOADING
+ * the conversation page paints a one-frame "[ ··· loading ··· ]" placeholder
+ * in UI_ROLE_TEXT_DIM in the bubble band; when the window resolves it is
+ * replaced IN PLACE — the pooled bubble slots are merely rebound (their
+ * pointers survive) and zero allocations cross the transition. The 50 ms
+ * re-acquire loop performs conv_acquire+conv_render on resolution; refresh()
+ * drives that exact path deterministically. */
+void test_f5c_skeleton_in_place(void)
+{
+    test_shell_ensure_init();
+    nav_fill_thread(8);   /* "1@c.us" holds 8 staging-resident messages */
+    chat_uid_t uid = model_chat_uid_by_id("1@c.us");
+    CHECK(uid != DP_CHAT_UID_NONE, "f5c-skel: the chat is seeded");
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+
+    /* Warm-up: open once so every style property the chain touches is
+     * pre-populated (the no-realloc discipline), then reset the counter. */
+    ui_chatview_open(uid, "Sam");
+    dp_mem_reset_frame_allocs();
+
+    /* Arm the LOADING seam and re-open: the skeleton takes the band. */
+    msg_store_test_force_loading(true);
+    ui_chatview_open(uid, "Sam");
+    CHECK(ui_chatview_skeleton_shown(),
+          "f5c-skel: the skeleton is visible while the window is LOADING");
+
+    lv_obj_t *slot0 = ui_chatview_slot_obj(0);
+    lv_obj_t *slot7 = ui_chatview_slot_obj(7);
+    CHECK(slot0 != NULL && slot7 != NULL,
+          "f5c-skel: the pooled slots exist before the transition");
+    dp_mem_reset_frame_allocs();
+
+    /* Resolve: disarm and re-read the window (the retry loop's exact path). */
+    msg_store_test_force_loading(false);
+    ui_chatview_refresh();
+
+    CHECK(!ui_chatview_skeleton_shown(),
+          "f5c-skel: the skeleton is gone once the window resolves");
+    CHECK(ui_chatview_slot_obj(0) == slot0 &&
+          ui_chatview_slot_obj(7) == slot7,
+          "f5c-skel: the bubbles are replaced in place (pointers survive)");
+    /* The app bucket is the steady-state gate (docs/constraints.json,
+     * steady_state_max_app_allocs_by_scene): the transition must add no
+     * app-side churn. Judged here, not under ASAN, where LVGL's own
+     * bookkeeping differs. */
+    CHECK(dp_mem_frame_allocs_app() == 0,
+          "f5c-skel: zero app allocations across LOADING -> resolved");
+
+    msg_store_test_force_loading(false);
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* Item 2 — SD absence. Ejecting the card raises the [!SD] status badge on
+ * the next iteration, keeps the hot tail readable (the staging/tail mirror
+ * is on flash), and an OLDER window — whose pages are sealed on the card —
+ * comes back DP_WIN_MEDIA_ABSENT with no fabricated records. Re-inserting
+ * clears the badge. */
+void test_f5c_sd_eject(void)
+{
+    test_shell_ensure_init();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    tr_event_t c = ev_chat("f5c-sd", "SdTest");
+    sync_apply(&c);
+    chat_uid_t uid = model_chat_uid_by_id("f5c-sd");
+    CHECK(uid != DP_CHAT_UID_NONE, "f5c-sd: the chat is seeded");
+    /* The seal slot holds ONE page at a time (a second full page before
+     * the first is flushed is DP_MSG_EBUSY), so pages reach the card one
+     * flush at a time. seq 1-24 fill page 0 (1-12, sealed at seq 13) and
+     * page 1 (13-24, the active page); the first flush puts page 0 on the
+     * card and frees the slot. seq 25-30 then seal page 1 to the card and
+     * open page 2 as the active staging page. Result: pages 0 and 1 are
+     * durable on SD, page 2 is the live tail — and page 1 is a MIDDLE
+     * page (last page = 2), so with the card gone it has no tail-mirror
+     * fallback and must answer MEDIA_ABSENT. */
+    for (int i = 0; i < 24; i++) {
+        char id[16], body[32];
+        snprintf(id, sizeof id, "sd-%d", i);
+        snprintf(body, sizeof body, "sd message %d", i);
+        tr_event_t e = ev_msg(id, "f5c-sd", body,
+                              ui_msg_ts_from_local(0, 9, i % 60), false, true);
+        sync_apply(&e);
+    }
+    msg_store_service_sync();   /* page 0 -> SD, seal slot free */
+    for (int i = 24; i < 30; i++) {
+        char id[16], body[32];
+        snprintf(id, sizeof id, "sd-%d", i);
+        snprintf(body, sizeof body, "sd message %d", i);
+        tr_event_t e = ev_msg(id, "f5c-sd", body,
+                              ui_msg_ts_from_local(0, 9, i % 60), false, true);
+        sync_apply(&e);
+    }
+    msg_store_service_sync();   /* page 1 -> SD; page 2 stays the tail */
+
+    /* The sealed page really landed on the card. */
+    char sp[64];
+    size_t len = 0;
+    snprintf(sp, sizeof sp, "wa/chat_%08x.dat", (unsigned)uid);
+    CHECK(hal_storage_size(HAL_STORAGE_SD, sp, &len) == 0 && len > 0,
+          "f5c-sd: a sealed page is durable on the card");
+
+    /* --- badge: eject -> [!SD] on the next iteration --- */
+    storage_device_sd_eject();
+    ui_shell_run_iteration();
+    CHECK(ui_shell_test_sd_badge_shown(),
+          "f5c-sd: the [!SD] badge shows on eject");
+
+    /* --- hot tail readable with the card gone --- */
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_chatview_open(uid, "SdTest");
+    dp_msg_window_t w;
+    msg_store_acquire_window(uid, 0, DP_MSG_WINDOW_MAX, &w);
+    CHECK(w.count > 0, "f5c-sd: the hot tail is readable with SD absent");
+    msg_store_release_window(&w);
+
+    /* --- an older window: MEDIA_ABSENT, nothing fabricated. With 30
+     * messages the chat spans pages 0,1,2 (last page = 2); page 0 and the
+     * last page have a flash-tail fallback, so the honest "unavailable"
+     * answer comes from a MIDDLE page. before_seq=25 requests seq 1-24,
+     * whose top page is the middle page 1 — sealed on the (now absent)
+     * card, with no fallback. --- */
+    dp_msg_window_t old_w;
+    dp_win_status_t st = msg_store_acquire_window(uid, 25, DP_MSG_WINDOW_MAX,
+                                                  &old_w);
+    CHECK(st == DP_WIN_MEDIA_ABSENT,
+          "f5c-sd: an older (sealed) window reports MEDIA_ABSENT");
+    CHECK(old_w.count == 0,
+          "f5c-sd: the absent window fabricates no records");
+    msg_store_release_window(&old_w);
+
+    /* --- re-insert clears the badge --- */
+    storage_device_sd_insert();
+    ui_shell_run_iteration();
+    CHECK(!ui_shell_test_sd_badge_shown(),
+          "f5c-sd: the badge clears when the card returns");
+
+    hal_storage_remove(HAL_STORAGE_SD, sp);
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* Item 3 — burst handling. A transport queue deeper than the burst gate (4)
+ * is a flood: one tick's pump takes at most 8 events, and a scrolled-up
+ * reader still gets the ONE NOTIF-3 pin (no second indicator). A minimal
+ * injectable transport stands in for the fixture (whose queue drains at
+ * start), so the depth and the per-tick drain are directly observable. */
+#define BT_QMAX 64
+static tr_event_t bt_q[BT_QMAX];
+static int bt_head, bt_tail, bt_n;
+static int bt_poll(tr_event_t *out, int max)
+{
+    int got = 0;
+    while (got < max && bt_n > 0) {
+        *out = bt_q[bt_head];
+        bt_head = (bt_head + 1) % BT_QMAX;
+        bt_n--;
+        got++;
+        out++;
+    }
+    return got;
+}
+static int bt_depth(void) { return bt_n; }
+static const char *bt_status(void) { return "burst-test"; }
+static const tr_ops_t bt_ops = {
+    .name = "burst-test", .poll = bt_poll, .depth = bt_depth,
+    .status = bt_status,
+};
+static void bt_reset(void) { bt_head = bt_tail = bt_n = 0; }
+static void bt_inject(const tr_event_t *ev)
+{
+    if (bt_n >= BT_QMAX) {
+        return;
+    }
+    bt_q[bt_tail] = *ev;
+    bt_tail = (bt_tail + 1) % BT_QMAX;
+    bt_n++;
+}
+
+void test_f5c_burst_drain(void)
+{
+    test_shell_ensure_init();
+    nav_fill_thread(20);   /* enough to overflow: UP actually scrolls */
+    chat_uid_t uid = model_chat_uid_by_id("1@c.us");
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_chatview_open(uid, "Sam");
+    int y_bottom = ui_chatview_scroll_y();
+    /* Hold the viewport up so arrivals stack on the single NOTIF-3 pin.
+     * Pass 1: UP/DOWN in NAV walk the message SELECTION, and the view only
+     * moves when the selected bubble leaves the viewport — so walk up until
+     * the view actually scrolls (bounded; the selection clamps at the oldest
+     * resident, which is guaranteed off screen in an overflowing thread). */
+    ui_field_set_focus(ui_compose_field(), false);
+    for (int i = 0; i < 40 && ui_chatview_scroll_y() >= y_bottom; i++) {
+        ui_chatview_key(HAL_KEY_UP, 0, 7000 + i);
+    }
+    CHECK(ui_chatview_scroll_y() < y_bottom,
+          "f5c-burst: the reader scrolled up (the thread overflows)");
+
+    /* A flood: 12 messages queued for the open chat. */
+    tr_set_ops(&bt_ops);
+    bt_reset();
+    for (int i = 0; i < 12; i++) {
+        char id[16], body[32];
+        snprintf(id, sizeof id, "burst-%d", i);
+        snprintf(body, sizeof body, "burst message %d", i);
+        tr_event_t e = ev_msg(id, "1@c.us", body,
+                              ui_msg_ts_from_local(0, 11, i % 60), false, true);
+        bt_inject(&e);
+    }
+    CHECK(tr_queue_depth() == 12, "f5c-burst: the queue holds the flood");
+    CHECK(tr_queue_depth() > 4, "f5c-burst: the depth crosses the gate");
+
+    /* One tick: at most 8 of the 12 may drain. */
+    ui_shell_run_iteration();
+    int left = tr_queue_depth();
+    CHECK(12 - left <= 8, "f5c-burst: a tick drains at most 8 events");
+    CHECK(left >= 4, "f5c-burst: the remainder waits for the next tick");
+
+    /* The coalesced refresh still feeds the ONE pin. Drive the refresh
+     * directly so the assertion does not ride the 4 Hz tick gate. */
+    ui_chatview_refresh();
+    CHECK(ui_chatview_chip_shown(),
+          "f5c-burst: a scrolled-up reader gets the NOTIF-3 pin");
+
+    tr_set_ops(NULL);
+    bt_reset();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* Item 4 — quota-overrun honesty. A memory-limit refusal names the app
+ * (host: dp_kernel_last_error), the shell records "<App> closed: memory
+ * limit", and the next iteration turns the record into its visible outcome:
+ * close the app and toast the banner. */
+void test_f5c_quota_toast(void)
+{
+    test_shell_ensure_init();
+    ui_shell_test_install_hooks();   /* dp_kernel_init may have cleared them */
+    ui_shell_test_clear_quota_violation();
+
+    dp_kernel_close(DP_APP_MESSAGING);   /* a clean slate if a prior test left it up */
+    CHECK(dp_kernel_launch(DP_APP_MESSAGING) == 0,
+          "f5c-quota: Messaging launches");
+    CHECK(dp_app_arena_alloc(DP_APP_MESSAGING, 300 * 1024, 8) == NULL,
+          "f5c-quota: 300KB is refused against the 256KB quota");
+    CHECK(strstr(dp_kernel_last_error(), "Messaging") != NULL,
+          "f5c-quota: the refusal names the app");
+
+    char msg[72];
+    CHECK(ui_shell_test_quota_violation(msg, sizeof msg),
+          "f5c-quota: the violation is recorded");
+    CHECK(strcmp(msg, "Messaging closed: memory limit") == 0,
+          "f5c-quota: the record reads '<App> closed: memory limit'");
+
+    /* The iteration converts the record into the visible outcome. */
+    ui_shell_run_iteration();
+    const char *toast = ui_shell_test_toast();
+    CHECK(toast != NULL && strcmp(toast, "Messaging closed: memory limit") == 0,
+          "f5c-quota: the toast names the app and the memory limit");
+
+    dp_app_free_all(DP_APP_MESSAGING);
+    dp_kernel_close(DP_APP_MESSAGING);
+    ui_shell_test_clear_quota_violation();
+}
+
+/* S6/M29(a) — the toast's one-shot timer. ui_shell_toast() used to call
+ * lv_timer_reset() WITHOUT lv_timer_resume(): the timer is created
+ * paused, so once built it never fired and every toast stayed on screen
+ * forever. Reproduce: show a toast, advance the LVGL tick past the
+ * 2.5 s timeout, run the timer dispatch — the toast must be hidden, and
+ * a SECOND toast must re-arm the same timer and hide again. */
+void test_m29a_toast_hides_after_timeout(void)
+{
+    test_shell_ensure_init();
+
+    ui_shell_toast("m29a probe");
+    CHECK(ui_shell_test_toast() != NULL, "m29a: the toast is visible");
+
+    ui_port_test_tick_advance_ms(2600);
+    lv_timer_handler();
+    CHECK(ui_shell_test_toast() == NULL,
+          "m29a: the toast hides after its timeout");
+
+    /* A second toast re-arms the same timer (reset + resume). */
+    ui_shell_toast("m29a probe 2");
+    CHECK(ui_shell_test_toast() != NULL, "m29a: the second toast is visible");
+    ui_port_test_tick_advance_ms(2600);
+    lv_timer_handler();
+    CHECK(ui_shell_test_toast() == NULL,
+          "m29a: the second toast hides too (the timer re-arms)");
+}
+
+/* S6/M29(c) — the FIRST burst of a session must be capped. The flood
+ * gate used to be evaluated once, BEFORE tr_poll() pulled the waiting
+ * socket frames: with an empty queue at tick start, burst stayed false
+ * and the whole first burst drained uncapped. Reproduce with a
+ * transport whose SOCKET holds the flood and whose queue starts empty
+ * (depth reports the queue only; poll pulls the socket first — exactly
+ * the real r_host_poll shape): one tick must drain at most
+ * DP_BURST_DRAIN_MAX (8) events. */
+static tr_event_t bt_sock[16];
+static int bt_sock_n, bt_sock_head;
+static int bt2_poll(tr_event_t *out, int max)
+{
+    /* Feed the socket into the queue first — the real r_host_poll does
+     * exactly this (tr_relay_feed) before r_poll dequeues. */
+    while (bt_sock_head < bt_sock_n && bt_n < BT_QMAX) {
+        bt_q[bt_tail] = bt_sock[bt_sock_head++];
+        bt_tail = (bt_tail + 1) % BT_QMAX;
+        bt_n++;
+    }
+    return bt_poll(out, max);
+}
+static int bt2_depth(void) { return bt_n; }   /* the queue — socket invisible */
+static const char *bt2_status(void) { return "burst-socket-test"; }
+static const tr_ops_t bt2_ops = {
+    .name = "burst-socket-test", .poll = bt2_poll, .depth = bt2_depth,
+    .status = bt2_status,
+};
+static void bt2_reset(void) { bt_sock_head = bt_sock_n = 0; bt_reset(); }
+
+void test_m29c_first_burst_capped(void)
+{
+    test_shell_ensure_init();
+    nav_fill_thread(8);
+    chat_uid_t uid = model_chat_uid_by_id("1@c.us");
+    CHECK(uid != DP_CHAT_UID_NONE, "m29c: the chat is seeded");
+
+    ui_chatview_set_back_cb(NULL);
+    ui_shell_show_screen(UI_SCREEN_CONV);
+    ui_chatview_open(uid, "Sam");
+
+    /* The flood waits on the SOCKET: the queue is empty at tick start. */
+    tr_set_ops(&bt2_ops);
+    bt2_reset();
+    for (int i = 0; i < 12; i++) {
+        char id[16], body[32];
+        snprintf(id, sizeof id, "sock-%d", i);
+        snprintf(body, sizeof body, "socket message %d", i);
+        tr_event_t e = ev_msg(id, "1@c.us", body,
+                              ui_msg_ts_from_local(0, 11, i % 60), false, true);
+        bt_sock[bt_sock_n++] = e;
+    }
+    CHECK(tr_queue_depth() == 0, "m29c: the queue starts empty");
+
+    /* One tick: the socket flood arrives DURING the pump. The first
+     * burst of the session must still be capped at 8 events. */
+    ui_shell_run_iteration();
+    int left_socket = bt_sock_n - bt_sock_head;
+    int left_queue = tr_queue_depth();
+    int consumed = 12 - left_socket - left_queue;
+    CHECK(consumed <= 8, "m29c: the first burst drains at most 8 on tick 0");
+    CHECK(consumed >= 1, "m29c: the first burst still makes progress");
+    CHECK(left_queue + left_socket == 4,
+          "m29c: the remainder waits for the next tick");
+
+    tr_set_ops(NULL);
+    bt2_reset();
+    ui_compose_clear();
+    ui_shell_request_screen(UI_SCREEN_HOME);
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+}
+
+/* Item 5 — flash-pressure reclaimer. At >= 90% internal-flash use the
+ * reclaimer evicts the oldest tail mirror ONLY for a chat whose SD copy is
+ * already durable; a chat without a durable SD copy keeps its tail (it is
+ * the only flash copy). Eviction stays off the UI thread. The host storage
+ * model measures the flash tier as the user volume while the store's tail
+ * mirrors live on the system tier, so the trigger is filled on the measured
+ * volume and the eviction is observed on the tail files. */
+void test_f5c_flash_pressure(void)
+{
+    msg_store_reset(true);
+    storage_device_set_config(96 * 1024, 8 * 1024 * 1024, 1, 0,
+                              "data-f5c-pressure");
+    storage_device_ensure_dirs();
+    msg_store_reset_stats();
+
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    /* Chat A (older) and chat B (newer), a few messages each. */
+    tr_event_t ca = ev_chat("f5c-a", "PressureA");
+    sync_apply(&ca);
+    chat_uid_t ua = model_chat_uid_by_id("f5c-a");
+    for (int i = 0; i < 3; i++) {
+        char id[16], body[24];
+        snprintf(id, sizeof id, "a-%d", i);
+        snprintf(body, sizeof body, "pa %d", i);
+        tr_event_t e = ev_msg(id, "f5c-a", body,
+                              ui_msg_ts_from_local(0, 8, i), false, true);
+        sync_apply(&e);
+    }
+    tr_event_t cb = ev_chat("f5c-b", "PressureB");
+    sync_apply(&cb);
+    chat_uid_t ub = model_chat_uid_by_id("f5c-b");
+    for (int i = 0; i < 3; i++) {
+        char id[16], body[24];
+        snprintf(id, sizeof id, "b-%d", i);
+        snprintf(body, sizeof body, "pb %d", i);
+        tr_event_t e = ev_msg(id, "f5c-b", body,
+                              ui_msg_ts_from_local(0, 9, i), false, true);
+        sync_apply(&e);
+    }
+    CHECK(ua != DP_CHAT_UID_NONE && ub != DP_CHAT_UID_NONE,
+          "f5c-flash: both chats are seeded");
+    msg_store_service_sync();   /* tails for A and B land on flash */
+
+    char tp[48];
+    size_t len = 0;
+    snprintf(tp, sizeof tp, "tail_%08x.dat", (unsigned)ua);
+    CHECK(hal_storage_size(HAL_STORAGE_USER, tp, &len) == 0 && len > 0,
+          "f5c-flash: A's tail mirror is on flash");
+    snprintf(tp, sizeof tp, "tail_%08x.dat", (unsigned)ub);
+    CHECK(hal_storage_size(HAL_STORAGE_USER, tp, &len) == 0 && len > 0,
+          "f5c-flash: B's tail mirror is on flash");
+
+    /* A's history is durable on the card; B's is not. S4a/M14e:
+     * durability now requires a FULL page on SD (a stray sub-page
+     * fragment is not durability), so A's stand-in SD copy is one
+     * whole page. */
+    char sp[64];
+    static uint8_t seed[DP_MSG_PAGE_BYTES];
+    memset(seed, 0xAB, sizeof seed);
+    snprintf(sp, sizeof sp, "wa/chat_%08x.dat", (unsigned)ua);
+    CHECK(hal_storage_write_file(HAL_STORAGE_SD, sp, seed, sizeof seed) == 0,
+          "f5c-flash: A's SD copy is written");
+
+    /* Fill the measured flash volume past the 90% trigger. */
+    uint64_t total = storage_device_total(0);
+    static uint8_t fill[8 * 1024];
+    memset(fill, 0xCD, sizeof fill);
+    char fp[24];
+    for (int i = 0; i < 24; i++) {
+        if (storage_device_flash_used() * 10 >= total * 9) {
+            break;
+        }
+        snprintf(fp, sizeof fp, "f5c_fill_%d", i);
+        if (hal_storage_write_file(HAL_STORAGE_USER, fp, fill, sizeof fill) != 0) {
+            break;   /* ENOSPC: the volume is as full as it gets */
+        }
+    }
+    uint64_t free_b = 0, tot_b = 0;
+    hal_storage_info(HAL_STORAGE_USER, &free_b, &tot_b);
+    uint32_t used_pct = (uint32_t)((tot_b - free_b) * 100 / (tot_b ? tot_b : 1));
+    CHECK(used_pct >= 90, "f5c-flash: the volume is filled past the trigger");
+
+    /* The pressure pass evicts the SD-durable tail (A) and leaves the
+     * non-durable one (B). */
+    msg_store_service_sync();
+    msg_store_stats_t st;
+    msg_store_stats(&st);
+    CHECK(st.tail_pressure_evictions >= 1,
+          "f5c-flash: the reclaimer evicted a tail under pressure");
+    CHECK(st.ui_thread_writes == 0,
+          "f5c-flash: eviction stayed off the UI thread");
+    snprintf(tp, sizeof tp, "tail_%08x.dat", (unsigned)ua);
+    CHECK(hal_storage_size(HAL_STORAGE_USER, tp, &len) != 0,
+          "f5c-flash: A's SD-durable tail was reclaimed");
+    snprintf(tp, sizeof tp, "tail_%08x.dat", (unsigned)ub);
+    CHECK(hal_storage_size(HAL_STORAGE_USER, tp, &len) == 0 && len > 0,
+          "f5c-flash: B's non-durable tail survived");
+
+    /* Teardown. */
+    msg_store_reset(true);
+    for (int i = 0; i < 24; i++) {
+        char fp2[24];
+        snprintf(fp2, sizeof fp2, "f5c_fill_%d", i);
+        hal_storage_remove(HAL_STORAGE_USER, fp2);
+    }
+    hal_storage_remove(HAL_STORAGE_SD, sp);
+    /* Drop the store WAL while the config still points at the scratch root:
+     * msg_store_reset(true) reclaims the tails and chat pages but NOT the
+     * WAL, and a lingering store_test.bin is exactly what makes
+     * rmdir(system) fail and leave the scratch dir behind. */
+    store_test_reset();
+    storage_device_set_config(0, 0, 1, 0, NULL);
+    msg_store_reset_stats();
+    rmdir("data-f5c-pressure/user");
+    rmdir("data-f5c-pressure/system");
+    rmdir("data-f5c-pressure/sd/wa");
+    rmdir("data-f5c-pressure/sd");
+    rmdir("data-f5c-pressure");
+}

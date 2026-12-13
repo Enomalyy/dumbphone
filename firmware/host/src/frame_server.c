@@ -187,18 +187,13 @@ static const char PAGE_FMT[] =
 "function draw(b){if(createImageBitmap){createImageBitmap(b).then(m=>{ctx.drawImage(m,0,0);m.close();})}"
 "else{const u=URL.createObjectURL(b),i=new Image();i.onload=()=>{ctx.drawImage(i,0,0);URL.revokeObjectURL(u);};i.src=u;}}"
 "function paintHud(t){if(!t){return;}const h=document.getElementById('hud');"
-"if(!h){return;}const KB=1024,MB=1024*1024;"
-"const line=["
-"'SRAM  '+(t.sram_live/KB).toFixed(0)+' / '+(t.sram_cap/KB).toFixed(0)+' KB',"
-"'PSRAM '+(t.psram_live/MB).toFixed(1)+' / '+(t.psram_cap/MB).toFixed(1)+' MB',"
-"'ALLOCS/F app '+t.allocs_app_tick+' render '+t.allocs_render_tick,"
-"'UI-IO '+(t.ui_stall_us/1000).toFixed(2)+' ms',"
-"'CACHE '+t.font_live+'  page '+t.screen+'  scene '+(t.scene||'—')];"
-"h.textContent=line.join('\n');}"
+"if(!h){return;}h.textContent=t;}"
+/* UI-5: the wire string IS the HUD line — dp_diag_format() output; the page
+ * formats nothing (see send_telemetry). */
 "function connect(){ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws');"
 "ws.binaryType='blob';"
 "ws.onmessage=e=>{if(e.data instanceof Blob){draw(e.data);}else{try{"
-"const d=JSON.parse(e.data);if(d&&d.t){paintHud(d.t);}}catch(_){}}};"
+"const d=JSON.parse(e.data);if(d&&d.hud){paintHud(d.hud);}}catch(_){}}};"
 "ws.onclose=()=>setTimeout(connect,800);ws.onerror=()=>ws.close();}"
 "function send(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o));}"
 "function pt(e){const r=cv.getBoundingClientRect();"
@@ -724,11 +719,42 @@ static void broadcast_frame(void)
 
 /* ---- telemetry ─────────────────────────────────────────────────── */
 
+/* Minimal JSON string-body escape: the HUD line is internal identifiers
+ * and numbers, but a scene name or a future field could carry a quote.
+ * Returns the bytes written, never past cap-1; output is NUL-terminated. */
+static size_t json_escape_into(const char *s, char *out, size_t cap)
+{
+    size_t o = 0;
+    for (; *s && o + 8 < cap; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') {
+            out[o++] = '\\';
+            out[o++] = (char)c;
+        } else if (c == '\n') {
+            out[o++] = '\\';
+            out[o++] = 'n';
+        } else if (c < 0x20) {
+            o += (size_t)snprintf(out + o, cap - o, "\\u%04x", c);
+        } else {
+            out[o++] = (char)c;
+        }
+    }
+    out[o] = '\0';
+    return o;
+}
+
 /* Developer telemetry channel: one JSON text frame per client, once a
  * second, over the SAME WebSocket the binary frames use — no second
- * socket, no new protocol. The page parses it and renders the HUD panel
- * beside the canvas (see PAGE_FMT). The snapshot is read as-is (the UI
- * thread owns sampling); the frame is one small JSON text message. */
+ * socket, no new protocol. The page renders the HUD panel beside the
+ * canvas (see PAGE_FMT).
+ *
+ * UI-5: the wire carries the SAME line dp_diag_format() prints for the
+ * console and the WASM HUD (web_hooks.c) — one formatter, one set of
+ * fields, one aggregation. The browser used to re-format a JSON snapshot
+ * in JS, and that is how it drifted: PSRAM rounded to 0.1 MB instead of
+ * KB, single-tick ALLOCS instead of the 1-second aggregate, and no font
+ * evictions / live counters at all. The snapshot is still read as-is
+ * (the UI thread owns sampling); the frame is one small JSON text message. */
 static void send_telemetry(void)
 {
     int nws = 0;
@@ -741,10 +767,14 @@ static void send_telemetry(void)
     /* The 1 Hz emission path: dp_diag_take() closes the window that just
      * elapsed, publishes it, and starts a new one — so an idle second
      * reports 0 on the wire, not the last burst. */
-    char json[768], frame[1024];
+    char hud[256], esc[320], frame[384];
     dp_diag_take();
-    dp_diag_format_json(json, sizeof json);
-    int n = snprintf(frame, sizeof frame, "{\"t\":%s}", json);
+    dp_diag_format(hud, sizeof hud);
+    size_t el = json_escape_into(hud, esc, sizeof esc);
+    if (el >= sizeof esc - 1) {   /* escaped line hit the cap: skip the frame */
+        return;
+    }
+    int n = snprintf(frame, sizeof frame, "{\"hud\":\"%s\"}", esc);
     if (n < 0 || (size_t)n >= sizeof frame) {
         return;
     }

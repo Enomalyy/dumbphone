@@ -30,11 +30,14 @@
 static char    g_names[MODEL_GROUPS_MAX][MODEL_GROUP_NAME_LEN + 1];
 static int     g_count;
 
-static char    g_key[MODEL_GROUPS_ASSIGN_MAX][KEY_LEN + 1];
+/* F5a: ASSIGN_MAX followed UI_CHAT_MAX from 32 to 576 — these tables are
+ * now ~38 KB and must live in PSRAM (budget-check: internal SRAM limit
+ * 143,360 B; the directory alone is 147 KB). */
+static DP_BIG_BSS char g_key[MODEL_GROUPS_ASSIGN_MAX][KEY_LEN + 1];
 /* The row's membership mask: bit N set = the chat is a member of group N.
  * A live row always has a non-zero mask (a cleared row is removed, so a
  * present row means "at least one group"). */
-static uint8_t g_assign_mask[MODEL_GROUPS_ASSIGN_MAX];
+static DP_BIG_BSS uint8_t g_assign_mask[MODEL_GROUPS_ASSIGN_MAX];
 static int     g_assign_n;
 
 /* Byte length of the UTF-8 sequence starting at s (an invalid lead byte is
@@ -277,12 +280,14 @@ void model_groups_seed_names(const char **names, int n)
     g_count = n < 0 ? 0 : (n > MODEL_GROUPS_MAX ? MODEL_GROUPS_MAX : n);
 }
 
-int model_group_of_chat(const ui_chat_list_t *list, bool live_index, int idx)
+int model_group_of_chat(const ui_chat_list_t *list, int idx)
 {
     if (!list || idx < 0 || idx >= list->count) {
         return -1;
     }
-    const char *id = live_index ? model_chat_id(idx) : "";
+    /* F5a: the row's stable uid names a directory chat; a synthesized
+     * (JSON) uid answers "" and the name is the key, as before. */
+    const char *id = model_chat_id(list->chats[idx].uid);
     return model_group_of(id, list->chats[idx].name);
 }
 
@@ -310,7 +315,7 @@ bool model_strip_cell_has(const model_strip_cell_t *cell, int group_of_chat)
     }
 }
 
-int model_groups_strip(const ui_chat_list_t *list, bool live_index,
+int model_groups_strip(const ui_chat_list_t *list,
                        model_strip_cell_t *cells, int max)
 {
     if (!cells || max <= 0) {
@@ -341,7 +346,7 @@ int model_groups_strip(const ui_chat_list_t *list, bool live_index,
 
     if (list) {
         for (int i = 0; i < list->count; i++) {
-            int g = model_group_of_chat(list, live_index, i);
+            int g = model_group_of_chat(list, i);
             if (g >= 0 && g < named) {
                 cells[base + g].count++;
                 cells[base + g].unread += list->chats[i].unread;

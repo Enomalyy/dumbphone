@@ -56,9 +56,12 @@
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
 #include "hal/hal_storage.h"
+#include "model/chat_dir.h"
 #include "model/chat_groups.h"
+#include "model/clock.h"
 #include "model/dp_mem_budget.h"
 #include "model/chat_model.h"
+#include "model/msg_store.h"
 #include "model/settings.h"
 #include "model/store.h"
 #include "model/t9_dict.h"
@@ -488,7 +491,9 @@ int main(int argc, char **argv)
     uint32_t sd_latency_ms = 2;
     const char *storage_dir = NULL;     /* explicit chat source file   */
     bool force_caret_off = false;
-    const char *transport_name = "fixture";  /* "fixture" | "waha" | "relay" | "none" */
+    const char *transport_name = "fixture";  /* "fixture" | "relay" | "none" | "waha" (deprecated alias) */
+    const char *relay_url = NULL;   /* --url: the relay's ws:// URL (fallback: RELAY_URL) */
+    const char *relay_token = NULL; /* --token: the device token (fallback: RELAY_TOKEN) */
     const char *send_test_chat = NULL;  /* --send-test <chat_id> <text> */
     const char *send_test_text = NULL;
     const char *geom = NULL;          /* "WxH" panel geometry          */
@@ -598,6 +603,10 @@ int main(int argc, char **argv)
             storage_dir = argv[++i];
         } else if (!strcmp(argv[i], "--transport") && i + 1 < argc) {
             transport_name = argv[++i];
+        } else if (!strcmp(argv[i], "--url") && i + 1 < argc) {
+            relay_url = argv[++i];
+        } else if (!strcmp(argv[i], "--token") && i + 1 < argc) {
+            relay_token = argv[++i];
         } else if (!strcmp(argv[i], "--send-test") && i + 2 < argc) {
             send_test_chat = argv[++i];
             send_test_text = argv[++i];   /* one word (no spaces) */
@@ -630,7 +639,8 @@ int main(int argc, char **argv)
                     "[--menu-style carousel|grid] [--wallpaper none|arabian-nights|city|ember|cinders|servershed|battlestation] "
             "[--wallpaper-seed N] [--flavour <text>] "
                     "[--groups <chat_groups file>] "
-                    "[--data <chats.json>] [--transport fixture|waha|relay] "
+                    "[--data <chats.json>] [--transport fixture|relay|none|waha] "
+                    "[--url ws://host:port/path] [--token <device-token>] "
                     "[--send-test <chat_id> <text>] "
                     "[--geom WxH] [--scale N] [--frames N] "
                     "[--no-server] [--server-bind IP] [--server-port N] "
@@ -695,6 +705,9 @@ int main(int argc, char **argv)
      * stand when there is no saved state. Must run before the deterministic
      * shot overrides below, so --theme/--font/--menu-style win for shots. */
     model_settings_load();
+    /* The clock: persisted TZ + seeded epoch load before the first render
+     * (the simulator trusts its own wall clock when nothing is persisted). */
+    model_clock_init();
     /* The chat strip's groups (stage 4a): the same load-once rule as the
      * settings. An empty store is an empty table, not an error. --groups
      * installs a file as this store first, so a golden scene exercises the
@@ -709,9 +722,25 @@ int main(int argc, char **argv)
      * chats it last saw instead of a blank list. The fixture/WAHA events that
      * follow dedup against the replayed message ids, so nothing doubles. */
     {
+        /* F5a: the chat directory loads BEFORE the journal replay — the
+         * directory is the identity + row state of all 576 chats, the
+         * journal is the message log. A missing/torn chats.idx degrades to
+         * an empty directory (nothing wiped); the journal then rebuilds
+         * what it can, and the next flush rewrites the file. */
+        if (chat_dir_load() != 0) {
+            printf("[main] chat dir: no readable chats.idx — starting empty\n");
+        }
         int restored = store_init();
         size_t used = 0;
         store_log_size(&used);
+        /* Records whose chat id only the fixture transport can produce are the
+         * invented demo chats of an earlier build; replay skips them and
+         * compacts them out, so say so once instead of showing them as real. */
+        uint32_t foreign = store_foreign_records();
+        if (foreign > 0) {
+            printf("[main] journal: dropped %u fixture-era record(s) "
+                   "(invented demo data, not real chats)\n", (unsigned)foreign);
+        }
         if (restored > 0) {
             printf("[main] store: %d cached chat(s) restored (%u B)\n",
                    restored, (unsigned)used);
@@ -865,48 +894,92 @@ int main(int argc, char **argv)
 
     /* Messaging transport (spec §9 / issue #20): select the implementation
      * and bring it up BEFORE the UI thread starts pumping tr_poll(). The
-     * fixture is the default everywhere; WAHA is a real backend on this
-     * machine. Started on the main thread — pthread_create (desktop) or the
-     * page's first pump (web) is the happens-before edge. */
+     * fixture is the default everywhere; the relay is the real backend.
+     * "waha" is retired (Phase 3) and aliases to the relay. Started on the
+     * main thread — pthread_create (desktop) or the page's first pump (web)
+     * is the happens-before edge. */
     {
         const char *api_key = getenv("WAHA_API_KEY");
+        /* --url/--token win; the environment (RELAY_URL/RELAY_TOKEN) is the
+         * documented fallback. --transport relay without either is refused
+         * below rather than handed an http:// URL to the WS parser. */
+        if (!relay_url) {
+            relay_url = getenv("RELAY_URL");
+        }
+        if (!relay_token) {
+            relay_token = getenv("RELAY_TOKEN");
+        }
         tr_config_t tcfg;
         memset(&tcfg, 0, sizeof tcfg);
-        tcfg.url       = "http://127.0.0.1:3000";
+        tcfg.url       = "";
         tcfg.api_key   = api_key;
         tcfg.data_path = data_path;
         tcfg.poll_ms   = 2000;
 
 #ifdef __EMSCRIPTEN__
         /* The web build may only use the fixture (no sockets there), and the
-         * WAHA ops are not even declared — naming them in a ternary is what
-         * broke this build (issue #37: it has its own source list). */
-        const int use_waha = 0;
+         * relay ops are not even declared here — naming them in a ternary is
+         * what broke this build (issue #37: it has its own source list). */
+        printf("[main] fixture transport: invented chats are not cached\n");
         tr_set_ops(&tr_fixture_ops);
 #else
         /* "none" is the offline device the store exists for (#38): no
          * transport at all, so the chat list can only come from the
          * replayed journal. It is also the acceptance test's switch.
          * "relay" is the unified relay transport (model/transport_relay.c)
-         * driven over a real hal_ws POSIX socket (host/src/hal_ws_posix.c). */
+         * driven over a real hal_ws POSIX socket (host/src/hal_ws_posix.c).
+         * "waha" is the retired HTTP/WS-to-WAHA switch: it maps to the
+         * relay with the same --url/--token (or RELAY_URL/RELAY_TOKEN)
+         * requirements. */
         const int use_waha = strcmp(transport_name, "waha") == 0;
         const int use_none = strcmp(transport_name, "none") == 0;
-        const int use_relay = strcmp(transport_name, "relay") == 0;
+        const int use_relay = strcmp(transport_name, "relay") == 0 || use_waha;
+        if (use_waha) {
+            fprintf(stderr,
+                    "warning: --transport waha is retired; using the relay "
+                    "transport (Phase 3)\n");
+        }
+        if (use_relay) {
+            if (!relay_url || strncmp(relay_url, "ws://", 5) != 0) {
+                fprintf(stderr,
+                        "[main] --transport %s requires a ws:// relay URL "
+                        "(pass --url ws://host:port/path or set RELAY_URL); "
+                        "refusing (got '%s')\n",
+                        transport_name,
+                        relay_url ? relay_url : "(unset)");
+                return 2;
+            }
+            if (!relay_token || relay_token[0] == '\0') {
+                fprintf(stderr,
+                        "[main] --transport %s requires a device token "
+                        "(pass --token <t> or set RELAY_TOKEN); refusing\n",
+                        transport_name);
+                return 2;
+            }
+            tcfg.url = relay_url;
+            tcfg.api_key = relay_token;
+        }
         tr_set_ops(use_none ? NULL
-                  : (use_waha ? &tr_waha_ops
-                     : (use_relay ? &tr_relay_host_ops : &tr_fixture_ops)));
+                  : (use_relay ? &tr_relay_host_ops : &tr_fixture_ops));
+        if (!use_none && !use_relay) {
+            /* The fixture is the demo/golden path: invented chats must never
+             * reach the user journal (store_set_journaling(false) in
+             * fixture_start). Said out loud at boot so a fixture run can
+             * never be mistaken for a live one. */
+            printf("[main] fixture transport: invented chats are not cached\n");
+        }
 #endif
         tr_start(&tcfg);
         printf("[main] transport: %s\n", tr_status());
 
-        /* The status bar shows a real backend's short name; the fixture
-         * draws nothing, so the golden frames are untouched. */
-        ui_shell_set_transport(use_waha ? "WA" : "");
+        /* The status bar draws nothing for the relay or the fixture — the
+         * golden frames are untouched. */
+        ui_shell_set_transport("");
 
         /* --send-test <chat_id> <text>: prove the send path end-to-end —
          * tr_send() into the transport, then watch the event stream for
-         * the message coming back under its real id (the WAHA response's
-         * key.id). Prints what it saw and continues into the UI. */
+         * the message coming back under its real id (the relay SENT_ID
+         * event's server id). Prints what it saw and continues into the UI. */
         if (send_test_chat) {
             char pending[TR_MSG_ID_LEN];
             int rc = tr_send(send_test_chat, send_test_text,
@@ -977,6 +1050,17 @@ int main(int argc, char **argv)
          * The monitor arms right before the first injected key — every
          * tick from there on counts, including input-injection ticks. */
         settle(frames);
+        /* B3 made the store's bus-quiet gate REAL milliseconds, so the
+         * tail mirror lands on the worker's first flush, 500 ms of real
+         * quiet in. A shot frame that reads the volume — the STORAGE
+         * page's Internal/SD rows — must see the SETTLED store, not a
+         * flush that may or may not have landed by render time (the
+         * pre-B3 counter ran ~2x fast on the host, so the committed
+         * frames caught the flush — that was a race, not a contract).
+         * Request the forced flush and let the worker drain before any
+         * page is built: the same frame on every machine. */
+        msg_store_flush_request();
+        settle(5);
         g_shot_screen = screen;
         steady_arm();
 
@@ -1090,6 +1174,7 @@ int main(int argc, char **argv)
 
         ui_shell_request_quit();
         pthread_join(ui, NULL);
+        model_settings_brightness_flush();   /* host exit: land pending strokes */
         hal_display_shutdown();
         steady_report();
         return 0;
@@ -1110,8 +1195,19 @@ int main(int argc, char **argv)
 
     /* Core 0: pump SDL until the window closes or the power key quits. */
     steady_arm();   /* report-only telemetry in the ordinary loop */
+    char last_transport_status[TR_STATUS_LEN];
+    snprintf(last_transport_status, sizeof last_transport_status, "%s",
+             tr_status());
     while (!hal_display_quit_requested() && !ui_shell_quit_requested()) {
         hal_display_pump();
+        /* Report the transport's status transitions to stdout so a live
+         * run's log shows the relay going live/offline without a window. */
+        const char *ts = tr_status();
+        if (ts && strcmp(ts, last_transport_status) != 0) {
+            printf("[main] transport: %s\n", ts);
+            snprintf(last_transport_status, sizeof last_transport_status,
+                     "%s", ts);
+        }
         sleep_ms(8);
     }
 
@@ -1119,6 +1215,7 @@ int main(int argc, char **argv)
     frame_server_stop();
     ui_shell_request_quit();
     pthread_join(ui, NULL);
+    model_settings_brightness_flush();   /* host exit: land pending strokes */
     hal_display_shutdown();
     steady_report();
 #endif

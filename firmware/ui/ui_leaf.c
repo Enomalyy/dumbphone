@@ -131,8 +131,12 @@ void ui_leaf_build_lock(lv_obj_t *parent)
     lv_obj_set_style_text_align(lock_hint_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(lock_hint_lbl, LV_ALIGN_CENTER, 0, 52);
 
-    lv_label_set_text(lock_clock_lbl, LEAF_CLOCK_SEED_TIME);
-    lv_label_set_text(lock_date_lbl, LEAF_CLOCK_SEED_DATE);
+    /* Born with the model's answer (sentinel before the first sync on a
+     * device; the frozen seed in harness runs) — no bogus date flash. */
+    char seed_t[16], seed_d[24];
+    ui_shell_clock_seed(seed_t, sizeof seed_t, seed_d, sizeof seed_d);
+    lv_label_set_text(lock_clock_lbl, seed_t);
+    lv_label_set_text(lock_date_lbl, seed_d);
 }
 
 /* Appearance apply pass: both leaf screens re-wear the palette + faces. */

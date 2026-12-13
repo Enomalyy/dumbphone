@@ -22,45 +22,41 @@
  * stamp with ui_msg_now() as well as the session counter, and skip any id
  * already present in the live store (covers a cold reboot before RTC/NTP). */
 static unsigned g_local_seq = 0;
-static DP_BIG_BSS ui_chat_msgs_t g_chk_msgs;
 
-static bool id_in_live_store(const char *id)
+/* S3b/M24: a local id only has to be unique WITHIN THE TARGET CHAT —
+ * the store dedups by id within a chat, and the "l..." local namespace
+ * never collides with transport ids. So the uniqueness check reads the
+ * target chat's RESIDENT records (staging + eviction ring) through
+ * msg_store_id_resident: RAM-only, no synchronous storage read. The old
+ * check looped every live chat through ui_chat_messages_load(), forcing
+ * synchronous reads on the UI thread (>1 s freezes on 100 cold chats).
+ * A cold reboot before RTC/NTP replays the chat's own local ids into
+ * staging, which the resident check still sees; the store's append-time
+ * EDUP is the final backstop. */
+static bool id_in_target_chat(chat_uid_t uid, const char *id)
 {
-    if (!id || !id[0]) {
-        return false;
-    }
-    int n = model_chats_live_count();
-    for (int i = 0; i < n; i++) {
-        if (ui_chat_messages_load(i, &g_chk_msgs) != 0) {
-            continue;
-        }
-        for (int j = 0; j < g_chk_msgs.count; j++) {
-            if (strcmp(g_chk_msgs.msgs[j].id, id) == 0) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return uid != DP_CHAT_UID_NONE && msg_store_id_resident(uid, id);
 }
 
-static void local_id(const char *tag, char *out, size_t n)
+static void local_id(chat_uid_t uid, const char *tag, char *out, size_t n)
 {
     uint32_t now = ui_msg_now();
     do {
         snprintf(out, n, "l%s-%x-%x", tag, (unsigned)now, ++g_local_seq);
-    } while (n > 1 && id_in_live_store(out));
+    } while (n > 1 && id_in_target_chat(uid, out));
 }
 
 /* Append one outgoing message through the sync event path. `ack` is the
  * state the bubble starts in: PENDING (transport accepted), FAILED (it did
  * not), LOCAL (nothing to deliver). */
-static int emit_mine(int chat_idx, const char *msg_id, const char *body,
-                     uint8_t ack, char *out_id, size_t n)
+static int emit_mine(chat_uid_t uid, const char *msg_id, const char *body,
+                     uint8_t ack, const char *reply_id,
+                     const char *reply_preview, char *out_id, size_t n)
 {
-    if (chat_idx < 0) {
+    if (uid == DP_CHAT_UID_NONE) {
         return -1;
     }
-    const char *cid = model_chat_id(chat_idx);
+    const char *cid = model_chat_id(uid);
 
     /* No live chat id: this conversation came from the JSON source (a run
      * with no transport data), so it has no peer to deliver to. The message
@@ -75,8 +71,17 @@ static int emit_mine(int chat_idx, const char *msg_id, const char *body,
         m.ts   = ui_msg_now();
         m.mine = true;
         m.ack  = ack;
-        if (model_messages_append(chat_idx, &m) != 0) {
-            return -1;   /* bad index or duplicate: nothing to show */
+        /* Leg 3: the JSON-source path keeps the reply metadata too — the
+         * record round-trips it even though nothing renders it yet. */
+        if (reply_id) {
+            snprintf(m.reply_to_id, sizeof m.reply_to_id, "%s", reply_id);
+        }
+        if (reply_preview) {
+            snprintf(m.reply_preview, sizeof m.reply_preview, "%s",
+                     reply_preview);
+        }
+        if (model_messages_append(uid, &m) != 0) {
+            return -1;   /* bad uid or duplicate: nothing to show */
         }
         if (out_id && n) {
             snprintf(out_id, n, "%s", msg_id);
@@ -94,6 +99,14 @@ static int emit_mine(int chat_idx, const char *msg_id, const char *body,
     ev.mine   = true;
     ev.fresh  = true;      /* our own message: no badge (mine is false-gated) */
     ev.ack    = ack;
+    /* Leg 3: reply metadata rides the event (NULLs = a plain message). */
+    if (reply_id) {
+        snprintf(ev.reply_to_id, sizeof ev.reply_to_id, "%s", reply_id);
+    }
+    if (reply_preview) {
+        snprintf(ev.reply_preview, sizeof ev.reply_preview, "%s",
+                 reply_preview);
+    }
 
     sync_apply(&ev);       /* the store's one writer: append + row + journal */
 
@@ -112,9 +125,16 @@ static const char *first_non_space(const char *s)
     return s;
 }
 
-int compose_send(int chat_idx, const char *text, char *out_id, size_t n)
+int compose_send(chat_uid_t uid, const char *text, char *out_id, size_t n)
 {
-    if (chat_idx < 0 || !text) {
+    return compose_send_reply(uid, text, NULL, NULL, out_id, n);
+}
+
+int compose_send_reply(chat_uid_t uid, const char *text,
+                       const char *reply_id, const char *reply_preview,
+                       char *out_id, size_t n)
+{
+    if (uid == DP_CHAT_UID_NONE || !text) {
         return -1;
     }
     text = first_non_space(text);
@@ -123,8 +143,8 @@ int compose_send(int chat_idx, const char *text, char *out_id, size_t n)
     }
 
     /* A chat that only exists in the JSON source has no transport peer;
-     * emit_mine() keeps the text in its own slot (#25's failed path). */
-    const char *cid = model_chat_id(chat_idx);
+     * emit_mine() keeps the text in its own ring (#25's failed path). */
+    const char *cid = model_chat_id(uid);
 
     char id[TR_MSG_ID_LEN];
     id[0] = '\0';
@@ -133,24 +153,25 @@ int compose_send(int chat_idx, const char *text, char *out_id, size_t n)
     if (rc == 0 && !id[0]) {
         /* A backend that queued the message without naming it: give it a
          * local name so the store can still dedup and journal it. */
-        local_id("sent", id, sizeof id);
+        local_id(uid, "sent", id, sizeof id);
     }
     if (rc != 0) {
-        local_id("fail", id, sizeof id);   /* the bubble is kept, marked */
+        local_id(uid, "fail", id, sizeof id);   /* the bubble is kept, marked */
     }
 
     /* A failed send is still this user's text: it is shown, and journalled,
      * so it is not lost when the screen changes. */
     uint8_t ack = (rc == 0) ? UI_MSG_ACK_PENDING : UI_MSG_ACK_FAILED;
-    if (emit_mine(chat_idx, id, text, ack, out_id, n) != 0) {
+    if (emit_mine(uid, id, text, ack, reply_id, reply_preview,
+                  out_id, n) != 0) {
         return -1;
     }
     return rc == 0 ? 0 : -1;
 }
 
-int compose_send_voice(int chat_idx, unsigned secs, char *out_id, size_t n)
+int compose_send_voice(chat_uid_t uid, unsigned secs, char *out_id, size_t n)
 {
-    if (chat_idx < 0) {
+    if (uid == DP_CHAT_UID_NONE) {
         return -1;
     }
     if (secs > 999) {
@@ -163,6 +184,7 @@ int compose_send_voice(int chat_idx, unsigned secs, char *out_id, size_t n)
     snprintf(body, sizeof body, "Voice note (%us)", secs);
 
     char id[TR_MSG_ID_LEN];
-    local_id("vn", id, sizeof id);
-    return emit_mine(chat_idx, id, body, UI_MSG_ACK_LOCAL, out_id, n);
+    local_id(uid, "vn", id, sizeof id);
+    return emit_mine(uid, id, body, UI_MSG_ACK_LOCAL, NULL, NULL,
+                  out_id, n);
 }

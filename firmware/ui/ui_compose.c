@@ -71,7 +71,14 @@ static lv_obj_t *g_stt_btn, *g_stt_lbl;
 
 static ui_field_t  g_field;
 static ui_capture_t g_mic_cap, g_stt_cap;
-static int  g_chat = -1;
+static chat_uid_t g_chat = DP_CHAT_UID_NONE;   /* F5a: the open chat's stable uid */
+
+/* Leg 3: the pending reply attachment. The chat view sets it when the
+ * reader starts a reply (RIGHT in NAV / the OPTIONS row); a send carries it
+ * into the record and clears it; BACK cancels it. Held here (not in the
+ * view) because the SEND lives in this file — the row owns the send. */
+static char g_reply_id[24];        /* the answered message's id ("" = none) */
+static char g_reply_preview[40];   /* a snippet of the answered message    */
 static int  g_field_w;
 static int  g_anchor_y = 0;
 static int  g_last_h = 0;
@@ -86,6 +93,7 @@ static bool g_cap_wired;
 static bool g_painting = false;   /* paint() is re-entered via the field's change hook */
 static void (*g_on_change)(void);   /* height moved: re-lay out the page */
 static void (*g_on_sent)(void);     /* a message was added to the thread */
+static void (*g_on_focus)(void);    /* focus moved: the page redraws (Pass 1) */
 static const char *(*g_stt_src)(void);
 
 /* ------------------------------------------------------------------ */
@@ -117,11 +125,34 @@ static bool voice_mode(void)
     return field_empty() || ui_capture_running(&g_mic_cap);
 }
 
+/* Eli (10/12 web retest, BUG-B): the voice and STT controls belong to
+ * TYPE. In NAV the page owns every key and tap, and a capture started
+ * from NAV would record over a reader who is browsing — the OK-key
+ * fall-through removal (#1) covered the release funnel, but key_down and
+ * the touch targets still reached the capture controls from NAV.
+ * Field focus IS the mode proxy the page itself uses; the one exception
+ * is a capture already in flight, which must stay liftable and stoppable
+ * no matter what focus did — the same rule g_mic_ok's comment states for
+ * the OK key's release. */
+static bool capture_allowed(void)
+{
+    return ui_field_focused(&g_field) ||
+           ui_capture_running(&g_mic_cap) ||
+           ui_capture_running(&g_stt_cap);
+}
+
 int ui_compose_root_y(void)
 {
     if (!g_root) {
         return 0;
     }
+    /* lv_obj_set_pos() writes the row's requested position; the computed
+     * coords lv_obj_get_y() reads are only recomputed on a layout pass.
+     * On the device the frame loop commits every anchor before the next
+     * draw, but a direct reader (the re-anchor test) must not depend on one
+     * happening to have run — commit here so the seam always reports where
+     * the box actually is. Test-only path: no production caller. */
+    lv_obj_update_layout(g_root);
     return (int)lv_obj_get_y(g_root);
 }
 
@@ -138,9 +169,54 @@ ui_field_t *ui_compose_field(void)
     return &g_field;
 }
 
+/* Chat-nav batch #3: the page asks whether the field is empty before it
+ * hands UP to the conversation's NAV transition. */
+bool ui_compose_field_empty(void)
+{
+    return field_empty();
+}
+
+/* NAV-1/NAV-2 (spec §3): the compose field's focus is the truth behind the
+ * conversation page's two key zones — the page reads this one accessor
+ * instead of reaching into the field or duplicating the check. */
+bool ui_compose_field_focused(void)
+{
+    return ui_field_focused(&g_field);
+}
+
+bool ui_compose_test_capture_running(void)
+{
+    return ui_capture_running(&g_mic_cap) || ui_capture_running(&g_stt_cap);
+}
+
+lv_obj_t *ui_compose_test_stt_btn(void)
+{
+    return g_stt_btn;
+}
+
+static void paint(void);
+
 void ui_compose_set_on_change(void (*fn)(void)) { g_on_change = fn; }
 void ui_compose_set_on_sent(void (*fn)(void))   { g_on_sent = fn; }
+void ui_compose_set_on_focus(void (*fn)(void))  { g_on_focus = fn; }
 void ui_compose_set_stt_source(const char *(*fn)(void)) { g_stt_src = fn; }
+
+/* The ONE focus-change path (Pass 1: navigation vs. typing). Focus, refresh,
+ * strip sync, the page's callback, repaint — in that order, so the caps and
+ * the selection border can never disagree with the field. */
+void ui_compose_set_focus(bool on)
+{
+    if (!g_root) {
+        return;
+    }
+    ui_field_set_focus(&g_field, on);
+    ui_field_refresh(&g_field);
+    ui_shell_typing_sync(&g_field);
+    if (g_on_focus) {
+        g_on_focus();
+    }
+    paint();
+}
 
 /* ------------------------------------------------------------------ */
 /* Painting                                                            */
@@ -228,14 +304,19 @@ static void paint(void)
 
     ui_field_refresh(&g_field);
 
-    /* The centre cap (the strip's middle cap) is the voice note while the
-     * field is empty, Send otherwise. Its look is the standard three-cap
-     * path — ground face, border, text; the live note wears the accent
-     * highlight like the old mic button did. */
+    /* The centre cap (the strip's middle cap) is the SELECT button in BOTH
+     * modes — Eli 10/12, label-only: SELECT is its resting word whether the
+     * field is empty or full, and pressing it never sends (sending is the
+     * CALL button's job, universal and intentional). A live note still wears
+     * the capture's own words (REC / Lock): that is the capture gesture's
+     * feedback, not the button's identity. Behaviour is untouched. Its look
+     * is the standard three-cap path — ground face, border, text; the live
+     * note wears the accent highlight like the old mic button did. */
     if (g_cap && g_cap_lbl && compose_active()) {
-        bool voice = voice_mode();
         bool live = ui_capture_running(&g_mic_cap);
-        set_label_if_changed(g_cap_lbl, voice ? voice_word() : "SEND");
+        bool locked = ui_capture_locked(&g_mic_cap);
+        set_label_if_changed(g_cap_lbl,
+                             (live || locked) ? voice_word() : "SELECT");
         if (live) {
             lv_obj_set_style_bg_color(g_cap, C_HIGHLIGHT, 0);
             lv_obj_set_style_border_color(g_cap, C_HIGHLIGHT, 0);
@@ -285,7 +366,7 @@ static void sync_row(void)
 
 static void deliver_mic(uint32_t now_ms)
 {
-    if (g_chat < 0) {
+    if (g_chat == DP_CHAT_UID_NONE) {
         return;
     }
     if (compose_send_voice(g_chat, ui_capture_secs(&g_mic_cap, now_ms), NULL, 0) == 0) {
@@ -308,7 +389,7 @@ static void deliver_stt(void)
 
 bool ui_compose_send(unsigned now_ms)
 {
-    if (g_chat < 0) {
+    if (g_chat == DP_CHAT_UID_NONE) {
         return false;
     }
     char buf[UI_FIELD_TEXT_MAX + 1];
@@ -317,7 +398,16 @@ bool ui_compose_send(unsigned now_ms)
         return false;
     }
     char id[UI_MSG_ID_LEN] = "";
-    int rc = compose_send(g_chat, buf, id, sizeof id);
+    int rc;
+    if (g_reply_id[0]) {
+        /* Leg 3: a pending reply rides the record into the store. */
+        rc = compose_send_reply(g_chat, buf, g_reply_id, g_reply_preview,
+                                id, sizeof id);
+        g_reply_id[0] = '\0';
+        g_reply_preview[0] = '\0';
+    } else {
+        rc = compose_send(g_chat, buf, id, sizeof id);
+    }
     if (rc < 0 && !id[0]) {
         return false;   /* emit_mine refused: keep the draft */
     }
@@ -325,6 +415,31 @@ bool ui_compose_send(unsigned now_ms)
     (void)now_ms;
     sync_row();
     return true;
+}
+
+/* Leg 3: the reply attachment (the chat view owns the banner and the
+ * keys; this file owns the send that spends it). */
+void ui_compose_set_reply(const char *msg_id, const char *preview)
+{
+    snprintf(g_reply_id, sizeof g_reply_id, "%s", msg_id ? msg_id : "");
+    snprintf(g_reply_preview, sizeof g_reply_preview, "%s",
+             preview ? preview : "");
+}
+
+void ui_compose_clear_reply(void)
+{
+    g_reply_id[0] = '\0';
+    g_reply_preview[0] = '\0';
+}
+
+bool ui_compose_replying(void)
+{
+    return g_reply_id[0] != '\0';
+}
+
+const char *ui_compose_reply_preview(void)
+{
+    return g_reply_preview;
 }
 
 /* ------------------------------------------------------------------ */
@@ -352,6 +467,9 @@ static void on_cap_pressed(lv_event_t *e)
     g_mic_press_y = pointer_y();
     if (!voice_mode()) {
         return;   /* Send is a tap; nothing starts on press */
+    }
+    if (!capture_allowed()) {
+        return;   /* NAV: no voice note over a browsing reader (BUG-B) */
     }
     /* A press while LOCKED stops the note: that press IS the delivery
      * (#41 B4 — ignoring the return here threw every locked note away). */
@@ -402,8 +520,8 @@ static void pressing_lock(ui_capture_t *cap, lv_obj_t *btn)
 static void on_cap_pressing(lv_event_t *e)
 {
     (void)e;
-    if (!compose_active() || !voice_mode()) {
-        return;   /* the lock gesture belongs to the voice note */
+    if (!compose_active() || !voice_mode() || !capture_allowed()) {
+        return;   /* the lock gesture belongs to the voice note (TYPE only) */
     }
     pressing_lock(&g_mic_cap, g_cap);
 }
@@ -452,6 +570,9 @@ static void on_cap_released(lv_event_t *e)
 static void on_stt_pressed(lv_event_t *e)
 {
     (void)e;
+    if (!capture_allowed()) {
+        return;   /* NAV: no dictation over a browsing reader (BUG-B) */
+    }
     uint32_t now = lv_tick_get();
     g_mic_press_y = pointer_y();
     if (ui_capture_down(&g_stt_cap, now)) {
@@ -464,6 +585,9 @@ static void on_stt_pressed(lv_event_t *e)
 static void on_stt_pressing(lv_event_t *e)
 {
     (void)e;
+    if (!capture_allowed()) {
+        return;   /* NAV: no dictation lock over a browsing reader */
+    }
     pressing_lock(&g_stt_cap, g_stt_btn);
 }
 
@@ -514,9 +638,9 @@ void ui_compose_back_tap(void)
         return;
     }
     if (ui_field_focused(&g_field)) {
-        ui_field_set_focus(&g_field, false);
-        ui_field_refresh(&g_field);
-        paint();
+        /* TYPE -> NAV: the one focus path keeps the draft, syncs the strip
+         * (DELETE -> OPTIONS) and lets the page redraw its selection. */
+        ui_compose_set_focus(false);
     } else {
         ui_shell_go_back();
     }
@@ -543,6 +667,9 @@ bool ui_compose_key_down(hal_key_t key, uint32_t now_ms)
     }
     if (key == HAL_KEY_OK && !ui_field_picker_open(&g_field) &&
         (field_empty() || ui_capture_running(&g_mic_cap))) {
+        if (!capture_allowed()) {
+            return false;   /* NAV: the page owns OK (BUG-B) */
+        }
         /* Empty field: OK IS the voice note (hold → record). With text in the
          * field OK belongs to the editor (commit the candidate) — except while
          * a note is live: a dictation can land text in the field mid-note, and
@@ -560,6 +687,9 @@ bool ui_compose_key_down(hal_key_t key, uint32_t now_ms)
         return true;
     }
     if (key == HAL_KEY_STAR) {
+        if (!capture_allowed()) {
+            return false;   /* NAV: no dictation over a browsing reader */
+        }
         /* Whisper STT: #46 (Eli, 13:11) moved this from the right shoulder
          * onto `*` (hash was already T9; the shoulder is BACK again). */
         if (ui_capture_down(&g_stt_cap, now_ms)) {
@@ -600,9 +730,10 @@ bool ui_compose_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
         if (!key_types(key)) {
             return false;
         }
-        ui_field_set_focus(&g_field, true);
-        ui_field_refresh(&g_field);
-        paint();
+        /* NAV -> TYPE: the typing key is the keypad's way back in — the one
+         * focus path re-focuses, syncs the strip and lets the page redraw,
+         * then the key itself falls through to the field below. */
+        ui_compose_set_focus(true);
     }
 
     if (key == HAL_KEY_STAR) {
@@ -677,17 +808,28 @@ static void cmp_timer_cb(lv_timer_t *t)
 /* Page lifecycle                                                      */
 /* ------------------------------------------------------------------ */
 
-void ui_compose_set_chat(int chat_idx)
+void ui_compose_set_chat(chat_uid_t uid)
 {
     if (!g_root) {
         return;
     }
-    if (chat_idx == g_chat) {
-        return;   /* a refresh of the SAME thread keeps the draft */
+    /* F5a: the uid IS the stable chat identity — the list re-sorts under
+     * the user's eyes and the draft and the capture are kept for the SAME
+     * chat no matter where it lands. (The old code compared stable ids
+     * because an index was not stable; a uid never is.) */
+    if (uid == g_chat) {
+        return;   /* same chat: keep everything */
     }
-    g_chat = chat_idx;
+    g_chat = uid;
     ui_field_clear(&g_field);
-    ui_field_set_focus(&g_field, true);
+    /* Pass 1 / Leg 1: a DIFFERENT chat opens in NAV — the field is not
+     * focused (the page selects the newest message); the reader's first
+     * typing key or a tap on the box is the way into TYPE. The draft of
+     * the old chat is gone; the capture states reset with it. So does a
+     * reply attachment (Leg 3): it belongs to the old chat's thread. */
+    g_reply_id[0] = '\0';
+    g_reply_preview[0] = '\0';
+    ui_field_set_focus(&g_field, false);
     ui_capture_reset(&g_mic_cap);
     ui_capture_reset(&g_stt_cap);
     g_mic_ok = false;

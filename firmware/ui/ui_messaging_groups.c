@@ -19,6 +19,7 @@
 
 #include "model/chat_groups.h"
 #include "model/chat_model.h"
+#include "hal/hal_mem.h"   /* DP_BIG_BSS: the snapshot buffer lives in PSRAM */
 #include "ui/ui_messaging_groups.h"
 #include "ui/ui_keymap.h"
 
@@ -33,7 +34,10 @@ static const keymap_t km_groups = {
     .down       = ACT_MOVE_SEL_DOWN,
 };
 
-static ui_chat_list_t g_snapshot;                 /* static: rows borrow it  */
+/* F5a: UI_CHAT_MAX went 32 -> 576, so this grew to ~122 KB. Pure data the
+ * renderer reads by pointer (LVGL DMAs from its own draw buffers, never from
+ * this) — same contract as the model layer's DP_BIG_BSS tables. */
+static DP_BIG_BSS ui_chat_list_t g_snapshot;      /* static: rows borrow it  */
 static char g_label[GROUPS_MAX][48];
 static char g_meta[GROUPS_MAX][24];
 static menu_item_t g_items[GROUPS_MAX];
@@ -58,8 +62,7 @@ static void refresh(void)
      * under the chat page). Without a live store the groups still list, with
      * zero counts — the honest "no chats yet" state. */
     const bool live = model_chats_snapshot(&g_snapshot) == 0;
-    int n = model_groups_strip(live ? &g_snapshot : NULL, live, cells,
-                               GROUPS_MAX);
+    int n = model_groups_strip(live ? &g_snapshot : NULL, cells, GROUPS_MAX);
     for (int i = 0; i < n && g_n < GROUPS_MAX; i++) {
         snprintf(g_label[g_n], sizeof g_label[0], "%s", cells[i].name);
         int count = cells[i].count;

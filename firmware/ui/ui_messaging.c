@@ -41,6 +41,7 @@
 #include "ui_home.h"      /* ui_home_set_unread: the other reader of the total */
 #include "ui_leaf.h"      /* ui_leaf_set_stub_title: the stub fallback      */
 #include "ui_chat_view.h" /* ui_chatview_open: the conversation             */
+#include "model/compose.h" /* Leg 3: the forward's send rides compose_send  */
 #include "ui_shell.h"      /* ui_shell_push_screen: navigation              */
 #include "ui_icons.h"
 #include "ui_keymap.h"
@@ -65,18 +66,13 @@ static int g_cell_n;
 static menu_cat_t g_group_cats[MENU_MAX_CATS];
 static char g_group_names[MENU_MAX_CATS][UI_CHAT_NAME_LEN];
 
-/* Is the snapshot the LIVE store's? Then an index is also its live index and
- * the model can name the chat (group assignments are keyed by chat id when
- * there is one, by name otherwise). */
-static bool g_src_live;
-
 static const ui_chat_list_t *g_src;      /* the resolved snapshot (in g_list_scratch) */
 
 /* Resolve the strip's cells from the model: the catch-all, the groups, then
  * Archived. Runs at build only (see the note above). */
 static void build_cells(void)
 {
-    g_cell_n = model_groups_strip(g_src, g_src_live, g_cells, MENU_MAX_CATS);
+    g_cell_n = model_groups_strip(g_src, g_cells, MENU_MAX_CATS);
     for (int i = 0; i < g_cell_n; i++) {
         snprintf(g_group_names[i], sizeof g_group_names[0], "%s %d",
                  g_cells[i].name, g_cells[i].count);
@@ -110,9 +106,14 @@ typedef struct {
 static DP_BIG_BSS chat_text_t g_chat_text[N_TEXT_SLOTS];
 static DP_BIG_BSS menu_item_t g_chat_items[CHAT_POOL_CAT];
 
-/* The model chat index behind each row (-1 = synthetic row: New Chat /
- * Archived / no data / contact hit). Filled alongside add_chat_item(). */
+/* The text slot behind each row (-1 = synthetic row: New Chat / Archived /
+ * no data / contact hit). Filled alongside add_chat_item(). */
 static DP_BIG_BSS int g_row_chat[CHAT_POOL_CAT];
+
+/* The STABLE uid behind each chat row (F5a), or DP_CHAT_UID_NONE for a
+ * synthetic row. This — not a position — is what opens the conversation:
+ * the list re-sorts under the user's eyes and a position would go stale. */
+static DP_BIG_BSS chat_uid_t g_row_uid[CHAT_POOL_CAT];
 
 /* Scratch for resolve_source()/fill_chat_items(): the snapshot this page
  * renders and one category's slice of it. File-static so the UI task's stack
@@ -192,6 +193,7 @@ static int add_chat_item(const ui_chat_t *c, int tidx)
     it->badge  = c ? (int)c->unread : 0;
     it->target = UI_SCREEN_NONE;   /* activation goes through the page's callback */
     g_row_chat[i] = (c && tidx < UI_CHAT_MAX) ? tidx : -1;
+    g_row_uid[i] = c ? c->uid : DP_CHAT_UID_NONE;
     g_chat_n = n;
     return i;
 }
@@ -209,10 +211,8 @@ static int add_chat_item(const ui_chat_t *c, int tidx)
 static void resolve_source(void)
 {
     g_src = NULL;
-    g_src_live = false;
     if (model_chats_snapshot(&g_list_scratch) == 0) {
-        g_src = &g_list_scratch;
-        g_src_live = true;   /* the snapshot IS the live store: ids match */
+        g_src = &g_list_scratch;   /* the snapshot IS the live directory */
     } else if (ui_chat_source_load(&g_list_scratch) == 0) {
         g_src = &g_list_scratch;
     }
@@ -297,8 +297,7 @@ static void fill_chat_items(int cell_idx)
             const ui_chat_t *ch = g_rows_scratch[i].chat;
             int tidx = (int)(ch - g_src->chats);   /* shared text slot */
             if (group_only &&
-                !model_strip_cell_has(cell, model_group_of_chat(g_src, g_src_live,
-                                                               tidx))) {
+                !model_strip_cell_has(cell, model_group_of_chat(g_src, tidx))) {
                 break;   /* another group's chat */
             }
             if (g_query_live && !model_search_match(ch->name, g_query)) {
@@ -330,10 +329,13 @@ static void fill_chat_items(int cell_idx)
             if (g_query_live) {
                 break;   /* a count summary is not a search hit */
             }
+            /* F5a / decisions §34 R2: the demoted chats are ONE collapsed
+             * row — "Older chats (N)". Opening the cell lists them; their
+             * message data was never touched by the demotion. */
             snprintf(g_chat_text[SLOT_ARCHIVED].name,
-                     sizeof g_chat_text[0].name, "Archived");
+                     sizeof g_chat_text[0].name, "Older chats");
             snprintf(g_chat_text[SLOT_ARCHIVED].prev,
-                     sizeof g_chat_text[0].prev, "%d chats",
+                     sizeof g_chat_text[0].prev, "(%d)",
                      g_rows_scratch[i].archived_count);
             int at = add_chat_item(NULL, SLOT_ARCHIVED);
             if (at >= 0) {
@@ -395,7 +397,10 @@ static void fill_chat_items(int cell_idx)
     }
 
     g_chat_m.items   = g_chat_items;
-    g_chat_m.n_items = (uint8_t)g_chat_n;
+    g_chat_m.n_items = (uint16_t)g_chat_n;   /* M22: was (uint8_t) — 300 chats
+                                              * wrapped to 44. n_items is now
+                                              * 16-bit; the renderer virtualizes
+                                              * a scroll window over it. */
     g_chat_m.sel = 0;   /* a filter changes what the rows ARE */
 }
 
@@ -500,6 +505,20 @@ static void search_layout(void)
     ui_list_set_head_h(g_chat, ui_field_height(&g_search) + SEARCH_GAP_Y);
 }
 
+/* UI-7: the box's height follows its contents — the ribbon opens while a
+ * word is composed and collapses on a pill tap or a caret tap — and neither
+ * gesture passes through a key path that would relayout. The change callback
+ * (ui_field_view.c fires it whenever the measured height actually moved)
+ * re-reserves the head band in the SAME frame, the wiring the compose row
+ * uses (ui_compose.c on_field_change); without it the search row sat
+ * ribbon-height above the list after every collapse. */
+static void on_search_change(ui_field_t *f, void *user)
+{
+    (void)f;
+    (void)user;
+    search_layout();
+}
+
 /* A tap on the line focuses the box — the finger's way in, the same state a
  * typing key produces (#29: touch and keys are equal citizens). */
 static void on_search_tap(ui_field_t *f, void *user)
@@ -523,10 +542,18 @@ static void build_search(void)
     ui_field_build(&g_search, ui_list_root(g_chat), SEARCH_INSET_X,
                    ui_list_head_y(g_chat), UI_PANEL_W - 2 * SEARCH_INSET_X);
     ui_field_set_tap_cb(&g_search, on_search_tap, NULL);
+    ui_field_set_change_cb(&g_search, on_search_change, NULL);
     ui_field_set_placeholder(&g_search, "Search");
     ui_field_set_focus(&g_search, false);   /* the list owns the pad first */
     ui_field_refresh(&g_search);
     search_layout();
+}
+
+/* The live search box — test seam, and any page that must measure it.
+ * The box owns its height: its contents' (ribbon included). */
+ui_field_t *ui_messaging_search_field(void)
+{
+    return &g_search;
 }
 
 /* Digit keys type; * and # are the field's modifiers. Everything else is
@@ -675,13 +702,53 @@ int ui_messaging_cell_count(void)
 /* Re-resolve the rows after the live store changed (a transport event was
  * applied). The current category is kept — a new message must not yank the
  * user back to ALL. */
+/* Re-resolve the STRIP'S COUNTS after the live store changed — the cells
+ * are built once (above) and their furniture can't grow, but their numbers
+ * must never lag the store. Only the label TEXT changes; the cells, their
+ * furniture and the banner are all left alone by the renderer, which
+ * rewrites only the cells whose text actually changed. A group set that
+ * changed (impossible on this device today) is left alone, never half-
+ * re-typed. */
+static void refresh_strip_labels(void)
+{
+    int n = model_groups_strip(g_src, g_cells, MENU_MAX_CATS);
+    if (n != g_cell_n) {
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        snprintf(g_group_names[i], sizeof g_group_names[0], "%s %d",
+                 g_cells[i].name, g_cells[i].count);
+        g_group_cats[i].label = g_group_names[i];
+    }
+    ui_list_refresh_cats(g_chat);
+}
+
 void ui_messaging_refresh(void)
 {
     if (!g_chat) {
         return;
     }
+    /* N17: the position is not the identity — remember the SELECTED chat's
+     * stable uid and re-select its row after the refill, so an incoming
+     * message never yanks the selection (and the window) back to the top.
+     * A synthetic row (New Chat / Archived / contact) has no uid and does
+     * not survive a refill anyway: the selection restarts there. */
+    chat_uid_t keep = DP_CHAT_UID_NONE;
+    int sel = (int)ui_list_sel(g_chat);
+    if (sel >= 0 && sel < g_chat_n) {
+        keep = g_row_uid[sel];
+    }
     resolve_source();
+    refresh_strip_labels();
     apply_search();
+    if (keep != DP_CHAT_UID_NONE) {
+        for (int i = 0; i < g_chat_n; i++) {
+            if (g_row_uid[i] == keep) {
+                ui_list_select(g_chat, i);   /* re-windows around it */
+                break;
+            }
+        }
+    }
 }
 
 int ui_messaging_unread_total(void)
@@ -689,16 +756,16 @@ int ui_messaging_unread_total(void)
     return g_unread_total;
 }
 
-int ui_messaging_selected_chat(void)
+chat_uid_t ui_messaging_selected_chat(void)
 {
     if (!g_chat) {
-        return -1;
+        return DP_CHAT_UID_NONE;
     }
     int row = ui_list_sel(g_chat);
     if (row < 0 || row >= g_chat_n) {
-        return -1;
+        return DP_CHAT_UID_NONE;
     }
-    return g_row_chat[row];
+    return g_row_uid[row];
 }
 
 /* ------------------------------------------------------------------ */
@@ -723,34 +790,93 @@ static list_page_t *chatlist_list(void)
     return g_chat;
 }
 
-/* Open a chat conversation — the shared path for the row tap and CENTER. */
-static void chat_open_conversation(int idx, const char *name)
+/* Open a chat conversation — the shared path for the row tap and CENTER.
+ * F5a: the conversation is opened by the chat's STABLE uid; the directory's
+ * recency re-sorts never invalidate it. */
+static void chat_open_conversation(chat_uid_t uid, const char *name)
 {
     if (name == NULL) {
         name = "";
     }
     /* Opening a chat reads it: clear the local unread count, and tell the
      * backend (fire-and-forget — tr_mark_read never blocks the UI task). */
-    model_chat_clear_unread(idx);
-    store_journal_row(idx);   /* a read badge stays read across a reboot */
-    tr_mark_read(model_chat_id(idx));
+    model_chat_clear_unread(uid);
+    store_journal_row(uid);   /* a read badge stays read across a reboot */
+    tr_mark_read(model_chat_id(uid));
     ui_shell_push_screen(UI_SCREEN_CONV);
-    ui_chatview_open(idx, name);
+    ui_chatview_open(uid, name);
+}
+
+/* ------------------------------------------------------------------ */
+/* Leg 3: the forward picker. The chat view (LEFT in NAV / the OPTIONS   */
+/* row) hands the list a text and the source chat, pushes this page,     */
+/* and row activation becomes "send the text to the selected chat"      */
+/* instead of "open it". BACK cancels: on_hide retires the mode, so a    */
+/* cancelled forward never leaks into the next visit.                    */
+/* ------------------------------------------------------------------ */
+
+/* Eli #1.5: the forwarded text is the message's FULL body (up to the
+ * store's spill ceiling), not the 256-byte display copy. */
+static char g_fwd_text[DP_MSG_SPILL_MAX + 1];
+static chat_uid_t g_fwd_src = DP_CHAT_UID_NONE;
+static bool g_fwd_active = false;
+/* Eli #5: the picker's banner — static so it outlives the mode. */
+static const char k_fwd_banner[] = "Forward message";
+
+void ui_messaging_forward_start(const char *text, chat_uid_t src_uid)
+{
+    snprintf(g_fwd_text, sizeof g_fwd_text, "%s", text ? text : "");
+    g_fwd_src = src_uid;
+    g_fwd_active = g_fwd_text[0] != '\0';
+    /* Eli #5: while the picker is up, the banner reads "Forward message"
+     * in place of the category name; the search band stays. */
+    ui_list_banner_override(g_chat, g_fwd_active ? k_fwd_banner : NULL);
+}
+
+bool ui_messaging_forward_active(void)
+{
+    return g_fwd_active;
+}
+
+void ui_messaging_forward_cancel(void)
+{
+    g_fwd_active = false;
+    g_fwd_src = DP_CHAT_UID_NONE;
+    g_fwd_text[0] = '\0';
+    ui_list_banner_override(g_chat, NULL);
 }
 
 static void chatlist_activate(void)
 {
+    /* Leg 3: in forward mode the row is the TARGET, not a door — send the
+     * parked text there (never back into the source chat), retire the mode,
+     * and land the reader in the thread they forwarded from. */
+    if (g_fwd_active) {
+        chat_uid_t uid = ui_messaging_selected_chat();
+        char text[sizeof g_fwd_text];
+        snprintf(text, sizeof text, "%s", g_fwd_text);
+        bool ok = uid != DP_CHAT_UID_NONE && uid != g_fwd_src;
+        ui_messaging_forward_cancel();
+        if (ok) {
+            char id[UI_MSG_ID_LEN];
+            (void)compose_send(uid, text, id, sizeof id);
+        }
+        /* CONV is under the list on the stack: push_screen pops back to it
+         * (its on_show lands the reader in NAV, per the two-tap rule). */
+        ui_shell_push_screen(UI_SCREEN_CONV);
+        return;
+    }
     /* The selected chat row opens its CONVERSATION (spec §14.7): the model's
      * per-chat store was filled by the source when the list loaded. A
-     * synthetic row (New Chat / Archive) or a missing selection keeps the
+     * synthetic row (New Chat / Older chats) or a missing selection keeps the
      * old stub behaviour — an honest placeholder until those stages land. */
-    int idx = ui_messaging_selected_chat();
+    chat_uid_t uid = ui_messaging_selected_chat();
     const char *name = ui_list_selected_label(g_chat);
-    if (idx < 0 || !name) {
+    if (uid == DP_CHAT_UID_NONE || !name) {
         ui_shell_show_stub_title(name ? name : "");
         return;
     }
-    chat_open_conversation(idx, name);
+    chat_open_conversation(uid, name);
 }
 
 /* The search box's state belongs to the page, and a filter must never
@@ -759,6 +885,18 @@ static void chatlist_activate(void)
 static void chatlist_on_show(void)
 {
     ui_messaging_clear_search();
+    /* Eli #5: re-assert the picker banner if the forward was armed while
+     * the page was hidden (forward_start can run before this show). */
+    if (g_fwd_active) {
+        ui_list_banner_override(g_chat, k_fwd_banner);
+    }
+}
+
+/* Leg 3: leaving the page for ANY route ends the forward — a cancelled
+ * one (BACK) must not leak into the next visit. */
+static void chatlist_on_hide(void)
+{
+    ui_messaging_forward_cancel();
 }
 
 const ui_page_t ui_page_chatlist = {
@@ -773,6 +911,7 @@ const ui_page_t ui_page_chatlist = {
     .cycle   = ui_messaging_cycle_cat,
     .options = ui_opts_chatlist,
     .on_show = chatlist_on_show,
+    .on_hide = chatlist_on_hide,
     .key     = ui_messaging_key,
     .restyle = ui_messaging_restyle,
     .relayout = ui_messaging_relayout,

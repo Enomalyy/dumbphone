@@ -13,6 +13,7 @@ set(EXTRA_COMPONENT_DIRS
     ${CMAKE_CURRENT_LIST_DIR}/components
     ${CMAKE_CURRENT_LIST_DIR}/ui
     ${CMAKE_CURRENT_LIST_DIR}/model
+    ${CMAKE_CURRENT_LIST_DIR}/kernel
     ${CMAKE_CURRENT_LIST_DIR}/components/dp_hal)
 
 # Link the boundaries in one group: the boundaries cross-reference each other
@@ -22,6 +23,16 @@ set(__PROJECT_GROUP_LINK_COMPONENTS ON)
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(dumbphone)
+
+# Include English + Hebrew T9 base dictionary blobs in `idf.py flash` when
+# present on disk (partitions.csv: t9_dict @ 0x820000, t9_dict_he @ 0x8B0000).
+# Both stay in flash across app-only reflashes once written.
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/build-host/t9_dict_en.base")
+    esptool_py_flash_to_partition(flash "t9_dict" "${CMAKE_CURRENT_LIST_DIR}/build-host/t9_dict_en.base")
+endif()
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/build-host/t9_dict_he.base")
+    esptool_py_flash_to_partition(flash "t9_dict_he" "${CMAKE_CURRENT_LIST_DIR}/build-host/t9_dict_he.base")
+endif()
 
 # -Wall -Wextra and -fstack-usage are set per component (sources.cmake, main,
 # hal). IDF's own code is not ours to police. The top-level file cannot reach

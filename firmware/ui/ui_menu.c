@@ -86,6 +86,11 @@ struct ui_list_page {
     lv_obj_t *cells[MENU_MAX_CATS];      /* icon-tray highlight boxes  */
     lv_obj_t *cell_icon[MENU_MAX_CATS];
     lv_obj_t *title_lbl;                 /* centered category title    */
+    /* Eli #5 (10/12): a page-owned banner override — while set, the banner
+     * shows THIS text in place of the selected category's label (the
+     * forward picker shows "Forward message"). NULL = no override. The
+     * string must outlive the mode (a static, like the picker's). */
+    const char *banner_override;
     lv_obj_t *chev_l, *chev_r;           /* << >> cycling chevrons     */
     lv_obj_t *rows_box;                  /* scrollable row area        */
     int       head_h;                    /* reserved band under the
@@ -121,6 +126,9 @@ struct ui_list_page {
     char title_buf[128];
     uint8_t row_mode[MENU_MAX_ITEMS];     /* 0=none, 1=list, 2=grid     */
     int8_t  sig_sel[MENU_MAX_ITEMS];      /* -1=unstyled, 0=off, 1=on   */
+    uint16_t win_start;                   /* M22: first ITEM index shown in
+                                           * the row window — the rows
+                                           * virtualize a scroll window   */
     uint8_t title_long;                   /* 0=unset, 1=long, 2=short   */
     uint8_t cell_long_mode[MENU_MAX_CATS];
     int     sig_strip_cat;                /* last (cat, px, moving)     */
@@ -537,7 +545,9 @@ void ui_row_style(lv_obj_t *row, int idx, bool sel)
 static void style_row(list_page_t *p, int idx)
 {
     menu_t *m = p->m;
-    bool sel = (idx == m->sel);
+    /* M22: idx is a PHYSICAL row; the item it shows is win_start + idx, so
+     * the highlight follows the item index, not the row index. */
+    bool sel = ((int)p->win_start + idx == (int)m->sel);
     lv_obj_t *row = p->rows[idx];
     if (!row) {
         return;
@@ -612,9 +622,14 @@ static void on_row_tap(lv_event_t *e)
     lv_obj_t *t = lv_event_get_target(e);
     for (int i = 0; i < MENU_MAX_ITEMS; i++) {
         if (p->rows[i] == t) {
-            ui_list_select(p, i);
+            /* M22: physical row i shows item win_start + i. */
+            int item = (int)p->win_start + i;
+            if (item >= (int)p->m->n_items) {
+                return;   /* N17: a stale window never activates past the list */
+            }
+            ui_list_select(p, item);
             if (p->activate_cb) {
-                p->activate_cb(p, i);
+                p->activate_cb(p, item);
             }
             return;
         }
@@ -626,10 +641,15 @@ static void on_row_tap(lv_event_t *e)
 static void ensure_visible(list_page_t *p)
 {
     menu_t *m = p ? p->m : NULL;
-    if (!p || !m || m->sel >= m->n_items || !p->rows[m->sel]) {
+    if (!p || !m || m->sel >= m->n_items) {
         return;
     }
-    lv_obj_scroll_to_view(p->rows[m->sel], LV_ANIM_OFF);
+    /* M22: sel is an ITEM index; its physical row is sel - win_start. */
+    int row = (int)m->sel - (int)p->win_start;
+    if (row < 0 || row >= MENU_MAX_ITEMS || !p->rows[row]) {
+        return;
+    }
+    lv_obj_scroll_to_view(p->rows[row], LV_ANIM_OFF);
 }
 
 /* §14.6 — the one shared centring rule for every menu type: a content
@@ -1022,13 +1042,20 @@ static void update_row_list(list_page_t *p, int i, const menu_item_t *it,
 static void rebuild_rows(list_page_t *p)
 {
     menu_t *m = p->m;
-    int limit = m->n_items < MENU_MAX_ITEMS ? m->n_items : MENU_MAX_ITEMS;
+    /* M22: the rows virtualize a scroll window — physical row i shows item
+     * win_start + i, so a list longer than MENU_MAX_ITEMS scrolls through
+     * all of its items instead of being truncated at the row-pool size. */
+    int avail = (int)m->n_items - (int)p->win_start;
+    int limit = avail < MENU_MAX_ITEMS ? avail : MENU_MAX_ITEMS;
+    if (limit < 0) {
+        limit = 0;
+    }
 
     /* Update active slots in place (creating each slot's widgets once on
      * first reach), and hide any trailing slots without touching active
      * rows' visibility flags on steady-state refreshes. */
     for (int i = 0; i < limit; i++) {
-        const menu_item_t *it = &m->items[i];
+        const menu_item_t *it = &m->items[p->win_start + i];
         if (!it->label) {
             set_hidden(p->rows[i], true);
             continue;
@@ -1085,12 +1112,9 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
                m->title ? m->title : "?", (unsigned)m->n_cats, MENU_MAX_CATS);
         m->n_cats = MENU_MAX_CATS;
     }
-    if (m->n_items > MENU_MAX_ITEMS) {
-        printf("ui_menu: page '%s' has %u items > MENU_MAX_ITEMS (%d) — "
-               "raise it in ui_menu.h\n",
-               m->title ? m->title : "?", (unsigned)m->n_items, MENU_MAX_ITEMS);
-        m->n_items = MENU_MAX_ITEMS;
-    }
+    /* M22: n_items is deliberately NOT clamped to MENU_MAX_ITEMS — the
+     * renderer virtualizes a scroll window, so a long list (the chat list
+     * reaches UI_CHAT_MAX) scrolls and selects through all of its items. */
     if (m->cat_sel >= m->n_cats) {
         m->cat_sel = 0;
     }
@@ -1180,7 +1204,14 @@ list_page_t *ui_list_build(lv_obj_t *parent, menu_t *m)
     /* --- scrollable row area: long lists (e.g. the chat list) hold more
      * items than fit on screen; short lists simply never scroll. The box is
      * a native LVGL scroll target, so pointer drags (swipes) scroll it for
-     * free once gestures are wired. */
+     * free once gestures are wired.
+     *
+     * N17 RESIDUAL — documented, deliberately NOT patched here (Eli,
+     * 07/12): a touch drag scrolls the RENDERED window natively, but
+     * nothing advances win_start from the scroll offset, so items past
+     * the 33-row window stay reachable by d-pad/tap selection only. The
+     * scroll-follows-window model is S12's "one selection/window model"
+     * work. */
     int y0 = rows_y(p);  /* strip or title: both live in the header slot */
     p->rows_box = lv_obj_create(p->root);
     lv_obj_set_size(p->rows_box, PANEL_W, CONTENT_H - y0);
@@ -1287,8 +1318,58 @@ void ui_list_set_category(list_page_t *p, uint8_t cat)
         p->sig_strip_px = p->strip_px;
         p->sig_strip_moving = strip_carousel(p) ? 1 : 0;
     }
+    p->win_start = 0;   /* M22: a new category is a new list — start at top */
     rebuild_rows(p);
     lv_obj_scroll_to_y(p->rows_box, 0, LV_ANIM_OFF);   /* new list: top */
+}
+
+/* M22: move the scroll window so the selected ITEM is inside the visible row
+ * window. When the window does NOT need to move (the common case — selection
+ * within the visible rows) this is exactly the pre-M22 targeted re-style: no
+ * row rebuild, zero allocations. Only when the selection crosses a window
+ * edge does win_start shift and the rows re-render from the new start. */
+static void window_refresh(list_page_t *p, int old_sel)
+{
+    menu_t *m = p->m;
+    int vis = (int)m->n_items - (int)p->win_start;
+    if (vis > MENU_MAX_ITEMS) {
+        vis = MENU_MAX_ITEMS;
+    }
+    if (vis < 0) {
+        vis = 0;
+    }
+    int new_win = (int)p->win_start;
+    if ((int)m->sel < new_win) {
+        new_win = (int)m->sel;                             /* sel above win */
+    } else if (vis > 0 && (int)m->sel >= new_win + vis) {
+        new_win = (int)m->sel - vis + 1;                   /* sel below win */
+    }
+    int max_win = (int)m->n_items - MENU_MAX_ITEMS;
+    if (max_win < 0) {
+        max_win = 0;
+    }
+    if (new_win > max_win) {
+        new_win = max_win;
+    }
+    if (new_win < 0) {
+        new_win = 0;
+    }
+    if (new_win != (int)p->win_start) {
+        p->win_start = (uint16_t)new_win;
+        rebuild_rows(p);        /* window moved: re-render from the new start */
+    } else {
+        /* Window stable: re-style just the two rows whose highlight changed
+         * (identical to the pre-M22 move path). */
+        int old_row = old_sel - (int)p->win_start;
+        int new_row = (int)m->sel - (int)p->win_start;
+        if (old_row >= 0 && old_row < MENU_MAX_ITEMS) {
+            style_row(p, old_row);
+        }
+        if (new_row >= 0 && new_row < MENU_MAX_ITEMS) {
+            style_row(p, new_row);
+        }
+    }
+    ensure_visible(p);
 }
 
 void ui_list_move_sel(list_page_t *p, int step)
@@ -1304,17 +1385,12 @@ void ui_list_move_sel(list_page_t *p, int step)
     if (s >= m->n_items) {
         s = m->n_items - 1;
     }
-    if ((uint8_t)s == m->sel) {
+    if (s == (int)m->sel) {
         return;
     }
-    /* Update sel FIRST: style_row decides "selected" from m->sel, so the
-     * old row must be styled after the pointer moves, or it stays green
-     * and both rows end up highlighted. */
-    uint8_t old_sel = m->sel;
-    m->sel = (uint8_t)s;
-    style_row(p, old_sel);
-    style_row(p, m->sel);
-    ensure_visible(p);
+    int old_sel = (int)m->sel;
+    m->sel = (uint16_t)s;
+    window_refresh(p, old_sel);   /* re-window around the new selection */
 }
 
 void ui_list_select(list_page_t *p, int idx)
@@ -1326,17 +1402,12 @@ void ui_list_select(list_page_t *p, int idx)
     if (idx < 0 || idx >= m->n_items) {
         return;
     }
-    if ((uint8_t)idx == m->sel) {
+    if (idx == (int)m->sel) {
         return;
     }
-    /* Update sel FIRST: style_row decides "selected" from m->sel, so the
-     * old row must be styled after the pointer moves, or it stays green
-     * and both rows end up highlighted. */
-    uint8_t old_sel = m->sel;
-    m->sel = (uint8_t)idx;
-    style_row(p, old_sel);
-    style_row(p, m->sel);
-    ensure_visible(p);
+    int old_sel = (int)m->sel;
+    m->sel = (uint16_t)idx;
+    window_refresh(p, old_sel);   /* re-window around the new selection */
 }
 
 /* Re-apply palette + faces to every built page. The row objects are rebuilt
@@ -1467,8 +1538,81 @@ void ui_list_refresh(list_page_t *p)
     if (p->title_lbl && p->m->n_cats == 0 && p->m->title) {
         set_title_text_page(p, p->m->title);
     }
+    /* N17/M22: the item count may have shrunk under us — clamp the
+     * selection to the list and re-window around it, so a stale selection
+     * never points past the end and the window never strands it out of
+     * sight (the pre-fix path clamped win_start but never m->sel). */
+    menu_t *m = p->m;
+    if (m->n_items == 0) {
+        m->sel = 0;
+    } else if (m->sel >= m->n_items) {
+        m->sel = m->n_items - 1;
+    }
     rebuild_rows(p);
-    ensure_visible(p);
+    window_refresh(p, (int)m->sel);   /* re-windows; ends in ensure_visible */
+}
+
+int ui_list_row_badge(list_page_t *p, int i)
+{
+    if (!p || !p->m || !p->m->items || i < 0 || i >= (int)p->m->n_items) {
+        return -1;
+    }
+    return p->m->items[i].badge;
+}
+
+void ui_list_refresh_cats(list_page_t *p)
+{
+    if (!p) {
+        return;
+    }
+    menu_t *m = p->m;
+    if (!m || !m->cats || m->n_cats == 0 || m->cat_style != CAT_STYLE_TEXT) {
+        return;
+    }
+    /* The labels are data-driven (a count moved): rewrite only the cells
+     * whose text actually changed. The label objects, the cells and the
+     * renderer furniture are all untouched — unchanged text is a no-op, so
+     * a steady-state refresh writes zero pixels and zero allocations. */
+    for (int i = 0; i < m->n_cats; i++) {
+        lv_obj_t *lbl = p->cell_icon[i];
+        if (!lbl) {
+            continue;
+        }
+        const char *want = m->cats[i].label ? m->cats[i].label : "";
+        if (strcmp(lv_label_get_text(lbl), want) == 0) {
+            continue;
+        }
+        /* Point at the caller's static buffer — no allocation, and the
+         * buffer outlives the write. */
+        lv_label_set_text_static(lbl, want);
+        lv_obj_set_style_base_dir(lbl, ui_text_base_dir(want), 0);
+    }
+    /* The banner shows the selected cell's label: a count that moved under
+     * it shows the fresh number. set_title_text_page() itself is
+     * compare-and-set, so an unchanged banner is a no-op. A page-owned
+     * override (Eli #5: the forward picker's "Forward message") wins
+     * while it is set. */
+    if (p->title_lbl) {
+        const char *want = p->banner_override;
+        if (want == NULL && m->cat_sel < m->n_cats) {
+            want = m->cats[m->cat_sel].label;
+        }
+        if (want != NULL) {
+            set_title_text_page(p, want);
+        }
+    }
+}
+
+void ui_list_banner_override(list_page_t *p, const char *text)
+{
+    if (p) {
+        p->banner_override = text;
+    }
+}
+
+const char *ui_list_banner_override_get(const list_page_t *p)
+{
+    return p ? p->banner_override : NULL;
 }
 
 ui_screen_id_t ui_list_selected_target(const list_page_t *p)
@@ -1489,7 +1633,8 @@ const char *ui_list_selected_stub_title(const list_page_t *p)
     return m->items[m->sel].stub_title ? m->items[m->sel].stub_title : NULL;
 }
 
-uint8_t ui_list_sel(const list_page_t *p) { return p ? p->m->sel : 0; }
+uint16_t ui_list_sel(const list_page_t *p) { return p ? p->m->sel : 0; }
+uint16_t ui_list_win_start(const list_page_t *p) { return p ? p->win_start : 0; }
 uint8_t ui_list_cat(const list_page_t *p) { return p ? p->m->cat_sel : 0; }
 lv_obj_t *ui_list_root(const list_page_t *p) { return p ? p->root : NULL; }
 

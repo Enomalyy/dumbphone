@@ -1,7 +1,7 @@
 idf_component_register(
-    SRCS "main.c"
+    SRCS "main.c" "dp_selftest.c"
     INCLUDE_DIRS "."
-    REQUIRES ui model hal lvgl
+    REQUIRES ui model hal lvgl fatfs
 )
 
 # -Wall -Wextra on our code (see sources.cmake for the boundary components),

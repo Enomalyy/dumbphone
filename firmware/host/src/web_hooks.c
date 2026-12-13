@@ -19,6 +19,10 @@
 #include "hal/hal_display.h"
 #include "hal_sdl_host.h"   /* hal_input_inject_key() */
 #include "host/include/transport_ops.h"
+#include "model/chat_model.h"
+#include "model/messages.h"
+#include "model/store.h"
+#include "model/sync.h"
 #include "ui/ui_shell.h"
 
 /* Centre of a named bezel key in logical window units (pre-scale).
@@ -187,7 +191,31 @@ const char *web_relay_take_command(char *out, int cap)
 EMSCRIPTEN_KEEPALIVE
 void web_relay_note_drop(uint32_t now_ms)
 {
-    tr_relay_note_drop(now_ms);
+    /* The reconnect deadline is compared against the pump's SDL_GetTicks()
+     * clock (web_frame_pump -> tr_relay_pump). A page passing 0 asks for that
+     * same clock here, so a drop noted from JS can never mix epochs with the
+     * per-frame pump (Date.now() is not SDL's clock). */
+    tr_relay_note_drop(now_ms ? now_ms : SDL_GetTicks());
+}
+
+/* The transport's own status line ("relay: live" / "relay: connecting" /
+ * "relay: offline" / "relay: misconfigured" / "fixture"). The page renders
+ * THIS rather than guessing from WebSocket events: the socket being open is
+ * not the same thing as the protocol being live (auth + hello), and the
+ * panel should say what the firmware thinks, not what the page hopes. */
+EMSCRIPTEN_KEEPALIVE
+const char *web_relay_status(void)
+{
+    return tr_status();
+}
+
+/* Rows currently in the live store — the honest chat count for the page's
+ * status line. It counts what the panel would list (the store caps at
+ * UI_CHAT_MAX), not what the backend offered. */
+EMSCRIPTEN_KEEPALIVE
+int web_chat_count(void)
+{
+    return model_chats_live_count();
 }
 
 /* ---- Relay transport switch (web build only) ---------------------------- */
@@ -199,7 +227,18 @@ void web_relay_note_drop(uint32_t now_ms)
  * draining device->server frames via web_relay_take_command(). Returns 0.
  *
  * Calling it again restarts the relay ops; any fixture events left in the
- * fixture queue are dropped by tr_stop(). */
+ * fixture queue are dropped by tr_stop().
+ *
+ * The live store is wiped as part of the swap. main() starts the fixture on
+ * the web build (main.c's __EMSCRIPTEN__ branch — the page supplies the
+ * socket, so the C side has no relay to start), and fixture_start() replays
+ * the invented chats THROUGH sync_apply, i.e. into the live store, before
+ * the page exists. A transport swap alone leaves those rows in place, and
+ * because the store is capped at UI_CHAT_MAX they keep the first slots and
+ * the list stays fixture-first no matter how many real chats arrive. So:
+ * stop the old transport, drop the invented rows, then come up on the relay
+ * with journalling on (a live device's store is durable; the fixture turned
+ * it off because its chats are invented). */
 EMSCRIPTEN_KEEPALIVE
 int web_relay_configure(const char *url, const char *token)
 {
@@ -209,6 +248,10 @@ int web_relay_configure(const char *url, const char *token)
     cfg.api_key = token ? token : "";
     cfg.poll_ms = 2000;
     tr_stop();
+    model_chats_live_reset();
+    model_messages_reset();
+    sync_reset();
+    store_set_journaling(true);
     tr_set_ops(&tr_relay_ops);
     tr_start(&cfg);
     return 0;

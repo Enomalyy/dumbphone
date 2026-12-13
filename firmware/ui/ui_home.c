@@ -147,8 +147,14 @@ lv_obj_t *ui_home_build(lv_obj_t *parent)
     /* The widget row: three honest widgets. Values come from data the
      * shell already has — nothing invented, and the status bar's clock is
      * deliberately not duplicated (the date here is a DATE, not a time). */
-    g_date_val = widget_card(g_root, UI_HOME_WIDGET_INSET, "DATE",
-                             "Thu 26 Nov");   /* seed; the clock tick updates it */
+    /* The DATE card is born with the model's answer (sentinel before the
+     * first sync on a device; the frozen seed in harness runs) — the clock
+     * tick keeps it live; no bogus date can flash first. */
+    {
+        char seed_t[16], seed_d[24];
+        ui_shell_clock_seed(seed_t, sizeof seed_t, seed_d, sizeof seed_d);
+        g_date_val = widget_card(g_root, UI_HOME_WIDGET_INSET, "DATE", seed_d);
+    }
 
     snprintf(buf, sizeof buf, "%d", ui_messaging_unread_total());
     g_unread_val = widget_card(g_root,

@@ -60,11 +60,14 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_io_spi.h"
 #include "esp_log.h"
+#include "esp_memory_utils.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"      /* vTaskDelay for the vendor command delays */
 
 #include "dp_board_esp32.h"     /* I2C0 + TCA9554 panel reset (shared with input) */
+#include "dp_delay.h"           /* B3: tick-safe vTaskDelay wrapper          */
 #include "hal/hal_display.h"
 #include "hal/hal_gram.h"
 #include "model/dp_mem_budget.h" /* internal-SRAM accounting for s_dma_bounce (audit B1) */
@@ -198,6 +201,20 @@ static const dp_lcd_cmd_t dp_panel_init[] = {
     { .cmd = 0x36, .len = 1, .data = { DP_MADCTL_FINAL } },
 };
 
+static uint32_t s_perf_flush_us;
+static uint32_t s_perf_flush_cnt;
+static uint32_t s_perf_flush_px;
+
+void dp_display_perf_take(uint32_t *us, uint32_t *cnt, uint32_t *px)
+{
+    if (us)  *us  = s_perf_flush_us;
+    if (cnt) *cnt = s_perf_flush_cnt;
+    if (px)  *px  = s_perf_flush_px;
+    s_perf_flush_us = 0;
+    s_perf_flush_cnt = 0;
+    s_perf_flush_px = 0;
+}
+
 static esp_err_t send_window(int x, int y, int w, int h)
 {
     int x2 = x + w - 1, y2 = y + h - 1;
@@ -307,7 +324,7 @@ int hal_display_init(void)
         .data5_io_num    = -1,
         .data6_io_num    = -1,
         .data7_io_num    = -1,
-        .max_transfer_sz = (int)DMA_BOUNCE_BUF_BYTES,
+        .max_transfer_sz = 320 * 48 * DP_BYTES_PP,
     };
     /* IDF 5.5's third argument is the DMA channel selector, not a memory type. */
     if (spi_bus_initialize(DP_SPI_HOST, &bus, SPI_DMA_CH_AUTO) != ESP_OK) {
@@ -349,7 +366,7 @@ int hal_display_init(void)
         if (err) {
             ESP_LOGW(TAG, "ST7796 cmd 0x%02X failed (%s)", c->cmd, esp_err_to_name(err));
         }
-        if (c->delay_ms) vTaskDelay(pdMS_TO_TICKS(c->delay_ms));
+        if (c->delay_ms) DP_TASK_DELAY_MS(c->delay_ms);   /* B3: tick-safe */
     }
 
     /* The lamp comes up at full duty instead of never (issue #35 item 2).
@@ -386,8 +403,38 @@ int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
         return -1;
     }
 
-    /* Copy first, then queue: the copy is what lets LVGL reuse its draw buffer
-     * without waiting for the DMA (see the header note). */
+    /* Fast path: LVGL's double-buffered draw_buf/draw_buf2 live in internal
+     * DMA-capable SRAM (ui_port_esp32.c). We already took `tx_done` above
+     * (waiting for the PREVIOUS band's DMA, which overlapped with CPU render).
+     * Byte-swap in place, kick off SPI DMA, and return immediately — the
+     * on_color_trans_done ISR releases `tx_done` while LVGL renders the next
+     * band into the other buffer in parallel! */
+    size_t total_px = (size_t)w * (size_t)h;
+    size_t total_bytes = total_px * DP_BYTES_PP;
+    int64_t perf_t0 = esp_timer_get_time();
+    if (esp_ptr_dma_capable(pixels) && total_bytes <= 320 * 48 * DP_BYTES_PP) {
+        uint16_t *p16 = (uint16_t *)(uintptr_t)pixels;
+        for (size_t i = 0; i < total_px; i++) {
+            uint16_t v = p16[i];
+            p16[i] = (uint16_t)((v >> 8) | (v << 8));
+        }
+        esp_err_t err = send_window((int)x, (int)y, (int)w, (uint16_t)h);
+        if (err == ESP_OK) {
+            err = esp_lcd_panel_io_tx_color(panel_io, LCD_CMD_RAMWR, p16, total_bytes);
+        }
+        if (err != ESP_OK) {
+            xSemaphoreGive(tx_done);
+            return -1;
+        }
+        /* Async DMA in flight: ISR gives tx_done when complete. */
+        s_perf_flush_us  += (uint32_t)(esp_timer_get_time() - perf_t0);
+        s_perf_flush_cnt += 1;
+        s_perf_flush_px  += (uint32_t)total_px;
+        return 0;
+    }
+
+    /* Fallback path (non-DMA / PSRAM caller or full-frame blit): copy through
+     * shadow + 24-row internal bounce buffer. */
     shadow_put((int)x, (int)y, (int)w, (int)h, (const uint8_t *)pixels);
 
     /* Strip the region into 24-row chunks (320 x 24 x 2 = 15,360 B, the
@@ -465,4 +512,20 @@ uint8_t hal_display_get_backlight(void)
 const void *hal_display_framebuffer(void)
 {
     return shadow;
+}
+
+int hal_display_flush_wait(void)
+{
+    /* The blit path is synchronous per strip (tx_done is the per-transfer
+     * handshake), so between blits nothing is in flight; this still waits
+     * out whatever the last flush left queued before an exclusive-mode app
+     * takes the panel (F4: "drain in-flight SPI2 DMA"). */
+    if (!ready) return 0;
+    if (xSemaphoreTake(tx_done, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        ESP_LOGW(TAG, "panel drain did not finish in 1 s");
+        return -1;
+    }
+    /* Restore the 1-token invariant: the next blit takes this at its head. */
+    xSemaphoreGive(tx_done);
+    return 0;
 }

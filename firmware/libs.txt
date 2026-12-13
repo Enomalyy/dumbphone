@@ -12,3 +12,8 @@
 ui
 model
 hal
+# kernel/ — the app/kernel contract + the Core-0 I/O worker (Phase 4, F4):
+# dp_app.h (manifests, quota regions, exclusive panel), dp_kernel.c, the
+# dp_workers SPSC queues, and the built-in exclusive-panel test app. It sits
+# between ui and model: kernel -> lvgl + dp_hal + dp_model, ui -> kernel.
+kernel

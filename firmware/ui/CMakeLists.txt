@@ -11,7 +11,7 @@
 include(${CMAKE_CURRENT_LIST_DIR}/../sources.cmake)
 
 if(ESP_PLATFORM)
-    dp_boundary(ui REQUIRES lvgl dp_hal model)
+    dp_boundary(ui REQUIRES lvgl dp_hal model kernel)
 else()
-    dp_boundary(ui lvgl dp_hal dp_model)
+    dp_boundary(ui lvgl dp_hal dp_model dp_kernel)
 endif()

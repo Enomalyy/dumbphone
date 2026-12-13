@@ -8,6 +8,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 
 #include "hal/hal_input.h"
 #include "ui_field.h"
@@ -40,6 +41,13 @@ void ui_shell_set_clock_freeze(bool frozen);
 /* True in harness/shot runs: animations stay pinned to their first frame so
  * golden frames are reproducible. */
 bool ui_shell_clock_frozen(void);
+
+/* The strings the clock labels are BORN with. In frozen (harness) runs that
+ * is the deterministic seed; on a device it is the model's current answer —
+ * the sentinel before the first-ever sync — so no bogus date or time can
+ * flash on the glass before the first tick. Call on the UI thread. */
+void ui_shell_clock_seed(char *time_buf, size_t time_cap,
+                         char *date_buf, size_t date_cap);
 
 /* Swap the content area to a screen. Must be called on the UI thread. */
 void ui_shell_show_screen(ui_screen_id_t id);
@@ -101,7 +109,7 @@ void ui_shell_typing_sync(ui_field_t *field);
  * — one value, two readers (the simulator has no battery HAL). */
 int ui_shell_battery_pct(void);
 
-/* Name of the live transport for the status bar ("WA" for a WAHA backend,
+/* Name of the live transport for the status bar ("RL" for a relay backend,
  * "" for the fixture). Set before the UI thread starts; an empty name draws
  * nothing, so the default (fixture) golden frames are untouched. */
 void ui_shell_set_transport(const char *name);
@@ -152,6 +160,13 @@ void ui_shell_test_font_fail(bool fail);
  * NULL before build. */
 const char *ui_shell_test_mode_readout(void);
 
+/* UI-1 — the status-bar mode readout's slot width in px. "En/T9" clipped to
+ * "En/T" at the old 54 px; the longest readout, "En/ABC", MEASURES 70 px in
+ * the chrome font (the diagnosed 64-66 px band was too narrow), so the slot
+ * is 70 px. The six lang/mode readouts (En/עב x T9/ABC/123) must all
+ * measure inside it (test_shell_mode_readout_fits). */
+#define UI_SB_MODE_W 70
+
 /* The takeover strip's centre cap — the conversation page wires its
  * send/voice-note gestures onto it. Both NULL before the bar is built.
  * Not test-only: the conversation page reads them at build time. */
@@ -160,6 +175,28 @@ lv_obj_t *ui_shell_centre_cap_label(void);
 
 /* Test-only — the centre cap's current text (NULL when hidden). */
 const char *ui_shell_test_centre_cap(void);
+
+/* ---- F5c: visible degradation ------------------------------------- */
+
+/* Show a transient toast banner at the bottom of the panel for ~2.5 s.
+ * Static text — never allocates. The quota-violation path calls this from
+ * the iteration; any module may. */
+void ui_shell_toast(const char *msg);
+
+/* The last recorded quota violation ("<App> closed: memory limit"); returns
+ * whether one has been recorded since the last clear. Test-only. */
+bool ui_shell_test_quota_violation(char *buf, size_t n);
+void ui_shell_test_clear_quota_violation(void);
+
+/* The toast's current text, or NULL when hidden. Test-only. */
+const char *ui_shell_test_toast(void);
+
+/* Whether the [!SD] status-bar badge is on screen. Test-only. */
+bool ui_shell_test_sd_badge_shown(void);
+
+/* Re-install the shell's kernel + page-cache violation hooks after a
+ * dp_kernel_init() has cleared them. Test-only. */
+void ui_shell_test_install_hooks(void);
 
 #ifdef __cplusplus
 }

@@ -55,6 +55,14 @@ uint8_t hal_display_get_backlight(void);
  * read the panel without touching the UI. */
 const void *hal_display_framebuffer(void);
 
+/* Drain: wait until no panel transfer is in flight (the kernel calls this
+ * before pausing LVGL or handing the panel to an exclusive-mode app, so a
+ * late DMA cannot race the app's raw frames). The S3 backend's blit is
+ * already synchronous per strip, so this waits out whatever the last flush
+ * left queued; the host backends have no async DMA and return 0 at once.
+ * 0 on success, <0 when a transfer did not finish in the backend's timeout. */
+int  hal_display_flush_wait(void);
+
 #ifdef __cplusplus
 }
 #endif

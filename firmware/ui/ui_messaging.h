@@ -21,6 +21,8 @@
 #include <stdint.h>
 
 #include "lvgl.h"
+#include "model/chat_dir.h"   /* chat_uid_t (F5a) */
+#include "ui_field.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
 #include "ui_pages.h"
@@ -54,11 +56,12 @@ void ui_messaging_refresh(void);
  * Static per boot — the desktop source is a file read once at build time. */
 int ui_messaging_unread_total(void);
 
-/* The index (into the model's chat list) of the selected row in the
- * CURRENT cell, or -1 for synthetic rows (New Chat / Archived /
- * no data / a contact hit / the empty search state). The shell uses it to
- * open the conversation (spec §14.7). */
-int ui_messaging_selected_chat(void);
+/* The STABLE uid (F5a) of the selected row in the CURRENT cell, or
+ * DP_CHAT_UID_NONE for synthetic rows (New Chat / Older chats / no data /
+ * a contact hit / the empty search state). The shell uses it to open the
+ * conversation (spec §14.7); a position would go stale under the list's
+ * recency re-sort, a uid never does. */
+chat_uid_t ui_messaging_selected_chat(void);
 
 /* ---- the search box (#29) ----------------------------------------------- */
 
@@ -79,9 +82,25 @@ bool ui_messaging_search_active(void);
 /* The query the rows are filtered by ("" when the box is empty). */
 const char *ui_messaging_query(void);
 
+/* The live search box (UI-7's owner-facing seam): its height is its
+ * contents' — ribbon included — and tests measure it to prove the head
+ * band re-reserves after a ribbon collapse. */
+ui_field_t *ui_messaging_search_field(void);
+
 /* Appearance / geometry passes (the shell calls these with the rest). */
 void ui_messaging_restyle(void);
 void ui_messaging_relayout(void);
+
+/* ---- the forward picker (Leg 3, chat D-pad nav) ------------------------- */
+
+/* Arm the list as a FORWARD TARGET picker: the conversation page hands the
+ * text and the source chat, then pushes this page — row activation sends
+ * the text to the selected chat (never the source) and lands the reader
+ * back in the thread. BACK cancels: on_hide retires the mode, so a
+ * cancelled forward never leaks into the next visit. */
+void ui_messaging_forward_start(const char *text, chat_uid_t src_uid);
+bool ui_messaging_forward_active(void);
+void ui_messaging_forward_cancel(void);
 
 /* The self-contained page struct (ui_pages.h), built in this module. */
 extern const ui_page_t ui_page_chatlist;

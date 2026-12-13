@@ -102,16 +102,20 @@ static DP_BIG_BSS ui_chat_list_t total_messages_snapshot;
 
 static int total_messages(void)
 {
-    int n = model_chats_live_count();
-    if (n <= 0) {
-        if (model_chats_snapshot(&total_messages_snapshot) < 0) {
-            return 0;
-        }
-        n = total_messages_snapshot.count;
+    /* F5a: the snapshot's rows carry their STABLE uid — count each chat's
+     * messages by uid, never by position (the list re-sorts under the
+     * user's eyes; a position would go stale mid-count). With an empty
+     * directory the chat list falls back to the direct source (the shot
+     * harness' fixtures, ui_messaging.c); count those rows too, or the
+     * page shows 0 messages while the conversations plainly have them. */
+    if (model_chats_snapshot(&total_messages_snapshot) < 0 &&
+        ui_chat_source_load(&total_messages_snapshot) < 0) {
+        return 0;
     }
     int total = 0;
-    for (int i = 0; i < n; i++) {
-        if (ui_chat_messages_load(i, &total_messages_tmp) == 0) {
+    for (int i = 0; i < total_messages_snapshot.count; i++) {
+        if (ui_chat_messages_load(total_messages_snapshot.chats[i].uid,
+                                  &total_messages_tmp) == 0) {
             total += total_messages_tmp.count;
         }
     }

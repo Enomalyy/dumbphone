@@ -44,6 +44,8 @@
 #include <stdio.h>
 
 #include "hal/hal_display.h"      /* the lamp: backlight set/read */
+#include "hal/hal_input.h"        /* the stroke: HAL_KEY_LEFT/RIGHT */
+#include "model/clock.h"
 #include "model/settings.h"
 #include "ui/ui_settings.h"
 #include "ui/ui_icons.h"
@@ -69,7 +71,10 @@ static const char *const g_call_pref_vals[]  = { "WHATSAPP", "STANDARD" };
  * them through model_settings() and writes through its mutators. */
 
 /* This page's contextual keymap: back with shoulder-R, home with END,
- * up/down moves the selection, CENTER toggles the selected setting. */
+ * up/down moves the selection, CENTER toggles the selected setting.
+ * LEFT/RIGHT are not keymap actions: on value rows they are row strokes,
+ * consumed by the page's key hook (spec §14.14) before the keymap is
+ * consulted. */
 static const keymap_t km_settings = {
     .shoulder_l = ACT_OPEN_OPTIONS,
     .shoulder_r = ACT_GO_BACK,
@@ -95,6 +100,12 @@ static menu_item_t g_disp_items[N_DISPLAY_SETTINGS] = {
      * column is the duty the HAL reports. No glyph yet: the icon set has none
      * that reads as a lamp and #40 re-cuts the font anyway. */
     { .label = "Brightness",  .icon = "",        .target = UI_SCREEN_NONE },
+    /* Timezone: the region ring (model/clock.h). Same stroked-row conventions
+     * as Brightness (§14.14): LEFT/RIGHT cycle the region list, each stroke
+     * applies the TZ immediately and the write is debounced; OK/tap is a
+     * no-op. The value column carries the region's display name — the live
+     * local time is already on every page in the status bar's clock. */
+    { .label = "Timezone",    .icon = "",        .target = UI_SCREEN_NONE },
     /* Wallpaper opens the selector page (stage 3 of the ui-qol relay): the
      * whole HOME screen with that design on it, the name and two arrows over
      * it. OK there persists; BACK returns unchanged. The value column still
@@ -268,6 +279,8 @@ static void refresh_values(void)
              (unsigned)hal_display_get_backlight());
     g_disp_items[DISPLAY_BRIGHTNESS].meta = g_brightness_meta;
 
+    g_disp_items[DISPLAY_TIMEZONE].meta = model_clock_tz_name();
+
     g_disp_items[DISPLAY_WALLPAPER].meta = ui_wallpaper_name(model_settings()->wallpaper);
     g_disp_items[DISPLAY_ANIMATION].meta = model_settings()->wallpaper_animate ? "ON" : "OFF";
     g_disp_items[DISPLAY_FLAVOUR].meta = model_settings()->flavour_text;
@@ -359,11 +372,14 @@ ui_setting_effect_t ui_settings_display_activate(uint8_t sel)
         effect = UI_SETTING_EFFECT_SOFTKEYS;
         break;
     case DISPLAY_BRIGHTNESS:
-        /* Steps the lamp down the ladder and stops at the dimmest and back to
-         * full; the meta re-reads the HAL, so the row cannot drift from the
-         * pin. The pixels are untouched — no framebuffer pre-multiply (#19). */
-        model_settings_cycle_brightness();
-        (void)hal_display_set_backlight(s->brightness);
+        /* A no-op (spec §14.14): the row is stroked with LEFT/RIGHT, and
+         * the quick panel owns the touch path. OK press / tap / icon-click
+         * deliberately do nothing here — an accidental press can no longer
+         * jump the lamp. The pixels are untouched either way (#19). */
+        break;
+    case DISPLAY_TIMEZONE:
+        /* A no-op on the same convention as Brightness: the region ring is
+         * stroked with LEFT/RIGHT; an accidental OK can never jump the TZ. */
         break;
     case DISPLAY_ANIMATION:
         /* Toggle the tick loop: off = a static still, no loop at all. */
@@ -515,12 +531,90 @@ static list_page_t *settings_font_detail_list(void) { return g_font_detail_list;
 
 /* The Display page: the rows re-read their values when shown and the
  * effects of each change are applied. The navigation push is the shell's. */
+static void settings_bright_idle_timer_arm(void);   /* defined below */
 static void settings_display_on_show(void)
 {
     ui_settings_display_page();   /* refresh_values(): re-point meta at the live model */
+    settings_bright_idle_timer_arm();
     if (g_display_list) {
         ui_list_refresh(g_display_list);
     }
+}
+
+/* LEFT/RIGHT on the focused Brightness or Timezone row are row strokes
+ * (spec §14.14): Brightness steps the lamp LINEARLY by
+ * MODEL_SETTINGS_BRIGHT_STEP percent per stroke, floor 1 %, the meta
+ * label live as you stroke and the lamp with it; Timezone steps the region
+ * ring (model/clock.h), wrapping, each stroke applying the TZ at once. Both
+ * strokes' DISK writes are debounced in their models (veto 2026-12-13): the
+ * page's tick calls the idle flushes so a held sweep coalesces into one
+ * write per idle window, and any other key — a selection move off the row,
+ * BACK, END, OPTIONS — forces the pending writes before the keymap acts.
+ * The shell's repeat engine asks settings_display_repeatable(), so holding a
+ * stroke keeps stepping. */
+static bool settings_display_key(hal_key_t key, uint32_t held_ms, uint32_t now_ms)
+{
+    int dir;
+    if (key == HAL_KEY_LEFT) {
+        dir = -1;
+    } else if (key == HAL_KEY_RIGHT) {
+        dir = 1;
+    } else {
+        model_settings_brightness_flush();   /* row-leave / BACK: write now */
+        model_clock_tz_flush();              /* the same contract, TZ index */
+        return false;
+    }
+    if (!g_display_list) {
+        return false;
+    }
+    int sel = ui_list_sel(g_display_list);
+    if (sel == DISPLAY_TIMEZONE) {
+        /* The region ring (model/clock.h): ±1 region, wrapping, applied at
+         * once (tzset — the status bar's clock follows on the next tick) and
+         * debounced to disk like the brightness stroke. */
+        model_clock_tz_inc(dir, lv_tick_get());
+        refresh_values();
+        if (g_display_list) {
+            ui_list_refresh(g_display_list);
+        }
+        return true;
+    }
+    if (sel != DISPLAY_BRIGHTNESS) {
+        return false;   /* not on a value row: the keymap keeps the key */
+    }
+    model_settings_brightness_inc(dir, lv_tick_get());
+    (void)hal_display_set_backlight(model_settings()->brightness);
+    refresh_values();
+    /* The stroke consumed the key, so the shell's post-action redraw never
+     * runs: repaint the rows ourselves or the value column lags until some
+     * other event refreshes the page (Eliyahu, on the board). */
+    if (g_display_list) {
+        ui_list_refresh(g_display_list);
+    }
+    return true;
+}
+
+/* The debounced idle write: a 250 ms poll over the 500 ms window — one write
+ * per idle window, none mid-sweep. App-lifetime timer armed on the page's
+ * first show; the check is a dirty flag and a subtraction. */
+static void settings_bright_idle_tick(lv_timer_t *t)
+{
+    (void)t;
+    model_settings_brightness_idle_flush(lv_tick_get());
+    model_clock_tz_idle_flush(lv_tick_get());   /* same window, TZ index */
+}
+
+static void settings_bright_idle_timer_arm(void)
+{
+    static lv_timer_t *t;
+    if (!t) {
+        t = lv_timer_create(settings_bright_idle_tick, 250, NULL);
+    }
+}
+
+static bool settings_display_repeatable(hal_key_t key)
+{
+    return key == HAL_KEY_LEFT || key == HAL_KEY_RIGHT;
 }
 
 static void settings_display_activate(void)
@@ -592,6 +686,8 @@ const ui_page_t ui_page_display = {
     .list    = settings_display_list,
     .keymap  = settings_display_keymap,
     .activate = settings_display_activate,
+    .key     = settings_display_key,
+    .repeatable = settings_display_repeatable,
     .options = ui_opts_display,
     .on_show = settings_display_on_show,
 };

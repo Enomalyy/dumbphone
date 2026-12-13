@@ -21,9 +21,15 @@ build-s3: vendor patch-local-lvgl
 run-qemu:
     . {{idf_export}} && idf.py qemu monitor
 
-# Flash a tethered board over USB.
+# Flash a tethered board over USB (includes T9 dictionaries if built).
 flash-s3:
     . {{idf_export}} && idf.py -p ${ESPPORT:-/dev/ttyACM0} flash monitor
+
+# Flash ONLY the English + Hebrew T9 base dictionaries to their flash partitions
+# (0x820000 = t9_dict, 0x8B0000 = t9_dict_he). Survives future app reflashes.
+flash-t9:
+    . {{idf_export}} && python -m esptool --chip esp32s3 -p ${ESPPORT:-/dev/ttyACM0} -b 460800 \
+        write_flash 0x820000 build-host/t9_dict_en.base 0x8B0000 build-host/t9_dict_he.base
 
 # ---- Tier 1: Linux desktop simulator (SDL2 + LVGL) -----------------------
 
@@ -51,6 +57,26 @@ vendor:
 # palette tables in ui/ui_theme.c and host/src/bezel.c. build-desktop runs it.
 check-colours:
     ./tools/check-colours.sh
+
+# Real-execution networking gates (replaces deleted regex check-ws-wiring.sh):
+# compiles and executes the real firmware/hal/esp32s3/hal_ws_esp32.c under
+# ASan+UBSan and TSan via test/esp32_ws_shim.h.
+test-hal-ws-esp32:
+    cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g {{asan_flags}} {{asan_libpath}} -I. -Itest test/test_hal_ws_esp32.c -lpthread -o /tmp/dp-test-hal-ws-esp32-asan
+    timeout -k 5 30 /tmp/dp-test-hal-ws-esp32-asan
+    cc -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O1 -g {{tsan_flags}} {{asan_libpath}} -I. -Itest test/test_hal_ws_esp32.c -lpthread -o /tmp/dp-test-hal-ws-esp32-tsan
+    TSAN_OPTIONS=halt_on_error=1 timeout -k 5 30 /tmp/dp-test-hal-ws-esp32-tsan
+
+# C-client (transport_relay.c + hal_ws_posix.c) <-> real Python relay_server.py
+test-relay-loopback:
+    timeout -k 5 30 python3 test/test_relay_loopback.py
+
+# Real Xtensa IDF self-test in QEMU (replaces deleted regex check-fs-guards.py):
+# runs real LittleFS + real RAM-backed FatFs (LFN, EEXIST, ENOSPC, B1) +
+# non-empty WAL recovery + stack high-water checks.
+test-qemu-selftest: vendor patch-local-lvgl
+    . {{idf_export}} && idf.py -B build-selftest -D SDKCONFIG=build-selftest/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.selftest" build
+    . {{idf_export}} && python3 tools/qemu_boot.py --selftest --build-dir build-selftest --timeout 20
 
 # The frame-alloc gate splits allocations by call context (app vs LVGL's own
 # render-time classes). The four vendor files that own those classes carry
@@ -200,11 +226,34 @@ t9-sample:
 test-host: build-desktop t9-sample
     ./build-host/test-host
 
-# WAHA transport unit tests (audit #57 finding 15): the JSON builder's OOM
-# path, the command ring's full-ring refusal, and the request-head clamp.
-# Display-free and socket-free, so it runs in the same binaries as above.
-test-waha: build-desktop
-    ./build-host/test-waha
+# The 4-profile load harness (Phase 4, commit F7): sustained, burst,
+# first-sync backfill (5,000 msgs / 100 chats), audio+burst. Each profile
+# prints one machine-readable PROFILE line. Deterministic and offline —
+# the harness acts as the worker through the documented test seams
+# (msg_store_service_sync + an inline dp_stream pump), on its own scratch
+# storage root (data-load-harness/), with the kernel down. It also runs
+# inside the full suite (test-host's tail), which double-checks that no
+# test before it leaks state into the profiles; `just check` runs both.
+load-harness: build-desktop
+    ./build-host/test-host load-harness
+
+# M27e: the WASM inline pump, host-tested. test-pump links dp_kernel_inline
+# (the kernel with -DDP_WORKERS_INLINE) so dp_io_done_poll() IS the pump:
+# the completion budget and the chat-dir flush step. Standalone binary, own
+# store path — the main test-host keeps the threaded worker.
+test-pump: build-desktop
+    cmake --build build-host --target test-pump --parallel
+    ./build-host/test-pump
+
+# S3a: the thread-stress harness — the I/O worker thread vs a UI-thread
+# hammer (stream open/acquire/release/close incl. the stale-handle and
+# mid-fetch-close vectors, msg_store appends + window reads, kernel
+# ticks). Quiesce assertions: no LOADING page left, cache empty, no
+# per-app quota leak, lists empty. NOT in `just check` yet — see the S3a
+# report for timings; run deliberately: `just test-stress`.
+test-stress: build-desktop
+    cmake --build build-host --target test-stress --parallel
+    ./build-host/test-stress
 
 # Relay server unit tests (Phase 3 item 3): the N+1 polling storm, same-second
 # and brand-new-chat message drops, ack frames, and the "ci" echo in "sent".
@@ -248,18 +297,21 @@ t9-dict-he:
 #   s3       the real device image (port seam, IDF-only sources)
 #   web      the WebAssembly bundle (its own source list)
 #   frames   the 90 golden scenes, AE=0
+#   harness  the 4-profile load harness, standalone (it also runs inside
+#            the full test-host suite at the tail)
+#   wiring   the WS-session wiring guard (S7a/N1): session statics are bound
+#   fs       the filesystem-reality guards (S7b/N6+N7): FAT LFN config,
+#            path-name lengths vs MAX_LFN, N7 backend wiring
 #
 # Warm, this is about a minute and a half. `just check-desktop-only` is the fast
 # inner loop (build + frames + tests, exactly what this used to be).
-check: build-desktop test-asan build-s3 build-web t9-sample budget-check test-qemu-boot privacy-guard static-check test-relay
+check: build-desktop test-asan test-hal-ws-esp32 test-relay-loopback build-s3 build-web t9-sample budget-check test-qemu-boot test-qemu-soak privacy-guard static-check test-relay load-harness test-pump
     ./golden.sh check
     ./build-host/test-host
-    ./build-host/test-waha
 
 check-desktop-only: build-desktop t9-sample
     ./golden.sh check
     ./build-host/test-host
-    ./build-host/test-waha
 
 # ---- Phase 0 gates (memory foundation, roadmap §4)  -------------------------
 
@@ -284,6 +336,16 @@ static-check:
 # Headless QEMU boot assertion (the 9.2.2-20261109 build this repo pins).
 test-qemu-boot:
     . {{idf_export}} && python3 tools/qemu_boot.py
+
+# B3 soak (audit B3): hold the image up for 9 s (>= the 6 s the audit asked
+# for; the TWDT timeout is 5 s) and assert no death marker — watchdog panic,
+# abort, reboot loop. STATED LIMITATION: QEMU cannot actually trigger the
+# task watchdog (the recipe's wdt_disable and the esp32s3 model's missing
+# MWDT0 timeout interrupt), so this is a survival/no-regression gate, not
+# proof of IDLE starvation — that is pinned by hal/dp_delay.h's
+# _Static_assert on the S3 build and test_host's delay arithmetic.
+test-qemu-soak:
+    . {{idf_export}} && python3 tools/qemu_boot.py --timeout 9 --soak
 
 # ---- sanitizer build (issue #37) -----------------------------------------#
 #
@@ -343,15 +405,12 @@ test-asan: build-host-asan
     @if [ -x build-host-asan/test-host ]; then \
         UBSAN_OPTIONS=halt_on_error=1 ./build-host-asan/test-host; \
      else echo "asan: NOT RUN - no sanitizer runtime (see build-host-asan)"; fi
-    @if [ -x build-host-asan/test-waha ]; then \
-        UBSAN_OPTIONS=halt_on_error=1 ./build-host-asan/test-waha; \
-     fi
     @if [ -x build-host-asan/dumbphone-desktop ]; then \
         for s in {{asan_scenes}}; do \
             flags=$(grep -E "^$s[[:space:]]" scenes.txt | cut -d' ' -f3- | sed -e 's/^[[:space:]]*//' -e 's/^panel[[:space:]]*//'); \
             if [ -z "$flags" ]; then echo "asan: scene $s missing from scenes.txt"; exit 1; fi; \
-            rm -rf data/user; \
-            out=$(UBSAN_OPTIONS=halt_on_error=0 ./build-host-asan/dumbphone-desktop --shot /tmp/.dp-asan-frame.ppm $flags --no-server 2>&1); \
+            rm -rf /tmp/.dp-asan-store; \
+            out=$(UBSAN_OPTIONS=halt_on_error=0 DP_DATA_DIR=/tmp/.dp-asan-store ./build-host-asan/dumbphone-desktop --shot /tmp/.dp-asan-frame.ppm $flags --no-server 2>&1); \
             status=$?; \
             if [ $status -ne 0 ]; then printf '%s\n' "$out"; echo "asan: scene $s failed (exit $status, sanitizer abort)"; exit 1; fi; \
             if printf '%s\n' "$out" | grep "runtime error" | grep -vq "vendor/lvgl/src/misc/cache/.*: runtime error: .*misaligned"; then \
@@ -359,6 +418,40 @@ test-asan: build-host-asan
             fi; \
         done; \
      fi
+
+# ---- S3a: ThreadSanitizer -----------------------------------------------
+# The stress harness under TSAN: the worker thread vs the UI-thread hammer
+# with every shared surface instrumented (the page cache lock, the stream
+# registry lock, the pending/flush SPSC lists, the store's globals). NOT
+# in `just check`: the full TSAN rebuild is minutes and the run is slower
+# still — run deliberately. halt_on_error=0 so one report does not hide
+# the rest; the recipe still exits nonzero on any report.
+tsan_flags := "-fsanitize=thread -fno-omit-frame-pointer -g"
+
+build-host-tsan: vendor patch-local-lvgl
+    @if printf 'int main(void){return 0;}' | cc -x c {{tsan_flags}} {{asan_libpath}} -o /tmp/.dp-tsan-probe - >/dev/null 2>&1; then \
+        rm -f /tmp/.dp-tsan-probe; \
+        cmake -S host -B build-host-tsan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DDEPS_PREFIX={{deps_prefix}} -DCMAKE_C_FLAGS='{{tsan_flags}}' -DCMAKE_EXE_LINKER_FLAGS='{{tsan_flags}} {{asan_libpath}}' && \
+        cmake --build build-host-tsan --target test-stress --parallel; \
+     else \
+        echo "tsan: NOT RUN - this machine has no sanitizer runtime."; \
+        echo "tsan:   (no root) dnf download --destdir=/tmp/san libtsan"; \
+        echo "tsan:            cd /tmp/san && for f in *.x86_64.rpm; do rpm2cpio \$f | cpio -idm; done"; \
+        echo "tsan:   (root)   sudo dnf install libtsan"; \
+        echo "tsan:   then: just test-tsan"; \
+        false; \
+     fi
+
+test-tsan: build-host-tsan
+    @out=$(TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1 ./build-host-tsan/test-stress 2>&1); \
+    status=$?; \
+    printf '%s\n' "$out"; \
+    if [ $status -ne 0 ]; then echo "tsan: FAIL - ThreadSanitizer or stress check failed (exit $status)"; exit $status; fi; \
+    total=$(printf '%s\n' "$out" | grep -c "SUMMARY: ThreadSanitizer" || true); \
+    if [ "$total" -gt 0 ]; then \
+        echo "tsan: FAIL - $total ThreadSanitizer race(s) detected"; exit 1; \
+    fi; \
+    echo "tsan: PASS - 0 races across all files"
 
 # Leak detection stays ON. SDL and LVGL do clean up on the paths the tests
 # take; if that ever stops being true the noise is fixed at its source rather
@@ -397,3 +490,21 @@ demo-live *args: build-desktop
 # Takes a few minutes: the whole UI + LVGL is compiled by emcc.
 publish-web: build-web
     ../web/deploy.sh
+
+# ---- Hardware-in-the-Loop (HIL) on-device testing ------------------------
+# Requires the ESP32-S3 plugged in over USB (/dev/ttyACM*). Full guide:
+# dumbphone/docs/hil/README.md
+hil *args:
+    sg dialout -c "python3 tools/hil_soak.py {{args}}"
+
+hil-quick:
+    sg dialout -c "python3 tools/hil_soak.py --profile quick"
+
+hil-scroll:
+    sg dialout -c "python3 tools/hil_soak.py --profile scroll"
+
+hil-soak loops="5":
+    sg dialout -c "python3 tools/hil_soak.py --profile soak --loops {{loops}}"
+
+hil-monitor:
+    sg dialout -c "python3 tools/hil_soak.py --monitor"

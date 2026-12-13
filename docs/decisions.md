@@ -956,3 +956,237 @@ fresh-clone failure mode (`build-web` on a virgin checkout: `t9_sample.base` Fil
 `build-host/` did not exist, with `vendor` run separately and skipped) is fixed. Fresh-clone proof:
 `git archive HEAD` → /tmp (no vendor/, no build-host/, no build-web/) → `just build-web` → rc=0, web/dist
 written with all four artifacts.
+
+## 33. Phase 3 — CONNECT: the `hal_ws.h` seam, one `transport_relay.c`, no duplicated bubbles (3/12, closing leg)
+
+Phase 3 (commits `ee680fcf` → `9cd2a59c`) unified the relay transport across desktop (POSIX), the
+WASM browser build, and ESP32-S3 behind one non-blocking `hal_ws.h` seam and one
+`model/transport_relay.c`, while retiring the 1,677-LoC `transport_waha.c`, fixing the four relay-side
+protocol bugs, and wiring Stage 4b opportunistic group sync. This entry records the choices.
+
+**What was chosen, and why.**
+
+- **The `hal_ws.h` seam** — `hal_ws_connect` / `hal_ws_send_text` / `hal_ws_poll_frame` / `hal_ws_close`
+  behind one header, with three backends: `host/src/hal_ws_posix.c` (RFC 6455 over non-blocking POSIX
+  sockets), `host/src/hal_ws_web.c` (the page-driven `web_relay_feed`/`web_relay_take_command` ring for
+  Emscripten) and `hal/esp32s3/hal_ws_esp32.c` (ESP-IDF `esp_websocket_client`). Rationale: one opcodeable,
+  non-blocking socket seam makes the transport target-independent; the alternative (per-target clients)
+  is exactly the duplication we are unwinding.
+- **One `model/transport_relay.c`** (moved from `firmware/host/src/transport_relay_web.c` into
+  `model/`, added to `firmware/sources.cmake`) for all three targets — the desktop wires
+  `tr_relay_host_ops`, the WASM build the `web_hooks` seam, the device `tr_esp_ops`.
+- **16-slot command ring with `ci` correlation** — replaces the 1-slot `r_cmd_kind`. Every outbound
+  `send` carries `"ci":"relay-<seq>"`; the `{"s":<seq>,"sent":{"c":...,"i":...,"ci":"relay-<seq>"}}`
+  reply is parsed and emitted as `TR_EV_SENT_ID` (`ev.msg_id = "relay-<seq>"`, `ev.server_id =
+  "<waha_id>"`).
+- **`TR_EV_SENT_ID` in-place rekey** — `model_messages_rekey_id()` rewrites the pending `relay-<seq>` id
+  to the server id in place, so a sent message becomes exactly one bubble (no duplicate `"relay-1"`/
+  `"3EBF1A2C"` pair before/after rekey).
+- **`TR_EV_RESET` clears only the seen ring** — the message store is deliberately *not* touched on
+  reset; a real reset must not wipe user history. The `sync.c` TR_EV_RESET path resets the dedup ring
+  only.
+- **Persisted `relay_cursor.bin`** — the cursor is flushed to `HAL_STORAGE_USER` (and reloaded on
+  start) so reconnects resume from `l: <cursor>` instead of `0`.
+- **Server-side digest gating** — `relay_core.py` caches `last_chat_digest[chat_id] = (last_ts,
+  unread_count, last_msg_id)` from `list_chats()` and only calls `list_messages` when a digest changed:
+  1 `list_chats()` GET per 2 s instead of the 51-GETs storm (1 chat-list + N per-chat messages).
+- **Bounded 4,096-pair `(chat_id, msg_id)` LRU** — `seen_msg_ids` stops the same-second and
+  new-chat message drops: a message with `t >= last_seen_ts[chat]` and `(chat_id, id)` not in the LRU
+  is emitted, and a brand-new chat's messages are emitted instead of `continue`d.
+- **`ack` frames and `ci` echo** — `{"ack":{"c","i","a"}}` frames are emitted when WAHA reports a higher
+  ack for an outgoing message; `relay_server.py` echoes `"ci"` in the `sent` reply.
+- **Stage 4b group sync as a 6-bit mask store with v1→v2 upgrade** — `relay_groups.json` gains a `gm`
+  bitmask (v2); the v1 file (name list) is upgraded opportunistically on start; WAHA labels are read
+  opportunistically as group names when the connected account exposes them (WhatsApp Business).
+
+**What was rejected and why.**
+
+- **Keeping `transport_waha.c`.** 1,677 LoC of parallel client (HTTP + WS-to-WAHA) with its own status
+  machine and rekey path. Retired in `9cd2a59c` so the relay is the single transport — one parser, one
+  correlation rule, one status truth.
+- **Raising the message queue into internal SRAM.** The relay's bounded stores (cursor/seen rings,
+  16-slot command ring, group masks) live in PSRAM (`DP_BIG_BSS`), never in internal SRAM; raising the
+  queue on the S3 path would have put it in the same 16 KB-allocation-starved internal region the
+  Phase 0 work eliminated — and internal SRAM is never required for the queue at all.
+- **Deleting the message store on reset.** A real reset must not wipe user history — the store
+  deliberately survives a gap reset; only the seen ring is cleared.
+- **A per-chat `list_messages()` poll (the N+1 storm).** The digest gate (above) drops idle WAHA traffic
+  from 51 GETs/2 s to 1 GET/2 s; the LRU makes the remaining chats correct.
+
+**Cost to reverse.** Replacing the `hal_ws.h` seam means re-implementing the RFC 6455 client per
+target (a 150-LoC POSIX socket, a page-driven Emscripten feed, an ESP-IDF `esp_websocket_client`
+wrapper) — the three backends stay correct only as thin shims over one protocol state machine. The
+`gm` bitmask is now in the persisted group file (v2), so reverting to single-group assignment needs a
+migration, not just a code flip.
+
+**Live exit evidence — not clean.** `dumbphone-desktop` on `--transport waha` (the explicit-URL alias
+for `relay`) handshakes the relay (`101 Switching Protocols`) but never sends the `auth` frame: the
+host path in `transport_relay.c` never calls `tr_relay_auth_frame()` (only the WASM page path
+(`web_hooks.c`) does), so the relay never sends `hello` and the desktop never reaches `relay: live`.
+A second, independent server-side finding: the WAHA session is WORKING but was started without `NOWEB
+store` enabled, so the relay's poll loop logs HTTP 400 (`Enable NOWEB store ...`) every 2 s and answers
+`waha_down: true`. Neither blocks `test_host`/`just check` (the loopback gate and `pytest relay/
+test_relay.py` are the actual gate); both are recorded in `docs/audits/phase3-exit-evidence-2026-12-03.md`.
+The roadmap is updated to carry both as open items.
+
+## 34. Phase 4 — KERNEL & STREAM: 512+64 chat partitions, demotion-not-deletion overflow, body spill side object, frozen flag byte (3/12, amending the Phase 4 format freeze)
+
+Eliyahu has ruled on four design points that must be fixed **before** Phase 4 freezes `dp_msg_rec_t` / `dp_chat_hdr_t`. This entry records them; the roadmap's Phase 4 section carries the same four rulings as amendments. The division of labor is exact: the roadmap owns the gate wording, this entry owns the reasoning and the cost-to-reverse.
+
+**What was chosen, and why.**
+
+- **512 WhatsApp + 64 SMS partitions** — `UI_CHAT_MAX_WA = 512`, `UI_CHAT_MAX_SMS = 64`, `UI_CHAT_MAX = 576`, partitioned by `DP_CHAT_FLAG_SMS` (never insertion order) and never borrowing across partitions. Eliyahu's real WhatsApp history exceeds the old 256 cap, and SMS volume (cellular-network-heavy usage, OTP/carrier noise) needs a protected 64-slot budget — a single shared 256-slot list would let one chatty WhatsApp history starve SMS slots (and vice versa). One `uint16_t g_view_order[576]` sorts both partitions together by recency, so WhatsApp and SMS interleave in one messaging list; the port requires SMS and WhatsApp in the same menus. Headers grow 65,536 B → 147,456 B (`+81,920 B`); `chats.idx` grows to `147,456 B` (144 KB).
+- **Demotion, never deletion, as the only overflow behaviour** — a full partition demotes its least-recently-active **non-pinned** chat: its `dp_chat_hdr_t` moves to `/sdcard/wa/archive.idx` (append-updated index file on `DP_TIER_SD`), and its messages in `/sdcard/wa/chat_<uid8>.dat` are left completely untouched. A demoted chat renders as a single collapsed row `Older chats (N)`; opening it lists the demoted chats, opening one loads its history normally (paging handles it), and sending to one promotes it back into its partition (demoting the then-LRU non-pinned chat). Pinned/starred chats are never demotion candidates. No message is ever destroyed by the directory and the cap is never silently exceeded. Cost to reverse: an `archive.idx` migration on a layout change.
+- **Long bodies spill to a per-message side object** — `dp_msg_rec_t.body[216]` stays the inline fast path. A UTF-8 body exceeding inline capacity (notably a 3-part SMS: 459 GSM-7 chars, or ~201 Hebrew chars ≈ 400 UTF-8 bytes) stores the first part inline plus `DP_MSG_FLAG_BODY_SPILL` and `media_size_bytes` = the spill length, with the full text written as a side object on `DP_TIER_SD` at `/sdcard/wa/body_<uid8>_<seq>.txt`. One side object per spilled message (header-indicated), not a single packed blob — Phase 6 media will reuse the same `dp_stream` side-object pattern (`/sdcard/wa/media_<uid8>_<seq>.bin`), so there is one mechanism, not two. Reading a spilled body goes through `dp_stream` like media will; a missing SD card degrades to the inline prefix plus an explicit `[…truncated]` marker rather than a lie or a crash. Nothing is silently cut — the "long messages wrap, never truncate" rule is preserved (the marker is explicit, not silent). Cost to reverse: spilling must be implemented for both text AND (later) media; a future blob-file consolidation would need an index migration.
+- **The flag byte is frozen in Phase 4** — `dp_chat_hdr_t.flags` is a single byte, bits declared NOW (`DP_CHAT_FLAG_SMS`, `DP_CHAT_FLAG_GROUP`, `DP_CHAT_FLAG_PINNED`, `DP_CHAT_FLAG_MUTED`, `DP_CHAT_FLAG_ARCHIVED`, plus reserved bits), because Phase 9's `transport_sms.c` depends on `dp_chat_hdr_t.flags & DP_CHAT_FLAG_SMS` and the header cannot change after the Phase 4 gate.
+- **SMS noise/spam classification is explicitly DEFERRED** — unknown-sender bucket and OTP expiry are NOT part of this design (added to `docs/roadmap-v1.md` §3.2 as open item 11).
+
+**What was rejected and why.**
+
+- **A single `UI_CHAT_MAX = 256` list shared by both channels** — lets WhatsApp history starve SMS slots and vice versa, and does not match Eliyahu's real usage (>256 WA chats + ongoing SMS volume).
+- **Deleting the LRU chat on overflow (or silently capping)** — destroys messages; violates the two-tier durability contract.
+- **A single packed spill blob file** — would force a second index format and diverge from the `dp_stream` side-object pattern Phase 6 media will reuse.
+- **Keeping 256 chats + deferred body spill** — the header cannot change after the format freezes, and body spill is load-bearing for SMS 3-part concatenation, which depends on the partition + flag byte being frozen.
+
+**Cost to reverse.** A `chats.idx` layout change (147,456 B, partitioned) is an SD-side archive.idx + header-format migration; the side-object spill requires re-implementing spill for text and media; the flag byte is a permanent header change once Phase 4 lands.
+
+**Timing.** This lands BEFORE the Phase 4 format freeze — which is why it is cheap. After the freeze, all four rulings become schema migrations.
+
+## 35. Proving the NOTIF-1 badge without a second WhatsApp account — the sanctioned route is the in-process relay seam plus a rendered frame (Dec 2026, §4 messaging leg)
+
+Spec §4 requires NOTIF-1: an incoming message badges its chat row, moves it to the top of the list, and lights the status-bar dot. Proving that *end-to-end over the network* needs a second WhatsApp account to send from. There is none on this machine: both WAHA instances (`:3000` "default" and `:3002` "relay") are logged into the **same** account — the relay's own — so every message either one sends is `fromMe:true`. `model/sync.c` badges only on `ev->fresh && !ev->mine`, so a self-sent message can never produce an unread badge; this was confirmed empirically twice (two self-sent probes, both `fromMe`, neither yielding an unread badge). Nor can a fake inbound frame be injected: `relay_server.py` / `relay_core.py` have no inject/test/debug path, and `_handle_device_frame()` accepts only `send`, `group_set`, and `read`.
+
+**What was chosen, and why.** The requirement is proven through the **real relay frame path** without the network: the host test `test_notif_relay_badge_proof()` feeds genuine relay JSON frames (`hello` → LIVE, two chats, an incoming `msg` with `F:1,o:0`) through `tr_relay_feed()` — the same entry point the device's websocket feed calls — and drains them with `r_poll()` into `sync_apply()` (exactly what `ui_shell_run_iteration()` does on the device). It then asserts through the **real widget tree**: `ui_list_row_badge()`, `model_chat_index_by_id()`, `model_chats_unread_total_live()`, `hal_notify_log_count()`, `ui_shell_screen()`. The fixture orders Alpha before Bravo so Bravo's move to index 0 is a genuine reorder, not an append. Two rendered frames (LVGL's own draw buffer → PPM, gated behind `DP_NOTIF_SHOT_DIR` so `just check` stays clean and allocation-free) are the visual evidence: the badged list with the status dot lit, and the same list after the chat is opened with the badge and dot cleared. `r_start()` opens no socket, so the test needs no network and leaves no state behind.
+
+**What was rejected and why.**
+- **A live WAHA send as the proof** — impossible without a second account (single account ⇒ every message is `fromMe` ⇒ never badges). An infrastructure limit, not a code gap.
+- **Raw-WebSocket `msg` injection into the relay** — the relay has no inject/test path, and the device-frame handler accepts only `send`/`group_set`/`read`.
+
+**Cost to reverse.** None — this is a test route, not a product decision. A future leg that has a second WhatsApp account can add a network-level proof alongside this one; the in-process proof stays as the fast, dependency-free gate.
+
+## 36. The UI-1 mode-readout slot is 70 px — measured chrome-font widths beat the diagnosed 64–66 px band (Dec 2026, messaging leg)
+
+`docs/pending-fixes-2026-12-02.md` §1 diagnosed the clipped status-bar readout ("En/T9" → "En/T")
+and recommended widening the label to 64–66 px, with 4 px of headroom before the ringer glyph slot
+at `SB_SOUND_X = 162`. Measured instead of estimated (`lv_text_get_size`, chrome font, 320 px):
+`En/T9` and `עב/T9` = 56 px, `En/123` and `עב/123` = 68 px, `En/ABC` and `עב/ABC` = **70 px**. The
+diagnosed band cannot hold the longest readout, and a 70 px slot at the old x = 92 lands exactly on
+the ringer slot — the headroom the diagnosis assumed does not exist.
+
+**What was chosen, and why.** Widen the slot to `UI_SB_MODE_W = 70` (a named constant in
+`ui_shell.h` that the `_Static_assert`, the runtime build warning and the test all read) and move
+the label left to `SB_TRANSPORT_X + 24 = 82`, shrinking the transport label's box 30 → 24 so a live
+backend name can never reach the readout. NOTIF-4's unseen dot loses the 16 px gap it lived in and
+is pinned off the ringer (`SB_DOT_X = SB_SOUND_X - SB_DOT_S`), not off the readout box, so it cannot
+ride the widening. The right cluster (ringer, battery, %, clock) keeps its shipped x; nothing else
+moves. `test_shell_mode_readout_fits` proves all six lang/mode combinations measure inside the slot.
+
+**What was rejected and why.**
+- **The diagnosed 64–66 px slot** — too narrow by 4 px for `En/ABC`; it would clip the worst case,
+  which is the defect being fixed.
+- **A smaller font for the readout (chrome_s / Silkscreen 13)** — would fit, but the status bar's
+  other text is chrome 16; a mixed-size bar reads as a rendering bug, and the slot is free once the
+  transport box shrinks.
+- **Shorter readout text (e.g. dropping the mode suffix)** — the readout exists to say the typing
+  state; abbreviating it trades the defect for a new one.
+- **Moving the right cluster right** — buys 4 px at the cost of churning every right-aligned widget
+  and the battery/clock goldens for no product gain.
+
+**Cost to reverse.** The slot is one constant and one x offset; reverting means re-measuring and
+re-pinning the dot. The 142 regenerated goldens move only in the status-bar band (and, for 19
+frames, the compose/field content — that is T9-1, not this).
+
+## 37. Phase 4 — KERNEL & STREAM closed: a dynamic arena, a byte ack, WAL-before-staging, a 16-chat hot tail, a demotion ring, and a UI that allocates nothing (6/12, closing leg)
+
+Phase 4 landed in `5c595d52 → c66ca907` (15 commits: F4 contract + kernel + shell wiring, F3 two-tier
+storage + 1 MB page cache + stream API, F5a identity/directory, F5b the paged store, F5c the Visible
+Degradation Contract, F7 the import tool + load harness). §34 records the four *design* rulings Eliyahu
+made before the freeze; this entry records what the legs actually had to choose while building it, and
+what it costs to undo. Exit evidence: `docs/audits/phase4-exit-evidence-2026-12-04.md`.
+
+**What was chosen, and why.**
+
+- **The 2 MB arena and the 32 KB SRAM pool are taken at first launch, not declared static.** The roadmap
+  asks for `static DP_BIG_BSS uint8_t g_app_arena[2 * 1024 * 1024]`. At `5c595d52` that overruns
+  `psram_static_bss_max_bytes` (3,407,872 B) by **208,836 B** — `.ext_ram.bss` was 1,519,556 B and F5's
+  757,888 B reclamation had not landed yet — and a static `g_app_sram[32768]` overruns the **9,748 B**
+  of internal-SRAM headroom by ~23 KB. Both regions are therefore taken from `dp_mem_budget`'s tracked
+  allocator at first launch (`dp_psram_alloc(DP_MEM_SUBSYS_APP, 2 MB)`, `dp_sram_alloc(..., 32 KB)`,
+  `kernel/dp_kernel.c:308,316`): identical contracts, charged to the liveness ceilings instead of the
+  static ceiling, and never a silent breach of Rule 3. After F5's reclamation landed the device still
+  has `psram_free = 5,138,404 B` at boot, so nothing is lost by the indirection.
+- **`dp_msg_rec_t` is 340 B packed with the ack as a full BYTE, not the roadmap's `ack:1`.** The local
+  ack scale runs to 254 (`UI_MSG_ACK_LOCAL`) and 255 (`UI_MSG_ACK_FAILED`) — `test_msg_rec_freeze`
+  asserts both values survive the record as-is. A 1-bit field cannot carry a scale whose whole point is
+  the top two codes, and the record is CRC'd over bytes 0..335, so a bitfield would have needed a second
+  lossless channel for the same information. The deviation is called out in the test, not hidden.
+- **WAL before staging.** Every append is journalled to the circular `/flash/wal.log` (128 × 512 B =
+  64 KB, RAM-mirrored) *before* it lands in a staging page, and boot replay restores `msg_seq`s,
+  dedups against SD pages only, and skips torn slots by CRC rather than guessing. The alternative —
+  stage first, journal on seal — makes a power cut lose a whole 12-record page; this order loses at most
+  the record being written, and `test_msg_store_5k` walks all 5,000 records back after a raw reboot.
+- **A 16-chat hot tail, not 576.** `/flash/tail_<uid8>.dat` mirrors the newest 12 messages of the **16
+  most recently active chats** (`DP_MSG_STAGE_SLOTS = 16`, 64 KB total, correct eviction for the 17th).
+  Mirroring every chat would cost 2.3 MB of the 5.31 MB littlefs area for a case that never happens;
+  16 is the working set the UI actually pages through, and Rule D4 falls back to it cleanly.
+- **A detached 4-entry eviction ring for F7's eviction loss.** `g_evict[4]` (`DP_BIG_BSS`,
+  budget-checked) holds pages detached at eviction time and is drained by `flush_pass` step 2b; ring-full
+  falls back to the CLAIMED protocol — the append refuses `EBUSY` and the worker retries. Never drop,
+  never fabricate. See "the two bugs" below.
+- **Body spill is per-message side objects, not a blob.** `/sdcard/wa/body_<uid8>_<seq>.txt`, one per
+  spilled message, header-indicated by `DP_MSG_FLAG_BODY_SPILL` + `media_size_bytes`; SD absent degrades
+  to the inline prefix plus an explicit `[…truncated]` marker. §34 R3 owns the reasoning; the build kept
+  it (queue of 32, `DP_MSG_SPILL_MAX` 1024, `ENOROOM` above it rather than a silent cut).
+- **The UI keeps zero app allocations.** Every F5c widget is built once and rebound in place, styles
+  pre-populated at build time, static text via `lv_label_set_text_static`, no spinner, no
+  `lv_obj_create/delete` churn. `test_f5c_skeleton_in_place` asserts `dp_mem_frame_allocs_app() == 0`
+  across the whole LOADING→resolved transition, and PROFILE 1 asserts `steady_app_allocs=0` at the
+  scene ceiling. This is what keeps the 92 zero-ceiling scenes at zero.
+
+**What was rejected and why.**
+
+- **Static arenas today.** Overruns both ceilings by the numbers above (208,836 B PSRAM, ~23 KB SRAM).
+  It may become correct later — see cost to reverse.
+- **A packed 1-bit ack.** Cannot represent 254/255; would need a parallel lossless channel and would
+  freeze a lossy format.
+- **A single global stage buffer.** The store stages 16 chats at once; one shared buffer would serialise
+  every chat's appends behind one page and make the eviction loss (below) unfixable, because a second
+  chat's staging would have to overwrite the first's partial page. 16 slots cost 131,520 B on PSRAM.
+- **Blocking reads in the window API.** `msg_store_acquire_window()` never blocks: a cold page posts a
+  fetch and the window reports `DP_WIN_LOADING` with whatever is resident. A blocking variant would put
+  SDMMC latency on the UI thread — exactly the stall the F5c contract and the sim-clock gate exist to
+  prevent (`peak_ui_stall_us=0` in all 151 scenes).
+
+**The two store bugs F7 found, and how they were fixed.** The load harness earned its place immediately:
+
+1. **Eviction loss.** An evicted chat's partial last page was folded into the slot's own seal buffer and
+   the slot freed immediately, so the next `init` wiped the queued seal before the worker saw it: **84 of
+   100 backfill chats' last pages silently lost.** Fixed by the detached eviction ring above — the page
+   leaves the slot's ownership at eviction time and is flushed from the ring, and a slot with a seal still
+   queued stays CLAIMED (`flush_pass` step 3 refuses to free it while `seal_state != SEAL_FREE`).
+2. **Page clobber.** Re-staging an evicted chat whose partial last page was already on the SD built a
+   zeroed active buffer, so the next seal destroyed records on the card (seq 49/50 clobbered by 51).
+   Fixed by having `stage_ensure` pre-load the tail page — except during WAL replay, where pre-loading let
+   id-dedup skip records without advancing `next_seq` (that is what the 5k reboot test caught). The
+   harness now carries a permanent guard for it: append seq 52..61 to force a re-seal, then assert 49/50
+   are still there.
+
+**Cost to reverse.**
+
+- **The record format is frozen.** `dp_msg_rec_t` at 340 B with a byte ack, 12 per 4 KB page, CRC over
+  0..335 — changing it is a migration of every `chat_<uid8>.dat` on the card **plus** `chats.idx`
+  (147,456 B) and `archive.idx`. Phase 5's multi-select and reply depend on `(chat_uid_t, msg_seq)` being
+  stable across that migration.
+- **The arena being dynamic means a static arena is not free later.** Converting to
+  `static DP_BIG_BSS g_app_arena[2 MB]` requires re-proving `psram_static_bss_max_bytes` after F5's
+  757,888 B reclamation *and* re-running `budget-check` in the same commit (Rule 3), plus the internal-SRAM
+  pool question separately — 9,748 B of headroom does not grow by itself.
+- **The WAL slot size (512 B) and the 16-chat tail width** are both on-disk/flash-layout constants; either
+  is a migration of `wal.log` and the `tail_*.dat` set, not just a `#define`.
+- **The eviction ring's depth (4)** is a throughput knob, not a format: deepening it costs 4 KB per entry
+  in PSRAM and needs no migration.
+
+**Phase 4 commit range:** `5c595d52` (F4 contract headers + kernel build boundary + HAL drain seam) →
+`c66ca907` (F7 import tool + 4-profile load harness, two store bugs fixed). Gate: `just check` rc=0 —
+test-host 3784/0, ASan 3401/0, harness 60/0 standalone and in-suite with identical metrics, goldens
+151/151 AE=0, budget SRAM +15,420 B / PSRAM +566,980 B / stack max +400 B, QEMU boot PASS, relay 74/74.

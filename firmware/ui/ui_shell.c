@@ -27,9 +27,13 @@
 
 #include "hal/hal_display.h"
 #include "hal/hal_input.h"
+#include "hal/hal_storage.h"   /* F5c: the [!SD] badge reads SD presence   */
+#include "kernel/dp_app.h"   /* the app kernel (F4): hooks + the tick      */
+#include "model/dp_page_cache.h"  /* F5c: the page-cache violation callback */
 #include "model/dp_mem_render_window.h"  /* the render window (the gate) */
 #include "model/contacts.h"   /* a shortcut that calls reads the book (#23)    */
 #include "model/call_log.h"    /* the call history (#46)                             */
+#include "model/clock.h"      /* the phone's time: epoch + TZ + local formatting    */
 #include "model/messages.h"   /* ui_msg_set_clock: a frozen run stamps the seed */
 #include "model/settings.h"   /* the ringer glyph (#24) */
 #include "model/store.h"
@@ -42,6 +46,7 @@
 #include "ui_fieldlab.h"
 #include "ui_flavourtext.h"
 #include "font_pixelify.h"
+#include "font_baked.h"
 #include "ui_keymap.h"
 #include "ui_menu.h"
 #include "ui_pages.h"
@@ -60,12 +65,14 @@
 #include "ui_sidebar.h"
 #include "ui_settings.h"
 #include "ui_storage.h"
+#include "ui_wifi.h"
 #include "ui_messaging_settings.h"
 #include "ui_messaging_about.h"
 #include "ui_messaging_groups.h"
 #include "ui_messaging_calls.h"
 #include "ui_shortcuts.h"
 #include "ui_shell.h"
+#include "ui_status_bar.h"
 #include "ui_text.h"
 #include "ui_compose.h"
 #include "ui_theme.h"
@@ -119,6 +126,7 @@ static lv_font_t *f_icon_s;    /* Font Awesome solid, small (carets)     */
  * status bar and the lock screen, so golden frames can never disagree. */
 #define CLOCK_SEED_TIME "20:36"
 #define CLOCK_SEED_DATE "Thu 26 Nov"
+#define CLOCK_SEED_DATE "Thu 26 Nov"
 
 static bool clock_frozen = false;   /* harness: never tick (see set_clock_freeze) */
 static ui_theme_id_t g_startup_theme = UI_THEME_DARK;  /* harness: --theme */
@@ -126,7 +134,6 @@ static bool g_startup_theme_set = false;
 
 static lv_obj_t *scr_root;      /* the persistent root screen (the frame)  */
 static lv_obj_t *content_area;  /* swaps screens; the frame around it is fixed */
-static lv_obj_t *lbl_clock;
 
 /* Screen stack. HOME is the base: END returns here from anywhere, and a
  * second END on it locks. The deepest real path today is HOME > MENU >
@@ -160,144 +167,57 @@ static char req_stub_title[64] = "";
 /* Style helpers                                                       */
 /* ------------------------------------------------------------------ */
 
-static lv_obj_t *make_label(lv_obj_t *parent, const char *text, lv_font_t *font,
-                            lv_color_t color, int x, int y, int w)
-{
-    lv_obj_t *lbl = lv_label_create(parent);
-    lv_label_set_text(lbl, text);
-    lv_obj_set_style_text_font(lbl, font, 0);
-    lv_obj_set_style_text_color(lbl, color, 0);
-    lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_pos(lbl, x, y);
-    lv_obj_set_width(lbl, w);
-    return lbl;
-}
-
-/* The mode readout's text: "<lang>/<mode>" of the phone's typing state,
- * read straight off the model — never off a field, which no page has to
- * be open to. */
-static void mode_readout_str(char *buf, size_t n)
-{
-    const model_settings_t *s = model_settings();
-    const char *lang = (s && s->keyboard_lang == MODEL_KB_HEBREW) ? "עב" : "En";
-    const char *mode = (s && s->keyboard_mode == MODEL_KBM_ABC) ? "ABC"
-                       : (s && s->keyboard_mode == MODEL_KBM_123) ? "123"
-                                                                   : "T9";
-    snprintf(buf, n, "%s/%s", lang, mode);
-}
-
 /* ------------------------------------------------------------------ */
-/* Status bar (pinned top)                                             */
+/* Status bar (modular, table-driven — see ui_status_bar.c)            */
 /* ------------------------------------------------------------------ */
 
-/* Every label the frame paints, so the appearance pass can restyle it.
- * SB_LABELS_MAX is the worst case: signal, "4G", transport, mode readout,
- * battery icon, battery value, ringer glyph, clock (issue #35 item 4 — the
- * array was 5 with 6 writes; #45 adds the mode readout). */
-#define SB_LABELS_MAX 8
-static lv_obj_t *sb_lbl[SB_LABELS_MAX];
-static int       sb_n;
-/* The ringer glyph (#24): its text follows the model's sound mode, polled
- * once per iteration (the sheet is not the status bar's owner). */
-static lv_obj_t *lbl_sound;
-static uint8_t   sb_sound = 0xFF;   /* last painted mode (0xFF: none yet) */
+/* F5c's quota-violation toast: one transient bottom banner + a one-shot
+ * hide timer, both built once at init. The violation handlers only RECORD
+ * (a static buffer + a flag — safe inside the refusing alloc, no LVGL);
+ * the iteration turns the record into the close + the toast. */
+static lv_obj_t  *toast_lbl;
+static char       toast_buf[72];
+static lv_timer_t *toast_timer;
+static char       g_quota_msg[72];      /* "<App> closed: memory limit"   */
+static bool       g_quota_seen = false; /* a violation has been recorded  */
+static bool       g_quota_pending = false; /* close+toast owed to the iter */
+static bool       g_quota_close = false; /* the owed close targets g_quota_app */
+static dp_app_id_t g_quota_app = DP_APP_SYSTEM;
 
-/* The mode readout (#45): the phone's "<lang>/<mode>" in the status bar.
- * The source of truth is the MODEL — no page has to be open for it to be
- * right. */
-static char sb_mode_buf[24];
-static lv_obj_t *lbl_mode;
-static void mode_readout_str(char *buf, size_t n);
-
-/* Status-bar geometry, derived from the panel width (issue #35 item 6: the
- * x positions were 320-px literals). The right cluster is laid out from the
- * right edge inward, so the clock never runs off a narrower panel and the
- * battery value/icon stay attached to it. At the default 320 px these
- * resolve to exactly the shipped positions (254 / 210 / 186). */
-#define SB_EDGE      6    /* gap from the panel edge               */
-#define SB_CLOCK_W   60   /* "HH:MM" right-aligned in this slot     */
-#define SB_BATT_W    40   /* "100%"                                 */
-#define SB_ICON_W    22   /* battery icon                           */
-#define SB_CLOCK_X   (PANEL_W - SB_EDGE - SB_CLOCK_W)
-#define SB_BATT_X    (SB_CLOCK_X - 4 - SB_BATT_W)
-#define SB_ICON_X    (SB_BATT_X - 2 - SB_ICON_W)
-/* The transport name sits just right of the "4G" label (26 + 30). */
-#define SB_TRANSPORT_X 58
-/* The ringer glyph (#24), just left of the battery icon. It is drawn in all
- * three modes — a muted phone must say so from the bar, not only from the
- * sheet. The slot is reserved at every mode so nothing shifts. */
-#define SB_SOUND_W    18
-#define SB_SOUND_X    (SB_ICON_X - 6 - SB_SOUND_W)
-/* #45 mode readout: its right edge (SB_TRANSPORT_X + 34 + 54 = 146 at 320 px)
- * must stay left of the ringer glyph's slot. Geometry is a runtime value, so
- * the static pin is against the documented 320-px baseline identity
- * (SB_SOUND_X = 320 - 6 - 60 - 4 - 40 - 2 - 22 - 6 - 18 = 162; 16 px of
- * headroom). The runtime build_status_bar check warns on narrower panels. */
-_Static_assert(SB_TRANSPORT_X + 34 + 54 < 162,
-               "mode readout: right edge must stay left of the ringer glyph (SB_SOUND_X = 162 at 320 px)");
-
-/* The live transport's short name ("" draws nothing — the fixture leaves
- * every golden frame untouched). */
-static char g_transport[8] = "";
+/* F5c's burst coalescing: while the transport queue is deep, the redraw a
+ * drain triggers is owed once, and paid at most every 250 ms (4 Hz). */
+static bool     g_redraw_pending = false;
+static uint32_t g_last_redraw_ms = 0;
+#define DP_BURST_QUEUE_DEPTH 4    /* > this = a flood                     */
+#define DP_BURST_DRAIN_MAX   8    /* events per tick while flooding       */
+#define DP_BURST_REDRAW_MS   250  /* 4 Hz redraw ceiling                  */
 
 void ui_shell_set_transport(const char *name)
 {
-    snprintf(g_transport, sizeof g_transport, "%s", name ? name : "");
+    ui_status_bar_set_transport(name);
 }
 
 static void build_status_bar(lv_obj_t *parent)
 {
-    sb_n = 0;
-    /* Icons and text are separate labels: the icon font has no ASCII, the text
-     * font has no Font Awesome glyphs. */
-    sb_lbl[sb_n++] = make_label(parent, I_SIGNAL, f_icon, C_TEXT, 6, 3, 18);
-    sb_lbl[sb_n++] = make_label(parent, "4G", f_chrome, C_TEXT, 26, 5, 30);
-    if (g_transport[0]) {
-        /* A real backend is live: say so in the free gap before the battery
-         * icon. The fixture (the default) sets no name and draws nothing. */
-        sb_lbl[sb_n++] = make_label(parent, g_transport, f_chrome, C_TEXT,
-                                    SB_TRANSPORT_X, 5, 30);
-    }
-    /* The mode readout (#45): "<lang>/<mode>" of the phone's typing state,
-     * readout only, pinned to the free gap right of the transport slot.
-     * Headroom at 320 px: x = SB_TRANSPORT_X + 34 (92) + 54 = 146 < the
-     * ringer glyph's slot (SB_SOUND_X = 162) — 16 px. Nothing else moves:
-     * signal, 4G, transport, ringer, battery, battery % and clock all keep
-     * their shipped x. Geometry is a runtime value (§15), so the 200–240 px
-     * small geometries are warned at build and fit by the clip, not resized. */
-    mode_readout_str(sb_mode_buf, sizeof sb_mode_buf);
-    lbl_mode = make_label(parent, sb_mode_buf, f_chrome, C_TEXT,
-                          SB_TRANSPORT_X + 34, 5, 54);
-    if (SB_TRANSPORT_X + 34 + 54 >= SB_SOUND_X - 2) {
-        fprintf(stderr,
-                "ui_shell: status bar too narrow for the mode readout (%d px used of %d)\n",
-                SB_TRANSPORT_X + 34 + 54, SB_SOUND_X);
-    }
-    sb_lbl[sb_n++] = lbl_mode;
+    /* The bar is born with the model's answer, not a hardcoded time: on a
+     * device with no epoch that is the sentinel, so nothing bogus can flash
+     * before the first tick. Frozen harness runs keep the deterministic
+     * seed (see ui_shell_clock_seed). */
+    char seed[16], seed_date[24];
+    ui_shell_clock_seed(seed, sizeof seed, seed_date, sizeof seed_date);
+    ui_status_bar_build(parent, PANEL_W, STATUS_H, seed);
+}
 
-    sb_lbl[sb_n++] = make_label(parent, I_BATTERY, f_icon, C_TEXT,
-                                SB_ICON_X, 4, SB_ICON_W);
-    /* The ringer state (#24). ui_quick owns the glyph mapping: one place
-     * decides what "no sound" looks like. */
-    lbl_sound = make_label(parent, ui_quick_ringer_icon(), f_icon_s, C_TEXT,
-                           SB_SOUND_X, 6, SB_SOUND_W);
-    sb_lbl[sb_n++] = lbl_sound;
-    sb_sound = model_settings()->sound;
-    /* One battery value, two readers: here and HOME's widget row. */
-    static char batt[8];
-    snprintf(batt, sizeof batt, "%d%%", ui_shell_battery_pct());
-    sb_lbl[sb_n++] = make_label(parent, batt, f_chrome, C_TEXT,
-                                SB_BATT_X, 5, SB_BATT_W);
-    lbl_clock = make_label(parent, CLOCK_SEED_TIME, f_chrome, C_TEXT,
-                           SB_CLOCK_X, 5, SB_CLOCK_W);
-    sb_lbl[sb_n++] = lbl_clock;
-    lv_obj_set_style_text_align(lbl_clock, LV_TEXT_ALIGN_RIGHT, 0);
-
-    /* The array must have held every one of them (issue #35 item 4: with a
-     * live transport this wrote sb_lbl[5] and bumped sb_n to 6 on a 5-slot
-     * array — a silent DRAM write past the end, invisible to the desktop
-     * build because the fixture sets no transport name). */
-    LV_ASSERT(sb_n <= SB_LABELS_MAX);
+void ui_shell_clock_seed(char *time_buf, size_t time_cap,
+                         char *date_buf, size_t date_cap)
+{
+    if (clock_frozen) {
+        snprintf(time_buf, time_cap, "%s", CLOCK_SEED_TIME);
+        snprintf(date_buf, date_cap, "%s", CLOCK_SEED_DATE);
+        return;
+    }
+    model_clock_local_string(time_buf, time_cap);
+    model_clock_date_string(date_buf, date_cap);
 }
 
 static void clock_tick_cb(lv_timer_t *timer)
@@ -306,20 +226,23 @@ static void clock_tick_cb(lv_timer_t *timer)
     if (clock_frozen) {
         return;   /* harness run: the seeded time stands still */
     }
-    struct tm tm_now;
-    ui_port_now(&tm_now);      /* the port owns the wall clock (ui_port.h) */
-    char buf[8];
-    strftime(buf, sizeof buf, "%H:%M", &tm_now);
-    /* Leg 35: only re-set the clock when the text changes — lv_label_set_text
-     * reallocates its buffer every call. */
-    const char * cur = lv_label_get_text(lbl_clock);
-    if (!cur || strcmp(cur, buf) != 0) {
-        lv_label_set_text(lbl_clock, buf);
-    }
+    /* MSG-7: bounded PENDING lifetime — a send stuck PENDING past the
+     * timeout flips to FAILED here, on the shell's own 1 s tick. No-op
+     * until the transport has taken the store (sync_pending_sweep). */
+    sync_pending_sweep();
+    /* The clock is the model's (model/clock.h): the epoch it holds — SNTP on
+     * the device, the wall clock in the simulator, a persisted seed at boot —
+     * formatted in the chosen timezone. Before the first-ever sync it renders
+     * the sentinel, never a bogus date. The device's clock task drives the
+     * model's persist tick (model_clock_tick) once a second; the TZ row's
+     * debounced write rides the page's own idle timer. */
+    char buf[16];
+    model_clock_local_string(buf, sizeof buf);
+    ui_status_bar_set_clock(buf);
     /* The lock screen and HOME share the live date (ui_leaf.c / ui_home.c
      * own their labels). */
-    char dbuf[16];
-    strftime(dbuf, sizeof dbuf, "%a %d %b", &tm_now);
+    char dbuf[24];
+    model_clock_date_string(dbuf, sizeof dbuf);
     ui_leaf_set_lock_time(buf, dbuf);
     ui_home_set_date(dbuf);
 }
@@ -453,6 +376,10 @@ static void do_lock(void)
     stack_top = 0;
     screen_stack[0] = UI_SCREEN_LOCK;
     ui_shell_show_screen(UI_SCREEN_LOCK);
+    /* F5b flush discipline: the screen lock is the immediate-flush
+     * trigger — whatever is staged in RAM goes to durable storage on
+     * the next worker pass (never on this thread). */
+    msg_store_flush_request();
 }
 
 static void unlock_home(void)
@@ -468,12 +395,123 @@ static bool is_locked(void)
     return screen_stack[stack_top] == UI_SCREEN_LOCK;
 }
 
+/* ---- app kernel hooks (F4) ------------------------------------------
+ *
+ * What the kernel asks of its environment. The panel-handover half is the
+ * shell's: get_screen() reports where the stack really is, and
+ * restore_screen() puts a screen back the same way a direct screen request
+ * does (HOME as the base, the target on top) so the stack and the display
+ * never disagree after an exclusive-mode exit. display_drain stays NULL:
+ * the kernel's default (hal_display_flush_wait) is the same thing. */
+static int kernel_get_screen(void)
+{
+    return (int)screen_stack[stack_top];
+}
+
+static void kernel_restore_screen(int screen)
+{
+    ui_screen_id_t want = (ui_screen_id_t)screen;
+    if (want == UI_SCREEN_HOME) {
+        stack_top = 0;
+        screen_stack[0] = UI_SCREEN_HOME;
+    } else {
+        screen_stack[0] = UI_SCREEN_HOME;
+        screen_stack[1] = want;
+        stack_top = 1;
+    }
+    ui_shell_show_screen(want);
+}
+
+/* ------------------------------------------------------------------ */
+/* F5c: quota-overrun honesty.                                          */
+/*                                                                     */
+/* Two refusal paths name an app that overran its memory limit: the      */
+/* kernel's arena/SRAM quotas (the quota_violation hook) and the page    */
+/* cache's per-app cap (the violation callback). Both run INSIDE the     */
+/* refusing alloc, so the handlers only RECORD — a static buffer and a   */
+/* flag, no LVGL, no allocation. The iteration then turns the record     */
+/* into the visible outcome it owes the user: close the app (kernel      */
+/* path) and toast "<App> closed: memory limit".                        */
+/* ------------------------------------------------------------------ */
+
+static void note_quota_violation(const char *name)
+{
+    snprintf(g_quota_msg, sizeof g_quota_msg, "%s closed: memory limit",
+             name && name[0] ? name : "App");
+    g_quota_seen = true;
+    g_quota_pending = true;
+}
+
+/* The kernel's arena/SRAM refusal hook: the app that overran is closed. */
+static void on_quota_violation(dp_app_id_t id)
+{
+    note_quota_violation(dp_app_name(id));
+    g_quota_app = id;
+    g_quota_close = true;
+}
+
+/* S6/M29(b): the page cache's cap refusal. The refusing "app" here is a
+ * MODEL-layer store (DP_MSG_STORE_APP), not a kernel app with a manifest:
+ * dp_kernel_close() on it would free nothing, and the store would
+ * immediately re-acquire and re-violate — so closing is meaningless and
+ * g_quota_close stays false. The honest outcome is the degraded read: the
+ * refused fetch reports LOADING and the conversation shows its skeleton.
+ * The recorded message must say THAT — never the kernel path's "<App>
+ * closed: memory limit" while nothing closes (claim and behaviour must
+ * agree). */
+static void on_page_violation(uint8_t app, const char *name)
+{
+    (void)app;
+    snprintf(g_quota_msg, sizeof g_quota_msg,
+             "%s: memory limit — some history unavailable",
+             name && name[0] ? name : "App");
+    g_quota_seen = true;
+    g_quota_pending = true;
+    g_quota_close = false;
+}
+
+/* The toast: one transient bottom banner. Static text + a flag flip — no
+ * allocation, safe at any point after init. The one-shot timer hides it. */
+static void toast_hide_cb(lv_timer_t *t)
+{
+    if (toast_lbl) {
+        lv_obj_add_flag(toast_lbl, LV_OBJ_FLAG_HIDDEN);
+    }
+    /* S6/M29(a): one-shot — pause after hiding so the dead timer cannot
+     * re-fire; the next ui_shell_toast() re-arms it (reset + resume). */
+    lv_timer_pause(t);
+}
+
+void ui_shell_toast(const char *msg)
+{
+    if (!toast_lbl || !msg) {
+        return;
+    }
+    snprintf(toast_buf, sizeof toast_buf, "%s", msg);
+    lv_label_set_text_static(toast_lbl, toast_buf);
+    lv_obj_clear_flag(toast_lbl, LV_OBJ_FLAG_HIDDEN);
+    if (toast_timer) {
+        lv_timer_reset(toast_timer);
+        /* S6/M29(a): reset alone does NOT re-arm a one-shot — the timer
+         * is created PAUSED and the hide callback pauses it again, so
+         * without the resume a second toast would never hide. */
+        lv_timer_resume(toast_timer);
+    }
+}
+
+static const dp_kernel_hooks_t g_kernel_hooks = {
+    .display_drain  = NULL,
+    .get_screen     = kernel_get_screen,
+    .restore_screen = kernel_restore_screen,
+    .quota_violation = on_quota_violation,
+};
+
 /* One slot per screen id: the built root object. The boot self-check
  * keeps the table and the screen set in lockstep. */
 static lv_obj_t    *page_roots[UI_PAGE_COUNT];
 
 /* page_roots is indexed by the screen id — the one identity. */
-_Static_assert(UI_SCREEN_FLAVOUR_TEXT + 1 == UI_SCREEN_COUNT, "one registry row per screen");
+_Static_assert(UI_SCREEN_WIFI_PASS + 1 == UI_SCREEN_COUNT, "one registry row per screen");
 
 /* Forward decls: the input entry point (the soft-key bar re-enters it) and
  * the leaf-page openers, all defined further down. */
@@ -689,12 +727,21 @@ static const keymap_t *strip_page_keymap(void)
 
 /* The takeover condition: the page's keymap binds shoulder_l = ACT_DELETE
  * and shoulder_r = ACT_GO_BACK. Every other page keeps #43's typing halves
- * exactly as they are today. */
+ * exactly as they are today.
+ *
+ * Leg 1 (chat D-pad nav): the conversation page owns the compose row in
+ * BOTH focus modes. TYPE keys the field (SHOULDER-L = DELETE); NAV walks
+ * the selection (SHOULDER-L = OPTIONS) — but the strip itself, and above
+ * all its centre send/voice cap (#45), belongs to the page, not to the
+ * mode: a voice note must stay one tap away while the user browses. */
 static bool strip_takeover(void)
 {
     const keymap_t *km = strip_page_keymap();
-    return km && km->shoulder_l == ACT_DELETE
-              && km->shoulder_r == ACT_GO_BACK;
+    if (!km) {
+        return false;
+    }
+    return (km->shoulder_l == ACT_DELETE && km->shoulder_r == ACT_GO_BACK)
+        || km == ui_chatview_keymap();
 }
 
 /* HEADERS face at the cap's own size (defined with the font accessors). */
@@ -834,9 +881,16 @@ static void show_chat_strip(void)
     }
 
     /* The field's live mode is the phone's mode: persist it, the same call
-     * #43's strip makes (the setter no-ops when unchanged). */
-    if (g_typing_field) {
-        ui_field_mode_t m = ui_field_mode(g_typing_field);
+     * #43's strip makes (the setter no-ops when unchanged). Leg 1: in NAV
+     * no field is focused, but the conversation page still owns the compose
+     * row — its field's mode is the phone's mode there too, or the sticky
+     * mode (#44) would go unrecorded for as long as the user browses. */
+    ui_field_t *mode_src = g_typing_field;
+    if (!mode_src && strip_page_keymap() == ui_chatview_keymap()) {
+        mode_src = ui_compose_field();
+    }
+    if (mode_src) {
+        ui_field_mode_t m = ui_field_mode(mode_src);
         if (m == UI_FIELD_MODE_ABC || m == UI_FIELD_MODE_T9 || m == UI_FIELD_MODE_123) {
             model_settings_set_keyboard_mode(m == UI_FIELD_MODE_ABC ? MODEL_KBM_ABC
                                              : m == UI_FIELD_MODE_123 ? MODEL_KBM_123
@@ -1080,6 +1134,10 @@ const ui_page_t *ui_pages[UI_PAGE_COUNT] = {
     [UI_SCREEN_WALLPAPER]     = &ui_page_wallpaper,
     /* Settings > Display > Flavour text (stage 2): the draft editor. */
     [UI_SCREEN_FLAVOUR_TEXT]  = &ui_page_flavour,
+    /* Settings > Wi-Fi: the scan list, and the password entry for the
+     * network its row selected. */
+    [UI_SCREEN_WIFI]          = &ui_page_wifi,
+    [UI_SCREEN_WIFI_PASS]     = &ui_page_wifipass,
 };
 
 /* The table's length is the screen set: one row per screen, nothing else. */
@@ -1289,6 +1347,13 @@ static void sidebar_execute(int idx)
         ui_mainmenu_select_cat(MAINMENU_CAT_SETTINGS);
         sync_strip();
         return;
+    case OPT_ACTION_CMD:                /* Leg 3: an in-place command — the
+                                         * page's own callback (the chat
+                                         * view's reply/forward/expand) */
+        if (o->fn) {
+            o->fn();
+        }
+        break;                          /* the tail closes the sidebar */
     }
     ui_sidebar_close();   /* in-place action (view toggle): close after */
     wp_timer_sync();
@@ -1349,6 +1414,10 @@ static void fit_frame_to(const ui_page_t *pg)
     }
 }
 
+#ifdef ESP_PLATFORM
+static bool g_chatlist_dirty = false;
+#endif
+
 void ui_shell_show_screen(ui_screen_id_t id)
 {
     /* Screens are not fields: the typing strip belongs to a page's own
@@ -1376,6 +1445,12 @@ void ui_shell_show_screen(ui_screen_id_t id)
     if (pg && !page_roots[pg->screen]) {
         build_page(pg);
     }
+#ifdef ESP_PLATFORM
+    if (id == UI_SCREEN_CHATLIST && g_chatlist_dirty) {
+        g_chatlist_dirty = false;
+        ui_messaging_refresh();
+    }
+#endif
 
     /* Hide every page root, show the one for `id` — a loop over the page
      * registry (spec §16.3), not a switch. A screen with no row shows
@@ -1617,9 +1692,52 @@ static void on_key(hal_key_t key)
  * exercising the missing-asset fallback path. Never set on the device. */
 static bool g_test_font_fail = false;
 
+/* Mutable shallow copies of const baked descriptors (font_baked.h):
+ * chain_fallbacks() writes `fallback` on the returned lv_font_t, so we never
+ * mutate flash rodata and never allocate on the heap. */
+#define BAKED_COPY_MAX 16
+static struct {
+    const lv_font_t *src;
+    lv_font_t        copy;
+} g_baked_copies[BAKED_COPY_MAX];
+static int g_baked_copy_n = 0;
+
+static lv_font_t *baked_copy_for(const char *name, int px)
+{
+    const lv_font_t *src = ui_baked_font_find(name, px);
+    if (!src) return NULL;
+    for (int i = 0; i < g_baked_copy_n; i++) {
+        if (g_baked_copies[i].src == src) {
+            return &g_baked_copies[i].copy;
+        }
+    }
+    if (g_baked_copy_n >= BAKED_COPY_MAX) return NULL;
+    int i = g_baked_copy_n++;
+    g_baked_copies[i].src  = src;
+    g_baked_copies[i].copy = *src;
+    return &g_baked_copies[i].copy;
+}
+
+static bool is_baked_copy(const lv_font_t *f)
+{
+    for (int i = 0; i < g_baked_copy_n; i++) {
+        if (&g_baked_copies[i].copy == f) return true;
+    }
+    return false;
+}
+
 static lv_font_t *load_font(const char *name, int px, const lv_font_t *fallback)
 {
-    lv_font_t *f = g_test_font_fail ? NULL : ui_port_font(name, px);
+    if (g_test_font_fail) {
+        printf("ui_shell: font %s (%d px) missing, using built-in fallback\n",
+               name, px);
+        return (lv_font_t *)fallback;
+    }
+    lv_font_t *baked = baked_copy_for(name, px);
+    if (baked) {
+        return baked;
+    }
+    lv_font_t *f = ui_port_font(name, px);
     if (!f) {
         printf("ui_shell: font %s (%d px) missing, using built-in fallback\n",
                name, px);
@@ -1653,7 +1771,10 @@ static lv_font_t *fallback_face(int px, bool emoji)
     }
     int i = g_fb_n++;
     g_fb[i].px = px;
-    g_fb[i].hebrew = ui_port_font(UI_FONT_HEBREW_FILE, px);
+    g_fb[i].hebrew = baked_copy_for(UI_FONT_HEBREW_FILE, px);
+    if (!g_fb[i].hebrew) {
+        g_fb[i].hebrew = ui_port_font(UI_FONT_HEBREW_FILE, px);
+    }
     g_fb[i].emoji  = ui_port_font(UI_FONT_EMOJI_FILE, px);
     if (!g_fb[i].hebrew && !g_fb[i].emoji) {
         printf("ui_shell: no fallback faces at %d px\n", px);
@@ -1668,8 +1789,8 @@ static int font_fallback_live(void)
 {
     int n = 0;
     for (int i = 0; i < g_fb_n; i++) {
-        if (g_fb[i].hebrew) n++;
-        if (g_fb[i].emoji)  n++;
+        if (g_fb[i].hebrew && !is_baked_copy(g_fb[i].hebrew)) n++;
+        if (g_fb[i].emoji  && !is_baked_copy(g_fb[i].emoji))  n++;
     }
     return n;
 }
@@ -1830,11 +1951,15 @@ static lv_font_t *role_face(ui_font_role_t role, uint8_t face, uint8_t px)
     }
 
     /* Only heap-loaded TTF faces may enter the LRU cache. Anything else —
-     * the baked Pixelify descriptor (shared .rodata-adjacent bitmaps) or the
-     * Montserrat fallback load_font() returns when the TTF is missing — lives
-     * in static memory and must never reach font_cache_evict(), which calls
+     * baked bitmap descriptors (shared .rodata bitmaps) or the Montserrat
+     * fallback load_font() returns when the TTF is missing — lives in static
+     * memory and must never reach font_cache_evict(), which calls
      * lv_tiny_ttf_destroy() on it (audit B2). */
-    bool heap_face = (f != &body_m_copy && f != (const lv_font_t *)role_builtin(role));
+    bool heap_face = (f != &body_m_copy && !is_baked_copy(f) &&
+                      f != (const lv_font_t *)role_builtin(role));
+    if (is_baked_copy(f)) {
+        chain_fallbacks(f, role_builtin(role), px);
+    }
     if (!heap_face) {
         return f;
     }
@@ -1996,6 +2121,10 @@ int ui_shell_init(void)
     /* Chrome + icons are FIXED faces (furniture, not text): they are not in
      * the three adjustable roles. */
     f_chrome   = load_font("Silkscreen-Regular.ttf", UI_FONT_CHROME_PX, &lv_font_montserrat_14);
+    /* Chain Hebrew/emoji fallbacks onto f_chrome so the status-bar mode
+     * readout ("עב/T9") renders Hebrew glyphs cleanly on glass. Shares the
+     * existing UI_FONT_CHROME_PX fallback entry already loaded by softkey_face(). */
+    chain_fallbacks(f_chrome, &lv_font_montserrat_14, UI_FONT_CHROME_PX);
     f_chrome_s = load_font("Silkscreen-Regular.ttf", UI_FONT_CHROME_S_PX, &lv_font_montserrat_12);
     f_icon     = load_font("FA-Solid.ttf", UI_FONT_ICON_PX, &lv_font_montserrat_16);
     f_icon_l   = load_font("FA-Solid.ttf", UI_FONT_ICON_L_PX, &lv_font_montserrat_20);
@@ -2083,7 +2212,40 @@ int ui_shell_init(void)
      * panel, both bars included, and nothing draws over it. */
     ui_quick_build(root);
 
+    /* F5c's quota toast: built above even the quick sheet — a memory-limit
+     * close must be seen wherever the user is. One styled label, hidden;
+     * the one-shot timer hides it 2.5 s after the last toast. */
+    toast_lbl = lv_label_create(root);
+    lv_obj_set_style_bg_color(toast_lbl, C_SURFACE, 0);
+    lv_obj_set_style_bg_opa(toast_lbl, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(toast_lbl, 6, 0);
+    lv_obj_set_style_border_width(toast_lbl, 1, 0);
+    lv_obj_set_style_border_color(toast_lbl, C_BORDER, 0);
+    lv_obj_set_style_pad_all(toast_lbl, 8, 0);
+    lv_obj_set_style_text_font(toast_lbl, f_body_m, 0);
+    lv_obj_set_style_text_color(toast_lbl, C_TEXT, 0);
+    lv_label_set_long_mode(toast_lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(toast_lbl, PANEL_W - 40);
+    lv_obj_set_style_text_align(toast_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(toast_lbl, LV_ALIGN_BOTTOM_MID, 0, -12);
+    lv_label_set_text_static(toast_lbl, "");
+    lv_obj_add_flag(toast_lbl, LV_OBJ_FLAG_HIDDEN);
+    toast_timer = lv_timer_create(toast_hide_cb, 2500, NULL);
+    lv_timer_pause(toast_timer);
+
     lv_timer_create(clock_tick_cb, 1000, NULL);
+
+    /* The app kernel (F4): up before the first frame, so the first tick can
+     * deliver I/O completions and an exclusive-mode launch is never late.
+     * Idempotent; the hooks let the kernel hand a screen back on exit. */
+    if (dp_kernel_init() != 0) {
+        printf("ui_shell: app kernel failed to init\n");
+        return -1;
+    }
+    dp_kernel_set_hooks(&g_kernel_hooks);
+    /* F5c: the page cache's cap refusals name their app through the same
+     * record-and-defer path as the kernel's arena/SRAM quotas. */
+    dp_page_cache_set_violation_cb(on_page_violation);
 
     ui_shell_show_screen(UI_SCREEN_HOME);
     return 0;
@@ -2098,9 +2260,7 @@ static void restyle_frame(void)
 {
     lv_obj_set_style_bg_color(scr_root, C_GROUND, 0);
     lv_obj_set_style_bg_color(content_area, C_GROUND, 0);
-    for (int i = 0; i < sb_n; i++) {
-        lv_obj_set_style_text_color(sb_lbl[i], C_TEXT, 0);
-    }
+    ui_status_bar_restyle();
     if (sk_bar) {
         lv_obj_set_style_bg_color(sk_bar, C_GROUND, 0);
         for (int i = 0; i < 3; i++) {
@@ -2243,6 +2403,12 @@ void ui_shell_request_stub(const char *title)
     ui_port_unlock();
 }
 
+#ifdef ESP_PLATFORM
+extern uint64_t dp_perf_us(void);
+extern void dp_perf_report(uint32_t in_us, uint32_t drain_us, uint32_t refr_us,
+                           uint32_t lvgl_us, int screen_id);
+#endif
+
 void ui_shell_run_iteration(void)
 {
     /* Architectural guardrail: LVGL is not thread-safe. If anything but the
@@ -2287,39 +2453,121 @@ void ui_shell_run_iteration(void)
         end_armed = false;   /* a direct screen request resets the state */
     }
 
-    ui_input_poll();
-
-    /* The status bar's ringer glyph (#24) follows the model. Polled here
-     * because the bar must not know who changed the mode — today the sheet,
-     * tomorrow a long press or a profile. */
-    if (lbl_sound && sb_sound != model_settings()->sound) {
-        sb_sound = model_settings()->sound;
-        lv_label_set_text_static(lbl_sound, ui_quick_ringer_icon());
+    /* Input routing (F4): in exclusive mode the kernel owns hal_input_poll()
+     * — keys go straight to the app and HAL_KEY_END is trapped there to force
+     * the exit — so the chrome's key path stands down. Chrome mode keeps the
+     * normal drain. Either way the kernel tick runs: it delivers I/O
+     * completions and never allocates, so the 92 zero-ceiling scenes stay at
+     * zero app allocations. */
+#ifdef ESP_PLATFORM
+    uint64_t perf_t0 = dp_perf_us();
+#endif
+    if (!dp_kernel_exclusive_active()) {
+        ui_input_poll();
     }
+    dp_kernel_tick();
 
-    /* The mode readout (#45) follows the model, like the ringer glyph: the
-     * bar must not know who changed it — the field, the # key, a restore at
-     * boot. Compare and set only on change (leg 35's rule: no steady-state
-     * allocation). */
-    mode_readout_str(sb_mode_buf, sizeof sb_mode_buf);
-    if (lbl_mode && strcmp(lv_label_get_text(lbl_mode), sb_mode_buf) != 0) {
-        lv_label_set_text_static(lbl_mode, sb_mode_buf);
+    /* Status bar: dynamic change-only poll (mode, Wi-Fi, SD, unread, ringer,
+     * battery) — zero steady-state allocations. */
+    ui_status_bar_poll();
+#ifdef ESP_PLATFORM
+    uint64_t perf_t1 = dp_perf_us();
+#endif
+
+    /* F5c: a recorded memory-limit violation becomes its visible outcome
+     * here — outside the refusing alloc, on the UI thread. Close the app
+     * (the kernel arena/SRAM path) and toast "<App> closed: memory
+     * limit". The page-cache path toasts without a close. */
+    if (g_quota_pending) {
+        g_quota_pending = false;
+        if (g_quota_close) {
+            dp_kernel_close(g_quota_app);
+        }
+        ui_shell_toast(g_quota_msg);
     }
 
     /* Drain the transport seam (spec §9): events land in a queue the
      * implementation owns; this tight loop is the pump. sync_apply is the
      * only writer of the live store, and it never blocks — a dead backend
-     * simply stops producing. */
+     * simply stops producing.
+     *
+     * F5c burst handling: a queue deeper than DP_BURST_QUEUE_DEPTH means a
+     * flood. This tick's pump then takes at most DP_BURST_DRAIN_MAX events
+     * (< 100 µs target — it cannot monopolise the UI thread), and the
+     * redraw the drain owes is coalesced to 4 Hz. The queue's remainder
+     * drains on following ticks; a coalesced refresh always reads the
+     * store's CURRENT state, so nothing is lost but the per-event rebuild.
+     * Not a flood ⇒ the pump drains everything and refreshes at once,
+     * exactly as before. */
+    bool burst = tr_queue_depth() > DP_BURST_QUEUE_DEPTH;
     tr_event_t ev;
-    while (tr_poll(&ev, 1) > 0) {
+    int drained = 0;
+    for (;;) {
+        /* The cap is checked BEFORE the dequeue: a flood leaves its
+         * remainder in the queue for the next tick. Polling first and
+         * breaking after would drop the event just dequeued — a flood
+         * must throttle the drain rate, never lose a message. */
+        if (burst && drained >= DP_BURST_DRAIN_MAX) {
+            break;
+        }
+        if (tr_poll(&ev, 1) <= 0) {
+            break;   /* queue empty */
+        }
+        /* S6/M29(c): the transport's poll pulls the waiting SOCKET
+         * frames into the queue before dequeuing one (r_host_poll ->
+         * tr_relay_feed), so a session's depth can cross the flood gate
+         * only AFTER the first poll — a burst checked before polling
+         * would drain its first tick uncapped. Re-evaluate after every
+         * poll, but STICKY: once a flood is seen the cap holds for the
+         * whole tick (recomputing from the shrinking depth would flip
+         * burst back off mid-drain and release the cap). */
+        if (tr_queue_depth() > DP_BURST_QUEUE_DEPTH) {
+            burst = true;
+        }
         sync_apply(&ev);
+        drained++;
+#ifdef ESP_PLATFORM
+        /* Real SPI flash/SD I/O can take 50+ ms per event: stop draining after
+         * 12 ms so a sync burst never freezes the UI loop for a full second. */
+        if ((dp_perf_us() - perf_t1) >= 12000) {
+            break;
+        }
+#endif
     }
+#ifdef ESP_PLATFORM
+    uint64_t perf_t1b = dp_perf_us();
+#endif
     if (sync_take_dirty()) {
+        g_redraw_pending = true;
+    }
+#ifdef ESP_PLATFORM
+    /* On real hardware, ui_messaging_refresh() for 100+ chats takes ~270 ms.
+     * Coalesce steady sync redraws to 750 ms, and never rebuild the hidden
+     * chat list while another screen (Home, Menu, Conv) is on top — mark it
+     * dirty and refresh once when entering UI_SCREEN_CHATLIST. */
+    bool redraw_due = (g_last_redraw_ms == 0) ||
+                      ((lv_tick_get() - g_last_redraw_ms) >= 750);
+#else
+    bool redraw_due = !burst ||
+                      ((lv_tick_get() - g_last_redraw_ms) >= DP_BURST_REDRAW_MS);
+#endif
+    if (g_redraw_pending && redraw_due) {
+        g_redraw_pending = false;
+        g_last_redraw_ms = lv_tick_get();
         /* The store changed under the running UI: refresh the pages that
          * render it. The conversation page only re-reads while it is the
          * screen on top — opening a chat loads it anyway, and rebuilding a
          * hidden page on every event would churn the heap for nothing. */
+#ifdef ESP_PLATFORM
+        if (screen_stack[stack_top] == UI_SCREEN_CHATLIST) {
+            g_chatlist_dirty = false;
+            ui_messaging_refresh();
+        } else {
+            g_chatlist_dirty = true;
+        }
+#else
         ui_messaging_refresh();
+#endif
         if (screen_stack[stack_top] == UI_SCREEN_CONV) {
             ui_chatview_refresh();
         }
@@ -2332,7 +2580,18 @@ void ui_shell_run_iteration(void)
      * book all app-side churn as render. The draw itself is bracketed by
      * ui_shell_refr_cb (the display's refr timer), so each frame contains
      * exactly one bracketed render window — no more, no less. */
+#ifdef ESP_PLATFORM
+    uint64_t perf_t2 = dp_perf_us();
+#endif
     lv_timer_handler();
+#ifdef ESP_PLATFORM
+    uint64_t perf_t3 = dp_perf_us();
+    dp_perf_report((uint32_t)(perf_t1 - perf_t0),
+                   (uint32_t)(perf_t1b - perf_t1),
+                   (uint32_t)(perf_t2 - perf_t1b),
+                   (uint32_t)(perf_t3 - perf_t2),
+                   (int)screen_stack[stack_top]);
+#endif
 }
 
 int ui_shell_battery_pct(void)
@@ -2403,7 +2662,7 @@ void ui_shell_test_font_fail(bool fail)
 /* #45 — the mode readout's current text, as the status-bar label holds it. */
 const char *ui_shell_test_mode_readout(void)
 {
-    return lbl_mode ? lv_label_get_text(lbl_mode) : NULL;
+    return ui_status_bar_test_mode_readout();
 }
 
 /* The centre cap of the takeover strip (NULL before the bar is built):
@@ -2426,4 +2685,55 @@ const char *ui_shell_test_centre_cap(void)
         return NULL;
     }
     return lv_label_get_text(sk_lbl[1]);
+}
+
+/* ---- F5c test seams — observation only, no mutation of the model ---- */
+
+/* The last recorded quota violation: copies "<App> closed: memory limit"
+ * into buf and returns whether any violation has been recorded since the
+ * last clear. The refusal already named the app; this is the shell's
+ * record of turning that refusal into the visible outcome. */
+bool ui_shell_test_quota_violation(char *buf, size_t n)
+{
+    if (buf && n) {
+        snprintf(buf, n, "%s", g_quota_msg);
+    }
+    return g_quota_seen;
+}
+
+void ui_shell_test_clear_quota_violation(void)
+{
+    g_quota_msg[0] = '\0';
+    g_quota_seen = false;
+    g_quota_pending = false;
+    g_quota_close = false;
+    g_quota_app = DP_APP_SYSTEM;
+}
+
+/* The toast's current text, or NULL when it is hidden. Lets a test assert
+ * the exact "<App> closed: memory limit" banner after a violation is
+ * processed by an iteration. */
+const char *ui_shell_test_toast(void)
+{
+    if (!toast_lbl || lv_obj_has_flag(toast_lbl, LV_OBJ_FLAG_HIDDEN)) {
+        return NULL;
+    }
+    return lv_label_get_text(toast_lbl);
+}
+
+/* Whether the [!SD] badge is on screen (SD absent + an iteration ran). */
+bool ui_shell_test_sd_badge_shown(void)
+{
+    return ui_status_bar_test_sd_badge_shown();
+}
+
+/* Re-install the shell's kernel + page-cache hooks. dp_kernel_init() clears
+ * the hook table, and the test runner re-inits the kernel between suites; a
+ * test that drives a quota violation after that point needs the shell's
+ * recorder back in place. Production never calls this (ui_shell_init does the
+ * same two lines once, at boot). */
+void ui_shell_test_install_hooks(void)
+{
+    dp_kernel_set_hooks(&g_kernel_hooks);
+    dp_page_cache_set_violation_cb(on_page_violation);
 }

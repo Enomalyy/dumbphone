@@ -30,6 +30,7 @@
 #define I_HEART      u8"\uF004"   /* heart (FAVORITES)    */
 #define I_TH         u8"\uF00A"   /* th-large (grid view) */
 #define I_LOCK       u8"\uF023"   /* lock (lock screen)   */
+#define I_ARROW_DOWN u8"\uF063"   /* arrow-down (NOTIF-3's "N new" pin) */
 /* Appearance rows (Settings > Display / Font). Named here like every other
  * glyph so a page never carries a bare codepoint. */
 #define I_PALETTE    u8"\uF53F"   /* palette (appearance) */

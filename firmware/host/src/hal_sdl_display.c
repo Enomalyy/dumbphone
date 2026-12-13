@@ -264,6 +264,14 @@ const void *hal_display_framebuffer(void)
     return frame;
 }
 
+int hal_display_flush_wait(void)
+{
+    /* The SDL backend presents synchronously under gfx_lock — there is no
+     * async DMA to drain (F4's exclusive-panel entry calls this anyway, so
+     * the contract holds on every target). */
+    return 0;
+}
+
 /* ---- desktop-only ------------------------------------------------- */
 
 void hal_display_set_scale(float scale)

@@ -41,6 +41,14 @@ int tr_poll(tr_event_t *out, int max)
     return g_ops->poll(out, max);
 }
 
+int tr_queue_depth(void)
+{
+    if (!g_ops || !g_ops->depth) {
+        return 0;   /* an implementation without the seam reports nothing */
+    }
+    return g_ops->depth();
+}
+
 int tr_send(const char *chat_id, const char *text, char *out_id, size_t n)
 {
     if (!g_ops || !g_ops->send) {

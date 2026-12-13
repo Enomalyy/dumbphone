@@ -102,6 +102,29 @@ SYNTHETIC_JIDS = {
     "972508123456@s.whatsapp.net",
     "9725081234567@c.us",
     "972501234567-1612345678@g.us",
+    # F7 load-harness / WAHA-import fixture placeholders (all obviously
+    # fake: zero-padded sequences built for the paged-store tests)
+    "9725000001@c.us",
+    "9725000002@c.us",
+    "9725000003@c.us",
+    "9725000004@c.us",
+    "120363000000000001@g.us",
+    "120363000000000002@g.us",
+    "97251000000@c.us",
+    "97251000001@c.us",
+    # canonical-chat-key tests: the lid space and a reserved default domain
+    "9@lid",
+    "9@example.com",
+    # M25(c) JID-space-flip fixture: the WAHA server reports this chat in
+    # s.whatsapp.net space and the relay must emit it as 123@c.us (device
+    # space). 123 is obviously not a real phone number; the composite
+    # WAHA ids (false_123@s.whatsapp.net_J1/J2) clear via this JID segment.
+    "123@s.whatsapp.net",
+    # Relay/loopback + UI fixtures: single- and double-digit local parts and
+    # the canonical 555 fiction — obviously fake, zero chance of a real JID
+    "2@c.us",
+    "99@c.us",
+    "15551234@c.us",
 }
 
 SYNTHETIC_PHONES = {
@@ -114,6 +137,8 @@ SYNTHETIC_PHONES = {
     "972508123456",
     "9725081234567",
     "15551234567",
+    # F7 SMS-fixture placeholder (the 3-part Hebrew thread's sender)
+    "972541112233",
     # Mock static contacts in firmware/model/contacts.c
     "0521234567",
     "0549876543",

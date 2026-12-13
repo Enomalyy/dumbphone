@@ -79,3 +79,10 @@ int hal_display_blit_area(const void *pixels, uint16_t x, uint16_t y,
     }
     return 0;
 }
+
+int hal_display_flush_wait(void)
+{
+    /* The test backend stages every blit through the bounce buffer
+     * synchronously — nothing is ever in flight (F4 drain contract). */
+    return 0;
+}

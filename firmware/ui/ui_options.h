@@ -27,6 +27,7 @@ typedef enum {
     OPT_ACTION_PAGE = 0,       /* open `target` (a ui_screen_id_t)    */
     OPT_ACTION_MAIN_MENU,      /* go to the main menu                 */
     OPT_ACTION_SETTINGS_CAT,   /* main menu -> its SETTINGS category  */
+    OPT_ACTION_CMD,            /* Leg 3: run the entry's `fn` in place */
 } opt_action_t;
 
 /* One row of the options sidebar. `label` must fit one line in the
@@ -38,6 +39,9 @@ typedef struct {
     ui_screen_id_t target;   /* for OPT_ACTION_PAGE (UI_SCREEN_NONE: inert) */
     const char   *stub_title; /* for OPT_ACTION_PAGE: open a stub titled this
                                * instead of a page (a not-yet-existing page) */
+    void (*fn)(void);        /* for OPT_ACTION_CMD (Leg 3): the page's own
+                              * entry point — the sidebar closes first,
+                              * then the callback runs on the page below  */
 } opt_entry_t;
 
 /* One accessor per page — the page registry (ui_pages.h) points each row's
@@ -62,6 +66,8 @@ const opt_entry_t *ui_opts_lock(int *n);
 const opt_entry_t *ui_opts_conv(int *n);
 const opt_entry_t *ui_opts_field(int *n);
 const opt_entry_t *ui_opts_flavourtext(int *n);
+const opt_entry_t *ui_opts_wifi(int *n);
+const opt_entry_t *ui_opts_wifipass(int *n);
 
 #ifdef __cplusplus
 }

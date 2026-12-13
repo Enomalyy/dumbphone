@@ -46,6 +46,12 @@ static size_t  s_tx_off = 0;
 /* Fragmented text reassembly. */
 static uint8_t s_reassembly[16384];
 static size_t  s_reassembly_len = 0;
+/* N26(c) (S7c): true while a fragmented message is open — same rules as
+ * the POSIX backend (orphan CONT / mid-fragment TEXT = protocol error).
+ * The browser reassembles fragments before delivering a message event, so
+ * a conforming page never feeds these frames; the parser enforces the same
+ * contract anyway so the "identical to the POSIX backend" claim holds. */
+static int     s_frag_active = 0;
 
 /* Per-frame scratch (one frame at a time). */
 static uint8_t s_scratch[16384];
@@ -58,6 +64,7 @@ static void ws_web_reset_rx(void)
     s_rx_len = 0;
     s_rx_off = 0;
     s_reassembly_len = 0;
+    s_frag_active = 0;
 }
 
 static void ws_web_reset_tx(void)
@@ -205,7 +212,13 @@ int hal_ws_poll_frame(char *out, size_t cap, int *out_len)
         }
 
         if (op == 0x0) {
-            /* continuation */
+            /* Continuation — N26(c): an orphan CONT (no open message)
+             * is a protocol error, as in the POSIX backend. N26(a): a
+             * zero-length final CONT completes the message. */
+            if (!s_frag_active) {
+                s_state = HAL_WS_ERROR;
+                return -1;
+            }
             if (s_reassembly_len + n > sizeof s_reassembly) {
                 s_state = HAL_WS_ERROR;
                 return -1;
@@ -213,14 +226,42 @@ int hal_ws_poll_frame(char *out, size_t cap, int *out_len)
             memcpy(s_reassembly + s_reassembly_len, src, n);
             s_reassembly_len += n;
             s_rx_off += payload_total;
-            continue;
+            if (!fin) {
+                continue;
+            }
+            size_t total = s_reassembly_len;
+            s_reassembly_len = 0;
+            s_frag_active = 0;
+            if (total == 0 || total >= cap) {
+                /* Empty message: not emitted (hal_ws.h). Too big: drop,
+                 * report "not ready" (this backend's oversized rule).
+                 * >= cap so out[total] = '\0' never writes past the
+                 * caller's buffer — the M28(c) rule, as in POSIX. */
+                continue;
+            }
+            memcpy(out, s_reassembly, total);
+            out[total] = '\0';
+            if (out_len) {
+                *out_len = (int)total;
+            }
+            return 1;
         }
 
         /* TEXT */
         s_rx_off += payload_total;
-        if (fin && s_reassembly_len == 0) {
-            if (n > cap) {
-                /* Too big: drop and report "not ready". */
+        if (s_frag_active) {
+            /* N26(c): a new data frame mid-fragment is a protocol error. */
+            s_state = HAL_WS_ERROR;
+            return -1;
+        }
+        if (fin) {
+            if (n == 0) {
+                continue;   /* empty message: not emitted (hal_ws.h) */
+            }
+            if (n >= cap) {
+                /* Too big: drop and report "not ready". >= cap so
+                 * out[n] = '\0' never writes past the caller's buffer
+                 * (the M28(c) rule, as in POSIX). */
                 return 0;
             }
             memcpy(out, src, n);
@@ -231,32 +272,14 @@ int hal_ws_poll_frame(char *out, size_t cap, int *out_len)
             return 1;
         }
 
-        if (fin) {
-            size_t total = s_reassembly_len + n;
-            if (total > cap) {
-                s_reassembly_len = 0;
-                return 0;
-            }
-            if (s_reassembly_len > 0) {
-                memcpy(out, s_reassembly, s_reassembly_len);
-                memcpy(out + s_reassembly_len, src, n);
-            } else {
-                memcpy(out, src, n);
-            }
-            out[total] = '\0';
-            if (out_len) {
-                *out_len = (int)total;
-            }
-            s_reassembly_len = 0;
-            return 1;
-        }
-
-        if (s_reassembly_len + n > sizeof s_reassembly) {
+        /* fin == 0: the first fragment of a new message. */
+        if (n > sizeof s_reassembly) {
             s_state = HAL_WS_ERROR;
             return -1;
         }
-        memcpy(s_reassembly + s_reassembly_len, src, n);
-        s_reassembly_len += n;
+        memcpy(s_reassembly, src, n);
+        s_reassembly_len = n;
+        s_frag_active = 1;
         continue;
     }
 }
@@ -309,6 +332,13 @@ void hal_ws_web_push_rx(const char *data, size_t len)
 }
 
 EMSCRIPTEN_KEEPALIVE
+int hal_ws_send_ping(void)
+{
+    /* No socket in the page: the page owns the WS and applies the mask
+     * (and the keepalive) — this is a no-op. */
+    return 0;
+}
+
 int hal_ws_web_pop_tx(char *out, size_t cap)
 {
     if (!out || cap < 1 || s_tx_off >= s_tx_len) {

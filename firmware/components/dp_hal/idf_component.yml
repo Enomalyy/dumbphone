@@ -1,0 +1,8 @@
+# dp_hal's own managed dependencies (Phase 4, F3): the littlefs VFS wrapper
+# for the DP_TIER_FLASH backend. The SDMMC driver and fatfs are IDF components
+# (REQUIRES in CMakeLists.txt); littlefs is not shipped with IDF. This is the
+# component the IDF's own storage/littlefs example uses (joltwallet/littlefs,
+# the continuation of espressif's esp_littlefs); the component registers as
+# `littlefs` and its header is esp_littlefs.h.
+dependencies:
+  joltwallet/littlefs: "^1.21"

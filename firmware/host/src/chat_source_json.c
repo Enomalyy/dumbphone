@@ -232,10 +232,15 @@ static int load_file(const char *path, char **out)
     return 0;
 }
 
+/* The side channel's buffers (chat_json_full_body): re-filled per chat. */
+static char s_full[UI_MSG_MAX_PER_CHAT][DP_MSG_SPILL_MAX + 1];
+static int s_full_n;
+
 /* One message object: {mine, day, time "HH:MM", ack, from, text}.
  * Missing fields keep their zero values (an undated message sorts to the
  * top of the chat; a missing ack is PENDING). */
-static void parse_message(const char *p, const char *e, ui_message_t *m)
+static void parse_message(const char *p, const char *e, ui_message_t *m,
+                          int idx)
 {
     memset(m, 0, sizeof *m);
     parse_bool_span(p, e, "mine", &m->mine);
@@ -253,8 +258,21 @@ static void parse_message(const char *p, const char *e, ui_message_t *m)
         sscanf(tbuf, "%d:%d", &hh, &mm);
     }
     parse_string_span(p, e, "from", m->from, sizeof m->from);
-    parse_string_span(p, e, "text", m->body, sizeof m->body);
+    /* Eli 10/12: the FULL text goes to the side buffer first (the record's
+     * 256 B body is a display copy only — the store must receive what the
+     * file really says, or expansion has nothing to expand). */
+    parse_string_span(p, e, "text", s_full[idx], sizeof s_full[idx]);
+    snprintf(m->body, sizeof m->body, "%s", s_full[idx]);
     m->ts = ui_msg_ts_from_local(day, hh, mm);
+}
+
+int chat_json_full_body(int idx, char *out, size_t cap)
+{
+    if (!out || cap == 0 || idx < 0 || idx >= s_full_n) {
+        return 0;
+    }
+    snprintf(out, cap, "%s", s_full[idx]);
+    return (int)strlen(out);
 }
 
 /* The optional per-chat "messages" array inside [p, e) -> the local array. */
@@ -265,6 +283,7 @@ static int parse_messages(const char *p, const char *e, ui_message_t *msgs)
         return 0;
     }
     arr++;
+    s_full_n = 0;
     int n = 0;
     const char *q = arr;
     while (n < UI_MSG_MAX_PER_CHAT) {
@@ -279,7 +298,8 @@ static int parse_messages(const char *p, const char *e, ui_message_t *msgs)
         if (!mend || mend > e) {
             break;
         }
-        parse_message(q, mend, &msgs[n]);
+        parse_message(q, mend, &msgs[n], n);
+        s_full_n = n + 1;   /* the side channel tracks the records parsed */
         n++;
         q = mend + 1;
         if (*q == ',') {
@@ -391,14 +411,18 @@ void ui_chat_source_set_path(const char *path)
     g_explicit_path = path;
 }
 
-/* The direct-apply callback: straight into the model store. */
+/* The direct-apply callback: straight into the model store. A fixture row
+ * never enters the directory (F5a); it carries a SYNTHETIC uid derived from
+ * its position, which is what its ring is keyed by and what the conversation
+ * page opens it with. */
 static void apply_direct(int idx, const ui_chat_t *chat, bool sms,
                          const ui_message_t *msgs, int n_msgs, void *ud)
 {
     ui_chat_list_t *out = ud;
     memcpy(&out->chats[idx], chat, sizeof *chat);
-    model_chat_set_sms(idx, sms);
-    model_messages_set(idx, msgs, n_msgs);
+    out->chats[idx].uid = chat_uid_synthetic(idx);
+    out->chats[idx].sms = sms;
+    model_messages_set(out->chats[idx].uid, msgs, n_msgs);
     out->count = idx + 1;
 }
 
@@ -409,7 +433,6 @@ int ui_chat_source_load(ui_chat_list_t *out)
     }
     memset(out, 0, sizeof *out);
     model_messages_reset();   /* a fresh load owns the message store too */
-    model_chats_reset_sms();  /* ...and the per-chat transport flags       */
     return chat_json_replay(g_explicit_path, apply_direct, out,
                             &out->archived_count);
 }

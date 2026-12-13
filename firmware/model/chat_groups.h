@@ -110,10 +110,11 @@ uint8_t model_group_mask(const char *chat_id);
  * always points at the same group after a hello arrives. */
 void model_groups_seed_names(const char **names, int n);
 
-/* The group of chat `idx` of `list`. `live_index` says the list IS the live
- * store's snapshot, so an index is also its live index and model_chat_id()
- * names it; for any other source (the JSON fixture) the name is the key. */
-int model_group_of_chat(const ui_chat_list_t *list, bool live_index, int idx);
+/* The group of chat row `idx` of `list`. The row's STABLE uid (F5a) names
+ * the chat when it is in the directory (a live chat); a JSON-fixture row
+ * carries a synthesized uid that the directory does not know, so model_chat_id
+ * answers "" and the name is the key — the same rule the strip uses. */
+int model_group_of_chat(const ui_chat_list_t *list, int idx);
 
 /* ---- the strip ------------------------------------------------------ */
 
@@ -124,7 +125,7 @@ int model_group_of_chat(const ui_chat_list_t *list, bool live_index, int idx);
  * Returns the cell count; never 0 — a missing source still gets the
  * catch-all, so the page keeps its honest empty state under a real cell.
  * Counts and unread are resolved here so the UI never recounts. */
-int model_groups_strip(const ui_chat_list_t *list, bool live_index,
+int model_groups_strip(const ui_chat_list_t *list,
                        model_strip_cell_t *cells, int max);
 
 /* Is a chat with group index `group_of_chat` in `cell`? The catch-all holds

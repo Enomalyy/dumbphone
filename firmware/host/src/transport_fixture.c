@@ -20,6 +20,7 @@
 
 #include "host/include/chat_source_json.h"
 #include "model/sync.h"
+#include "model/store.h"
 #include "model/transport.h"
 
 #define FIX_Q_MAX 1024   /* 32 chats * (1 + 24) events, rounded up */
@@ -72,7 +73,12 @@ static void on_chat(int idx, const ui_chat_t *chat, bool sms,
         snprintf(ev.msg_id, sizeof ev.msg_id, "fx%d-%d", idx, j);
         snprintf(ev.name, sizeof ev.name, "%s", chat->name);
         snprintf(ev.from, sizeof ev.from, "%s", msgs[j].from);
-        snprintf(ev.body, sizeof ev.body, "%s", msgs[j].body);
+        /* Eli 10/12: the event carries the file's FULL text — the record's
+         * 256 B body is a display copy; feeding it to the store is what
+         * starved expansion (the same silent cut the relay side had). */
+        if (!chat_json_full_body(j, ev.body, sizeof ev.body)) {
+            snprintf(ev.body, sizeof ev.body, "%s", msgs[j].body);
+        }
         ev.ts = msgs[j].ts;
         ev.mine = msgs[j].mine;
         ev.ack = msgs[j].ack;
@@ -82,10 +88,12 @@ static void on_chat(int idx, const ui_chat_t *chat, bool sms,
 
 static void fixture_start(const tr_config_t *cfg)
 {
-    /* A fresh session owns a fresh store: the replay is the whole history. */
+    /* A fresh session owns a fresh store: the replay is the whole history.
+     * The journal belongs to the live device: the fixture replays invented
+     * chats, and they must never reach the user journal (offline.log). */
+    store_set_journaling(false);
     model_chats_live_reset();
     model_messages_reset();
-    model_chats_reset_sms();
     sync_reset();
     g_head = g_tail = g_n = 0;
 
@@ -132,6 +140,12 @@ static int fixture_poll(tr_event_t *out, int max)
         out++;
     }
     return got;
+}
+
+/* F5c's burst gate: the queue's honest depth. */
+static int fixture_depth(void)
+{
+    return g_n;
 }
 
 static int fixture_send(const char *chat_id, const char *text,
@@ -183,6 +197,7 @@ const tr_ops_t tr_fixture_ops = {
     .start     = fixture_start,
     .stop      = fixture_stop,
     .poll      = fixture_poll,
+    .depth     = fixture_depth,
     .send      = fixture_send,
     .mark_read = fixture_mark_read,
     .status    = fixture_status,

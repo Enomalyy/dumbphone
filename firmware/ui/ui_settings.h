@@ -38,6 +38,7 @@ extern "C" {
 /* The SETTINGS tree's rows, in order. */
 typedef enum {
     SETTING_DISPLAY = 0,      /* sub-page: appearance           */
+    SETTING_WIFI,             /* sub-page: scan + join a network */
     SETTING_CALL_PREF,        /* prefer WhatsApp | standard     */
     SETTING_SHORTCUTS,        /* sub-page: arrows + T9 1..9 (#23) */
     SETTING_STORAGE,          /* sub-page: flash + SD device model (#50) */
@@ -52,6 +53,7 @@ typedef enum {
     DISPLAY_MENU_STYLE,       /* CAROUSEL | GRID                */
     DISPLAY_SOFTKEYS,         /* SHOWN | HIDDEN                 */
     DISPLAY_BRIGHTNESS,       /* backlight 100 | 75 | 50 | 25 %  */
+    DISPLAY_TIMEZONE,         /* the region ring (model/clock.h), stroked §14.14-style */
     DISPLAY_WALLPAPER,        /* NONE | the six #54 designs (ARABIAN NIGHTS .. BATTLESTATION) */
     DISPLAY_ANIMATION,        /* ON | OFF (#31)                   */
     DISPLAY_FLAVOUR,          /* the key-affordance line (edit page) */

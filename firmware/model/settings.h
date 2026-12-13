@@ -107,13 +107,53 @@ typedef struct {
     uint8_t px;
 } model_font_pref_t;
 
-/** The backlight ladder (issue #21): percent values the Display → Brightness
- * row cycles through, brightest first. The S3 drives LEDC on DP_PIN_BL; the
- * host stores the number so a readback sees it. Kept here, in the model, so
- * the setter can reject anything off the ladder and the UI and the tests
- * share one definition. */
-#define MODEL_SETTINGS_BRIGHTNESS_N 4
-extern const uint8_t MODEL_SETTINGS_BRIGHTNESS[MODEL_SETTINGS_BRIGHTNESS_N];
+/** The Display → Brightness row's stroke (Eliyahu, 2026-12-13): LEFT/RIGHT on
+ * the focused row step the lamp LINEARLY by this many percent per stroke —
+ * no curve on this row (the quick panel owns the curve) — clamped to the
+ * same 1 % floor .. 100 % ceiling as the dial.
+ *
+ * Strokes are DEBOUNCED on disk (veto, 2026-12-13): a held sweep must not
+ * fire ~25 littlefs writes a second. The RAM value is live at once (label +
+ * lamp), but a stroke only marks the model dirty; the write happens either
+ * after MODEL_SETTINGS_BRIGHT_DEBOUNCE_MS of idle since the last stroke
+ * (model_settings_brightness_idle_flush(), driven by the page's tick) or
+ * immediately on row-leave / BACK / sheet-close (model_settings_…_flush()).
+ * A yanked power during a sweep loses at most half a second of strokes —
+ * acceptable for brightness. `now_ms` is the caller's tick (lv_tick_get). */
+#define MODEL_SETTINGS_BRIGHT_STEP 5
+#define MODEL_SETTINGS_BRIGHT_DEBOUNCE_MS 500
+
+/* The brightness dial's TRAVEL curve (Eliyahu, 2026-12-13): the quick-panel
+ * slider moves in travel space, not percent space, so the bottom decade —
+ * where the lamp's effect on the eye is greatest — gets granular control.
+ *
+ *   travel t = 0..MODEL_BRIGHT_TRAVEL_MAX (1000)
+ *     t in [0, 500]      -> percent 1..10, linear: the low band takes HALF
+ *                           the track (~9 pp over half the travel)
+ *     t in (500, 1000]   -> percent 10..100, logarithmic:
+ *                           pct = 10 * 10^((t-500)/500)
+ *                           (10 at mid-track, ~32 at 75 %, 100 at full)
+ *
+ * The floor is 1 %: the leftmost position is never off (the HAL keeps its
+ * honest 0 -> duty-0 mapping; a 0 must never reach it from the dial).
+ * The committed table — generated and PROVEN (monotonic, covers 1..100,
+ * round-trip) by tools/gen_brightness_curve.py — is the single source, so
+ * host, device and wasm step identically: no libm, no ULP drift. */
+#define MODEL_BRIGHT_TRAVEL_MAX 1000
+/* travel -> percent: clamped into [0, MODEL_BRIGHT_TRAVEL_MAX]; result 1..100. */
+int model_brightness_pct(int travel);
+/* percent -> travel: 1 % <-> t=0 and 100 % <-> t=MODEL_BRIGHT_TRAVEL_MAX (the
+ * track's ends are the range's ends); any interior percent restores to the
+ * MIDPOINT of its preimage on the curve (the curve is monotonic, so the
+ * preimage is contiguous); result 0..MODEL_BRIGHT_TRAVEL_MAX. Used to restore
+ * a persisted percent onto the slider. The round-trip t -> pct -> t lands
+ * within half a low-band width (< 29 travel units, under one key step). */
+int model_brightness_travel(int pct);
+/* The key-step table: the curve sampled every MODEL_BRIGHT_TRAVEL_MAX/20 and
+ * deduped — fine 1 % steps through the low band (1..10 all present),
+ * coarser above. Strictly increasing, 1 .. 100 inclusive. */
+#define MODEL_BRIGHT_LEVELS_N 20
+extern const uint8_t MODEL_BRIGHT_LEVELS[MODEL_BRIGHT_LEVELS_N];
 
 /* The HOME key-affordance line (the "flavour text"). It is drawn across the
  * content width with ui_font_chrome_s(), so the cap is the longest line that
@@ -127,7 +167,7 @@ typedef struct {
     uint8_t theme;                   /* model_theme_t      */
     uint8_t keyboard_lang;           /* model_keyboard_lang_t */
     uint8_t keyboard_mode;           /* model_keyboard_mode_t */
-    uint8_t brightness;              /* backlight percent, 0..100 */
+    uint8_t brightness;              /* backlight percent, 1..100 (floor: 1) */
     uint8_t sound;                   /* model_sound_mode_t */
     uint8_t volume;                  /* media/ringer volume percent, 0..100 */
     bool    softkeys;                /* action bar shown   */
@@ -186,13 +226,21 @@ void model_settings_set_wallpaper_animate(bool on);
  * drops anything past the first newline (the line is one line). Empty is
  * legal: HOME then shows no hint. */
 void model_settings_set_flavour_text(const char *text);
-/* The Display row's ladder (100/75/50/25): off-ladder values are refused so
- * a row press can never leave the lamp at an odd duty. */
-void model_settings_set_brightness(uint8_t percent);
-void model_settings_cycle_brightness(void);
-/** The quick-actions slider (#24): any duty 0..100, because a slider is
- * continuous. Still stored in `brightness`, so the row shows the lamp the
- * slider left behind. */
+/* The Display row's stroke (spec §14.14): ±MODEL_SETTINGS_BRIGHT_STEP percent
+ * per call (dir -1 dim, +1 brighter), clamped to 1 % .. 100 %. RAM live, disk
+ * debounced — see the constants' comment above. */
+void model_settings_brightness_inc(int dir, uint32_t now_ms);
+/* Force a pending stroke write regardless of the window (row-leave, BACK,
+ * sheet-close, shutdown): no-op when nothing is pending. */
+void model_settings_brightness_flush(void);
+/* Debounced idle write: flushes only when a stroke is pending and at least
+ * the debounce window has passed since the last one. Driven by the page's
+ * tick; `now_ms` is the caller's tick. */
+void model_settings_brightness_idle_flush(uint32_t now_ms);
+/** The quick-actions slider (#24): any duty 1..100 — the floor is 1 %, never
+ * 0 (a screen-off "brightness" is not a brightness; the HAL's 0 mapping stays
+ * honest but unreachable from the dial). Still stored in `brightness`, so the
+ * row shows the lamp the slider left behind. */
 void model_settings_set_brightness_level(uint8_t percent);
 
 /* The ringer (#24). set_* rejects out-of-range values; cycle walks the

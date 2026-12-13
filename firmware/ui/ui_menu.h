@@ -32,8 +32,12 @@ typedef struct _lv_obj_t lv_obj_t;
 extern "C" {
 #endif
 
-/* Largest list page: the chat list's ALL slice (UI_CHAT_MAX chats + New
- * Chat = 33). Every row array in the renderer is this size. */
+/* Physical row pool: the renderer holds this many row widgets at a time, and
+ * every row array in it is this size. A list longer than this is VIRTUALIZED
+ * — a scroll window of MENU_MAX_ITEMS rows moves through the whole item list
+ * (win_start in ui_menu.c), so a page's n_items may exceed this freely (the
+ * chat list reaches UI_CHAT_MAX). Bumping it grows every page's row arrays,
+ * so raise it deliberately. */
 #define MENU_MAX_ITEMS 33
 /* Widest category strip: the chat list has five (ALL · FAMILY · UNREAD ·
  * FAVORITES · ARCHIVED); the main menu has four. Every tray-cell array in
@@ -98,8 +102,9 @@ typedef enum {
 typedef struct {
     const char        *title;
     const menu_item_t *items;   /* active item list            */
-    uint8_t            n_items;
-    uint8_t            sel;     /* selection within items      */
+    uint16_t           n_items; /* may exceed MENU_MAX_ITEMS — the renderer
+                                 * virtualizes a scroll window (M22)        */
+    uint16_t           sel;     /* selected ITEM index (not a row index) */
     const menu_cat_t  *cats;    /* category strip (NULL = none)*/
     uint8_t            n_cats;
     uint8_t            cat_sel; /* selected category           */
@@ -165,6 +170,19 @@ void ui_list_select(list_page_t *p, int idx);
  * place (e.g. a settings value flipped). The selection is kept. */
 void ui_list_refresh(list_page_t *p);
 
+/* Host-test seam: the badge value the renderer holds for row `i` of the
+ * active item list (>0 = unread count, the [n] the row draws), or -1 for an
+ * out-of-range row. The rows are pooled widgets behind the opaque page;
+ * this reads the menu model they are filled from — the same numbers the
+ * refresh path writes (NOTIF-1's badge assertion). */
+int ui_list_row_badge(list_page_t *p, int i);
+
+/* Re-type the strip's cell labels from the page's (re-resolved) `cats`.
+ * A data-driven label — a chat count, an archived total — shows the
+ * freshest number, not the build-time one. Writes nothing in steady state
+ * (unchanged labels are skipped, the banner re-checks its own text). */
+void ui_list_refresh_cats(list_page_t *p);
+
 /* Appearance apply pass: restyle every built list page (palette + faces).
  * The shell calls it after a theme or font change. UI thread. */
 void ui_menu_restyle(void);
@@ -174,6 +192,15 @@ void ui_menu_relayout(void);
 
 ui_screen_id_t ui_list_selected_target(const list_page_t *p);
 
+/* Eli #5 (10/12): override the page's banner text (NULL clears it). While
+ * set, the banner shows this string in place of the selected category's
+ * label — the chat list uses it to read "Forward message" while the
+ * forward picker is armed. The string must outlive the mode. */
+void ui_list_banner_override(list_page_t *p, const char *text);
+
+/* The page's current banner override, or NULL (test seam for #5). */
+const char *ui_list_banner_override_get(const list_page_t *p);
+
 /* The stub title of the selected row, or NULL (non-stub rows carry none).
  * The shell uses it to find out what CENTER on a stub row means. */
 const char *ui_list_selected_stub_title(const list_page_t *p);
@@ -182,8 +209,12 @@ const char *ui_list_selected_stub_title(const list_page_t *p);
 const char *ui_list_selected_label(const list_page_t *p);
 
 /* Accessors. */
-uint8_t ui_list_sel(const list_page_t *p);
+uint16_t ui_list_sel(const list_page_t *p);
 uint8_t ui_list_cat(const list_page_t *p);
+/* M22/N17: the scroll window's first ITEM index (the rows virtualize a
+ * MENU_MAX_ITEMS-row window over the whole list). Exposed for the tests
+ * that pin the selection/window model. */
+uint16_t ui_list_win_start(const list_page_t *p);
 
 /* The page's root LVGL object (the shell shows/hides it as a screen). */
 lv_obj_t *ui_list_root(const list_page_t *p);

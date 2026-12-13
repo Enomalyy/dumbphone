@@ -1,0 +1,26 @@
+menu "Dumbphone Bring-Up & Self-Test"
+    config DUMBPHONE_SELFTEST
+        bool "Run on-target Xtensa storage/FatFs/WAL/stack self-test at boot"
+        default n
+        help
+            Runs real LittleFS, RAM-backed FatFs (LFN + EEXIST + ENOSPC +
+            positional write_at), non-empty WAL recovery, and stack high-water
+            checks inside app_main before starting the UI task. Intended for
+            QEMU CI verification, not production silicon.
+
+    config DUMBPHONE_WIFI_SSID
+        string "Wi-Fi STA SSID (override in gitignored sdkconfig.local)"
+        default ""
+
+    config DUMBPHONE_WIFI_PASS
+        string "Wi-Fi STA password (override in gitignored sdkconfig.local)"
+        default ""
+
+    config DUMBPHONE_RELAY_URL
+        string "Relay WebSocket URL, e.g. ws://192.168.1.10:8765/events"
+        default ""
+
+    config DUMBPHONE_RELAY_TOKEN
+        string "Relay device auth token (64-hex, override in sdkconfig.local)"
+        default ""
+endmenu

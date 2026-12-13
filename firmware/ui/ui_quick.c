@@ -80,6 +80,9 @@ static lv_obj_t *q_tile_icon[Q_TILES];
 static lv_obj_t *q_tile_lbl[Q_TILES];
 
 static int  q_pct[Q_SL];        /* live slider values (0..100)   */
+static int  q_trav;             /* row 0's travel (0..TRAVEL_MAX) — the bar's
+                                 * edge IS the finger; the LABEL is the curve's
+                                 * percent, the BAR is the travel           */
 static char q_val_txt[Q_SL][8]; /* their printed form ("55%")   */
 static bool q_dirty[Q_SL];      /* changed since the model's copy */
 static int  q_row;              /* selected row, 0..Q_ROWS-1      */
@@ -98,7 +101,12 @@ static void paint_slider(int i)
     if (!q_fill[i]) {
         return;
     }
-    lv_coord_t w = (lv_coord_t)((int)UI_QUICK_TRACK_W * q_pct[i] / 100);
+    /* The brightness bar follows the FINGER (travel), the volume bar the
+     * percent: on the track the bar's edge and the finger are the same
+     * point, while the label prints the curve's (logarithmic) percent. */
+    lv_coord_t w = (lv_coord_t)((int)UI_QUICK_TRACK_W *
+                                (i == 0 ? q_trav : q_pct[i]) /
+                                (i == 0 ? MODEL_BRIGHT_TRAVEL_MAX : 100));
     lv_obj_set_width(q_fill[i], w);
     snprintf(q_val_txt[i], sizeof q_val_txt[i], "%d%%", q_pct[i]);
     set_label_if_changed(q_val[i], q_val_txt[i]);
@@ -197,7 +205,9 @@ static void paint_all(void)
 /* Value changes                                                       */
 /* ------------------------------------------------------------------ */
 
-/* Slider values land on a 5% grid: keys step one notch, a touch snaps. */
+/* Slider values land on a 5% grid: keys step one notch, a touch snaps.
+ * (The BRIGHTNESS row left this grid for the travel curve — see set_bright;
+ * the volume row keeps the 5 % feel.) */
 static int snap5(int pct)
 {
     if (pct < 0) {
@@ -217,16 +227,83 @@ static void set_slider(int i, int pct)
     }
     q_pct[i] = pct;
     q_dirty[i] = true;
-    /* The lamp follows the slider live; the model is written on close. */
-    if (i == 0) {
-        (void)hal_display_set_backlight((uint8_t)pct);
-    }
     paint_slider(i);
+}
+
+/* The brightness row lives in TRAVEL space (model/settings.h's curve):
+ * a touch or a key step yields a travel value, the curve maps it to a
+ * percent, and the percent is what the label, the lamp and the model see
+ * while the BAR's edge tracks the travel (the finger). The floor is 1 % —
+ * the leftmost position is "dimmest", never off. */
+static void commit_bright(int pct, int travel)
+{
+    if (pct < 1) {
+        pct = 1;
+    }
+    if (pct > 100) {
+        pct = 100;
+    }
+    if (travel < 0) {
+        travel = 0;
+    }
+    if (travel > MODEL_BRIGHT_TRAVEL_MAX) {
+        travel = MODEL_BRIGHT_TRAVEL_MAX;
+    }
+    if (pct == q_pct[0] && travel == q_trav) {
+        return;
+    }
+    q_pct[0] = pct;
+    q_trav = travel;
+    q_dirty[0] = true;
+    /* The lamp follows the slider live; the model is written on close. */
+    (void)hal_display_set_backlight((uint8_t)pct);
+    paint_slider(0);
+}
+
+/* Touch path: the finger's position inside the track IS the travel. */
+static void set_bright_travel(int travel)
+{
+    commit_bright(model_brightness_pct(travel), travel);
+}
+
+/* Key / open path: only a percent is known, so restore the travel from the
+ * curve (the track's ends are the range's ends; interior percents restore to
+ * their preimage's middle). */
+static void set_bright_pct(int pct)
+{
+    commit_bright(pct, model_brightness_travel(pct));
+}
+
+/* One level in the brightness row's step table, in the key's direction:
+ * the first level strictly above/below the current percent, clamped to the
+ * ends. The table is the curve sampled evenly (fine 1 % steps through the
+ * low band, coarser above), so a held RIGHT climbs the dial with the same
+ * feel a drag has. */
+static int bright_next(int pct, int dir)
+{
+    if (dir > 0) {
+        for (int i = 0; i < MODEL_BRIGHT_LEVELS_N; i++) {
+            if (MODEL_BRIGHT_LEVELS[i] > pct) {
+                return MODEL_BRIGHT_LEVELS[i];
+            }
+        }
+        return 100;
+    }
+    for (int i = MODEL_BRIGHT_LEVELS_N - 1; i >= 0; i--) {
+        if (MODEL_BRIGHT_LEVELS[i] < pct) {
+            return MODEL_BRIGHT_LEVELS[i];
+        }
+    }
+    return 1;
 }
 
 static void adjust_slider(int dir)
 {
-    set_slider(q_row, q_pct[q_row] + dir * 5);
+    if (q_row == 0) {
+        set_bright_pct(bright_next(q_pct[0], dir));
+    } else {
+        set_slider(q_row, q_pct[q_row] + dir * 5);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -268,7 +345,15 @@ static void on_track_event(lv_event_t *e)
     if (rel > UI_QUICK_TRACK_W) {
         rel = UI_QUICK_TRACK_W;
     }
-    set_slider(i, rel * 100 / UI_QUICK_TRACK_W);
+    if (i == 0) {
+        /* The touch x IS a travel value: the curve decides the percent, so
+         * the bottom decade of the dial gets half the track's width and the
+         * granular control where the lamp's effect is greatest. The bar's
+         * edge stays under the finger. */
+        set_bright_travel(rel * MODEL_BRIGHT_TRAVEL_MAX / UI_QUICK_TRACK_W);
+    } else {
+        set_slider(i, rel * 100 / UI_QUICK_TRACK_W);
+    }
     paint_selection();
 }
 
@@ -492,9 +577,15 @@ void ui_quick_open(void)
     q_pct[1] = s->volume;
     q_dirty[0] = false;
     q_dirty[1] = false;
+    if (q_pct[0] < 1) {
+        /* The floor: a legacy persisted 0 (the old quick panel allowed it)
+         * comes up dimmest, never off. */
+        q_pct[0] = 1;
+    }
     if (q_pct[0] > 100) {
         q_pct[0] = 100;
     }
+    q_trav = model_brightness_travel(q_pct[0]);
     if (q_pct[1] > 100) {
         q_pct[1] = 100;
     }

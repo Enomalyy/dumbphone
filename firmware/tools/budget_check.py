@@ -297,17 +297,17 @@ def main():
             failures.append("sizeof(%s) = %s B exceeds %s B" % (
                 args.symbol, format(page_buf, ","), format(t9_limit, ",")))
 
-    # --- 4. max .su stack frame in ui/, model/, hal/ and main/ ---
-    worst, dynamic_hits = collect_su_frames(args.build_dir, ["ui", "model", "dp_hal", "main"])
+    # --- 4. max .su stack frame in ui/, model/, hal/, kernel/ and main/ ---
+    worst, dynamic_hits = collect_su_frames(args.build_dir, ["ui", "model", "dp_hal", "kernel", "main"])
     stack_limit = constraints.get("ui_task_max_frame_stack_bytes")
     if worst is None:
-        print("  max .su stack frame (ui/model/hal/main) = UNAVAILABLE (no .su in build dir)")
+        print("  max .su stack frame (ui/model/hal/kernel/main) = UNAVAILABLE (no .su in build dir)")
         failures.append("no .su files found - rebuild with -fstack-usage (sources.cmake)")
     else:
         func, bytes_, rel = worst
         status = "PASS" if (stack_limit is None or bytes_ <= stack_limit) else "FAIL"
         delta = (stack_limit - bytes_) if stack_limit is not None else None
-        print("  max .su stack frame (ui/model/hal/main) = %6s B  [%s]" % (format(bytes_, ","), func))
+        print("  max .su stack frame (ui/model/hal/kernel/main) = %6s B  [%s]" % (format(bytes_, ","), func))
         print("      file: %s" % rel)
         print("      limit %s B, headroom %s B  [%s]" % (
             format(stack_limit, ",") if stack_limit is not None else "?",

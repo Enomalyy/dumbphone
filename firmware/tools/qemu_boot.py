@@ -96,12 +96,23 @@ def main():
     ap = argparse.ArgumentParser(description="Headless QEMU boot assertion")
     ap.add_argument("--firmware-dir", default=FW_DIR)
     ap.add_argument("--timeout", type=int, default=10)
+    ap.add_argument("--soak", action="store_true",
+                    help="hold the image up for the full window and assert "
+                         "no death marker (watchdog panic, abort, reboot) "
+                         "— audit B3 survival gate")
+    ap.add_argument("--selftest", action="store_true",
+                    help="require SELFTEST PASS from CONFIG_DUMBPHONE_SELFTEST=y "
+                         "and stack high-water >= 1024 B")
+    ap.add_argument("--build-dir", default="build",
+                    help="IDF build directory relative to firmware-dir (default: build)")
     args = ap.parse_args()
 
     fw = os.path.abspath(args.firmware_dir)
-    build = os.path.join(fw, "build")
+    build = os.path.join(fw, args.build_dir)
     elf = os.path.join(build, "dumbphone.elf")
-    sdkconfig = os.path.join(fw, "sdkconfig")
+    sdkconfig = os.path.join(fw, "sdkconfig") if args.build_dir == "build" else os.path.join(build, "sdkconfig")
+    if not os.path.isfile(sdkconfig):
+        sdkconfig = os.path.join(fw, "sdkconfig")
 
     if not os.path.isfile(elf):
         print("qemu_boot: FAIL - ELF %s not found (run `just build-s3` first)" % elf)
@@ -160,6 +171,10 @@ def main():
         print("qemu_boot: FAIL - cannot generate efuse image: %s" % exc)
         return 2
 
+    uart_log = os.path.join(build, "qemu_uart.log")
+    if os.path.exists(uart_log):
+        os.remove(uart_log)
+
     # Octal PSRAM model flag, mirroring idf.py qemu (CONFIG_SPIRAM_MODE_OCT).
     qemu_args = [
         "qemu-system-xtensa",
@@ -170,8 +185,8 @@ def main():
         "-drive", "file=" + efuse_bin + ",if=none,format=raw,id=efuse",
         "-global", "driver=nvram.esp32s3.efuse,property=drive,value=efuse",
         "-global", "driver=timer.esp32s3.timg,property=wdt_disable,value=true",
-        "-nic", "user,model=open_eth",
-        "-serial", "mon:stdio",
+        "-monitor", "none",
+        "-serial", "file:" + uart_log,
     ]
     with open(sdkconfig) as fh:
         is_oct = re.search(r"^CONFIG_SPIRAM_MODE_OCT=y", fh.read(), re.M)
@@ -181,7 +196,10 @@ def main():
     print("qemu_boot: booting %s (timeout %ds)" % (flash_bin, args.timeout))
     proc = subprocess.run(["timeout", "-k", "5", str(args.timeout)] + qemu_args,
                           cwd=fw, capture_output=True, text=True, timeout=args.timeout + 15)
-    output = proc.stdout or ""
+    output = ""
+    if os.path.isfile(uart_log):
+        with open(uart_log, errors="replace") as fh:
+            output = fh.read()
 
     expected = [
         "dumbphone boot (esp32s3 image)",
@@ -189,6 +207,8 @@ def main():
         "internal_sram_free >= 65536",
         "psram_free >= 3270000",
     ]
+    if args.selftest:
+        expected.append("SELFTEST PASS")
     missing = [line for line in expected if line not in output]
     if missing:
         print("qemu_boot: FAIL - missing expected boot line(s): %s" % ", ".join(repr(m) for m in missing))
@@ -197,6 +217,37 @@ def main():
         tail = (output or "").splitlines()[-40:] if output else []
         print("\n".join(tail) if tail else "(no UART output)")
         return 1
+
+    if args.selftest:
+        m = re.search(r"ui_task stack_hwm=(\d+) B", output)
+        if not m or int(m.group(1)) < 1024:
+            print("qemu_boot: FAIL - ui_task stack_hwm missing or < 1024 B (%s)" % (m.group(1) if m else "missing"))
+            return 1
+        print("qemu_boot: SELFTEST PASS (ui_task stack_hwm=%s B)" % m.group(1))
+        for line in output.splitlines():
+            if "SELFTEST" in line or "stack_hwm" in line or "internal_sram" in line or "psram_free" in line:
+                print("  " + line.strip())
+        return 0
+
+    if args.soak:
+        # B3 soak: the image must survive the full window with no death
+        # marker. NOTE (stated, audit B3): QEMU cannot actually trigger the
+        # task watchdog — this run disables the TIMG wdt and the esp32s3
+        # QEMU model does not emulate the MWDT0 timeout interrupt — so this
+        # is a survival/no-regression assertion, not proof of IDLE
+        # starvation. The starvation itself is pinned by hal/dp_delay.h's
+        # _Static_assert (S3 build) and test_host's delay arithmetic.
+        death = [m for m in ("Guru Meditation", "panic", "abort()",
+                             "Backtrace", "Rebooting", "watchdog")
+                 if m.lower() in output.lower()]
+        if death:
+            print("qemu_boot: FAIL - %ds soak found death marker(s): %s"
+                  % (args.timeout, ", ".join(repr(d) for d in death)))
+            tail = (output or "").splitlines()[-40:]
+            print("\n".join(tail) if tail else "(no UART output)")
+            return 1
+        print("qemu_boot: PASS (soak %ds, no death markers)" % args.timeout)
+        return 0
 
     print("qemu_boot: PASS")
     for line in output.splitlines():

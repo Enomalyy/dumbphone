@@ -78,6 +78,7 @@ static const menu_item_t cat_maps[] = {
  * that meta pointer (refresh_meta() repoints it). */
 static menu_item_t cat_settings[] = {
     { .label = "Display",         .icon = I_PALETTE, .target = UI_SCREEN_DISPLAY },
+    { .label = "Wi-Fi",           .icon = I_WIFI,    .target = UI_SCREEN_WIFI },
     { .label = "Call Preference", .icon = I_PHONE,   .target = UI_SCREEN_NONE },
     { .label = "Shortcuts",       .icon = I_BOLT,    .target = UI_SCREEN_SHORTCUTS },
     { .label = "Storage",         .icon = I_ARCHIVE, .target = UI_SCREEN_STORAGE },
@@ -89,6 +90,7 @@ static menu_item_t cat_settings[] = {
  * One entry per cat_settings row. */
 static const setting_id_t cat_settings_rows[] = {
     SETTING_DISPLAY,
+    SETTING_WIFI,
     SETTING_CALL_PREF,
     SETTING_SHORTCUTS,
     SETTING_STORAGE,

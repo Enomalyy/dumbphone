@@ -331,6 +331,52 @@ static void word_reset(ui_field_t *f)
     ui_field_update_rows(f);
 }
 
+/* ------------------------------------------------------------------ */
+/* Auto-capitalisation (T9-1 / T9-2)                                   */
+/* ------------------------------------------------------------------ */
+
+/* The armed state is not a latch that could silently turn off mid-word: it
+ * is a function of the COMMITTED text in front of the caret — field start
+ * (or spaces only), or one of `.`, `!`, `?` or a newline, trailing auto-spaces
+ * allowed. A composing word is not in the text yet, so the context stays
+ * stable for the whole word: once a sentence-start word begins, its first
+ * letter stays capitalised through every digit, cycle and in-place multi-tap
+ * press that follows. `1`'s smart punctuation arms it the same way (the mark
+ * + fresh space puts `.!?` in front of the caret); the design doc's "arms
+ * auto-capitalisation" is this derivation, not a separate latch. */
+static bool caps_armed_at(const ui_field_t *f, int caret)
+{
+    int i = caret;
+    while (i > 0 && f->text[i - 1] == ' ') {
+        i--;
+    }
+    if (i <= 0) {
+        return true;   /* field start (or spaces only): the first word */
+    }
+    char c = f->text[i - 1];
+    return c == '.' || c == '!' || c == '?' || c == '\n';
+}
+
+/* Fold the word's first character's case: ASCII a-z only, so Hebrew and
+ * every other caseless script — and raw digit words — pass through
+ * untouched (T9-1's Hebrew no-op). `upper` = false also folds a capitalised
+ * word back, for the overlay, which stores lowercase truth. A multibyte
+ * lead byte (>= 0x80) has no case and returns untouched. */
+static void fold_first_case(char *w, bool upper)
+{
+    unsigned char *p = (unsigned char *)w;
+    if (*p == '\0' || *p >= 0x80) {
+        return;
+    }
+    if (upper) {
+        if (*p >= 'a' && *p <= 'z') {
+            *p = (char)(*p - 'a' + 'A');
+        }
+    } else if (*p >= 'A' && *p <= 'Z') {
+        *p = (char)(*p + 'a' - 'A');
+    }
+}
+
 /* Re-query the engine for the current digits and point `word` at the
  * highlighted candidate. No digits = no candidates, word stays as it is
  * (a spelled word) or empties (idle). */
@@ -367,6 +413,16 @@ static void query(ui_field_t *f)
             f->exact_n++;
         }
     }
+    /* T9-1: the ribbon reflects the caps state — while armed, every pill
+     * shows its capitalised form. Committing any pill inserts the
+     * capitalised word (commit_word folds at splice time), so the display
+     * never lies about what the keys produce. A fresh query refills the
+     * buffer from the engine, so a disarm needs no cleanup. */
+    if (caps_armed_at(f, f->caret_idx)) {
+        for (int i = 0; i < n; i++) {
+            fold_first_case(f->cand[i].word, true);
+        }
+    }
     if (f->hi >= n) {
         f->hi = 0;
     }
@@ -386,11 +442,27 @@ static void commit_word(ui_field_t *f, bool with_space)
     bool had = f->word[0] != '\0';
     caret_clamp(f);
     if (had) {
+        /* T9-1: the sentence-start fold happens at splice time, so every
+         * committing path (0, pill tap, picker, mode switch, take_text)
+         * produces the capitalised word, not just the T9 query. */
+        bool arm = caps_armed_at(f, f->caret_idx);
+        if (arm) {
+            fold_first_case(f->word, true);
+        }
         splice_insert(f, f->word, (int)strlen(f->word));
+        /* The overlay and the accept boost store lowercase truth: the
+         * capital was a sentence-start fold, not part of the word. */
+        char taught[sizeof f->word];
+        const char *taught_p = f->word;
+        if (arm) {
+            utf8_copy(taught, sizeof taught, f->word);
+            fold_first_case(taught, false);
+            taught_p = taught;
+        }
         if (f->spell || f->mode == UI_FIELD_MODE_ABC) {
             if (f->engine) {
                 /* §5.2: a word the user spelled by hand is saved. */
-                t9_learn(f->engine, f->word);
+                t9_learn(f->engine, taught_p);
             }
         } else if (f->engine && (f->digits[0] != '\0')) {
             /* A dictionary/overlay hit: remember the user chose it, but the
@@ -404,7 +476,7 @@ static void commit_word(ui_field_t *f, bool with_space)
                 }
             }
             if (!is_digits) {
-                t9_accept(f->engine, f->word);
+                t9_accept(f->engine, taught_p);
             }
         }
         if (with_space && f->caret_idx > 0 && f->text[f->caret_idx - 1] != ' ' &&
@@ -543,11 +615,16 @@ static void multitap_digit(ui_field_t *f, hal_key_t key, uint32_t now_ms)
 
     char last[8];
     utf8_last(f->word, last, sizeof last);
-    if (key == f->mt_key && utf8_has(letters, last)) {
+    /* A capitalised first letter (T9-1) must still cycle in place: compare
+     * the folded letter against the key's letter set. */
+    char last_fold[8];
+    utf8_copy(last_fold, sizeof last_fold, last);
+    fold_first_case(last_fold, false);
+    if (key == f->mt_key && utf8_has(letters, last_fold)) {
         /* Same key pressed again: cycle the letter in place, so "444" is
          * h -> i -> g without ever leaving the word. */
         char next[8];
-        utf8_next_in(letters, last, next, sizeof next);
+        utf8_next_in(letters, last_fold, next, sizeof next);
         int start = utf8_prev(f->word, utf8_len(f->word));
         if (start + (int)strlen(next) < (int)sizeof f->word) {
             strcpy(f->word + start, next);
@@ -572,6 +649,13 @@ static void multitap_digit(ui_field_t *f, hal_key_t key, uint32_t now_ms)
         f->spell = true;   /* hold-# : this word only, then back to T9 */
     }
     f->punct_idx = -1;
+    /* T9-1/T9-2: the first letter of a sentence-start word takes the
+     * capital and keeps it for the whole word — the fold runs on every
+     * keystroke of the word, so no cycle, pause or in-place replace can
+     * drop it mid-word. */
+    if (caps_armed_at(f, f->caret_idx)) {
+        fold_first_case(f->word, true);
+    }
 }
 
 static void t9_digit(ui_field_t *f, hal_key_t key)
@@ -699,17 +783,31 @@ static bool backspace(ui_field_t *f)
                 f->ndigits = (int)strlen(key);
                 f->spell = false;
                 f->hi = 0;
+                /* The caret lands on the re-opened word BEFORE the query:
+                 * the caps fold (T9-1) reads the text in front of the
+                 * caret, and a stale caret past the shortened text would
+                 * read as "mid-sentence" and silently drop the capital of
+                 * a word that started the field (T9-2). */
+                f->caret_idx = start;
                 query(f);
-                /* Keep the user's spelling if it is one of the shown pills. */
+                /* Keep the user's spelling if it is one of the shown pills —
+                 * compared folded, so a capitalised word re-hydrates even
+                 * while the ribbon shows caps-folded pills, and keeps its
+                 * case either way. */
                 for (int i = 0; i < f->ncand && i < UI_FIELD_PILLS; i++) {
-                    if (strcmp(f->cand[i].word, token) == 0) {
+                    char cand_lo[T9_CAND_WORD];
+                    char token_lo[T9_CAND_WORD];
+                    utf8_copy(cand_lo, sizeof cand_lo, f->cand[i].word);
+                    utf8_copy(token_lo, sizeof token_lo, token);
+                    fold_first_case(cand_lo, false);
+                    fold_first_case(token_lo, false);
+                    if (strcmp(cand_lo, token_lo) == 0) {
                         f->hi = i;
                         utf8_copy(f->word, sizeof f->word, token);
                         break;
                     }
                 }
                 rehydrated = true;
-                f->caret_idx = start;
             }
         }
         if (!rehydrated) {
@@ -872,6 +970,28 @@ const char UI_FIELD_PUNCT[7] = ".,?!'-";
 
 int  ui_field_rows(const ui_field_t *f)     { return f ? f->rows : 1; }
 int  ui_field_caret(const ui_field_t *f)    { return f ? f->caret_idx : 0; }
+
+bool ui_field_caret_at_top(const ui_field_t *f)
+{
+    if (f == NULL) {
+        return true;
+    }
+    int caret = f->caret_idx;
+    if (caret < 0) {
+        caret = 0;
+    }
+    /* Code points before the caret — the same coarse unit the caret
+     * line-moves divide by UI_FIELD_CHARS_PER_LINE. */
+    int cp = 0;
+    for (int b = 0; b < caret && b < f->len; ) {
+        b++;
+        while (b < f->len && ((unsigned char)f->text[b] & 0xC0) == 0x80) {
+            b++;
+        }
+        cp++;
+    }
+    return (cp / UI_FIELD_CHARS_PER_LINE) == 0;
+}
 bool ui_field_caret_on(const ui_field_t *f) { return f ? f->caret_on : false; }
 void ui_field_set_caret_on(ui_field_t *f, bool on) { if (f) f->caret_on = on; }
 void ui_field_set_picker_enabled(ui_field_t *f, bool on)
@@ -1097,6 +1217,16 @@ int ui_field_total(const ui_field_t *f)   { return f ? f->total : 0; }
 int ui_field_exact_count(const ui_field_t *f) { return f ? f->exact_n : 0; }
 int ui_field_highlight(const ui_field_t *f)   { return f ? f->hi : 0; }
 const char *ui_field_word(const ui_field_t *f) { return f ? f->word : ""; }
+
+bool ui_field_caps_armed(const ui_field_t *f) { return f ? caps_armed_at(f, f->caret_idx) : false; }
+
+const char *ui_field_cand_word(const ui_field_t *f, int i)
+{
+    if (!f || i < 0 || i >= f->ncand) {
+        return NULL;
+    }
+    return f->cand[i].word;
+}
 
 bool ui_field_key(ui_field_t *f, hal_key_t key, uint32_t held_ms,
                   uint32_t now_ms)

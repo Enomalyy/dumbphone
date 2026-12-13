@@ -34,6 +34,13 @@ int ui_port_init(void);
 /* The display the port created — the UI never creates one. */
 lv_display_t *ui_port_display(void);
 
+/* Test seam (HOST target only): offset the LVGL tick clock without
+ * waiting real time. Once a tick source is installed, lv_tick_inc() is
+ * inert — the host tick is CLOCK_MONOTONIC, the device tick is
+ * esp_timer. The load harness drives the 4 Hz burst-redraw gate with
+ * this; production code never calls it. */
+void ui_port_test_tick_advance_ms(uint32_t ms);
+
 /* The flush itself: LVGL's dirty rectangle straight to hal_display_blit_area().
  * Shared by both targets (ui_port_flush.c) — it only speaks the HAL contract, so
  * a target's port hands this function to lv_display_set_flush_cb(). */

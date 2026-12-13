@@ -75,6 +75,7 @@ add_subdirectory(${FW_DIR}/ui ${CMAKE_BINARY_DIR}/dp_ui)
 # storage_device.h is host-only; ui/ui_storage.c must see it only in this build.
 target_compile_definitions(dp_ui PRIVATE DP_HOST_BUILD=1)
 add_subdirectory(${FW_DIR}/model ${CMAKE_BINARY_DIR}/dp_model)
+add_subdirectory(${FW_DIR}/kernel ${CMAKE_BINARY_DIR}/dp_kernel)
 add_subdirectory(${FW_DIR}/hal ${CMAKE_BINARY_DIR}/dp_hal)
 
 # The simulator's side of the port seam (ui/ui_port.h): its own implementation
@@ -117,9 +118,9 @@ add_executable(dumbphone-desktop
     src/frame_route.c
     src/chat_source_json.c
     src/transport_fixture.c
-    src/transport_waha.c
     src/hal_ws_posix.c
     src/hal_stubs.c
+    src/hal_notify_stub.c
     src/storage_device.c
     src/dp_sim_clock.c
     src/dp_diag.c
@@ -149,7 +150,7 @@ endif()
 # between them), so the group wrapper lets the linker revisit archives until
 # the references resolve. Same mechanism ESP-IDF uses on the device side.
 target_link_libraries(dumbphone-desktop PRIVATE
-    -Wl,--start-group lvgl dp_ui dp_model dp_hal dp_port -Wl,--end-group
+    -Wl,--start-group lvgl dp_ui dp_model dp_kernel dp_hal dp_port -Wl,--end-group
     ${SDL2_LIBRARY}
     ${JPEG_LIBRARY}
     pthread
@@ -162,13 +163,52 @@ target_link_libraries(dumbphone-desktop PRIVATE
 # PASS/FAIL summary; exit 0 iff everything passes. `just test-host` runs it,
 # `just check` includes it in the local gate. Same boundaries, no file list of
 # its own: the linker pulls only the objects the tests reference.
-add_executable(test-host ${FW_DIR}/test/test_host.c src/hal_stubs.c src/storage_device.c src/dp_sim_clock.c src/hal_input_stub.c
+add_executable(test-host ${FW_DIR}/test/test_host.c ${FW_DIR}/test/test_load_harness.c
+    ${FW_DIR}/test/test_ui.c ${FW_DIR}/test/test_msg_store.c ${FW_DIR}/test/test_storage.c
+    ${FW_DIR}/test/test_ws.c ${FW_DIR}/test/test_relay.c ${FW_DIR}/test/test_kernel.c
+    ${FW_DIR}/test/test_wifi.c ${FW_DIR}/test/test_clock.c
+    src/hal_stubs.c src/storage_device.c src/dp_sim_clock.c src/hal_input_stub.c
     src/hal_display_stub.c src/chat_source_json.c src/frame_route.c src/sdl_key_held.c src/dp_diag.c
-    src/hal_ws_posix.c)
+    src/hal_ws_posix.c src/hal_notify_stub.c)
 # ui_field.c pulls the LVGL widget code the tests drive; tiny_ttf needs libm,
 # which the desktop binary gets from its own list above.
+# TEST_HOOKS=1: the hal_ws POSIX backend grows a test-only seam (a forced
+# state machine + TX capture) so the transport's auth lifecycle can be
+# driven without sockets. Never defined for the desktop or any other target.
+target_compile_definitions(test-host PRIVATE TEST_HOOKS=1)
+# F7: the load harness loads the committed WAHA-import fixture from the
+# repo, not from a build artefact.
+target_compile_definitions(test-host PRIVATE
+    LH_FIXTURE_DIR="${FW_DIR}/fixtures/wa_import")
+
 target_link_libraries(test-host PRIVATE
-    -Wl,--start-group lvgl dp_ui dp_model dp_hal dp_port -Wl,--end-group m)
+    -Wl,--start-group lvgl dp_ui dp_model dp_kernel dp_hal dp_port -Wl,--end-group m)
+
+# S3a: the thread-stress harness. Same boundaries as test-host (the linker
+# pulls only what the harness references); its own main(), own store path,
+# own scratch files. `just test-stress` runs it; `just test-tsan` builds it
+# with -fsanitize=thread in build-host-tsan (NOT in `just check` — see the
+# S3a report for timings).
+add_executable(test-stress ${FW_DIR}/test/test_stress.c
+    src/hal_stubs.c src/storage_device.c src/dp_sim_clock.c
+    src/hal_input_stub.c src/hal_display_stub.c src/hal_notify_stub.c
+    src/hal_ws_posix.c)
+target_link_libraries(test-stress PRIVATE
+    -Wl,--start-group lvgl dp_ui dp_model dp_kernel dp_hal dp_port -Wl,--end-group m)
+target_include_directories(test-stress PRIVATE ${DP_CONSTRAINTS_GEN_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+# M27e: the WASM inline pump, host-tested. test-pump links the INLINE copy
+# of the kernel (dp_kernel_inline) so dp_io_done_poll() IS the pump — the
+# main test-host binary keeps the threaded worker and never compiles the
+# pump in. Standalone: own store path, own main, run by `just test-pump`.
+add_executable(test-pump ${FW_DIR}/test/test_pump.c
+    src/hal_stubs.c src/storage_device.c src/dp_sim_clock.c
+    src/hal_display_stub.c src/hal_input_stub.c src/hal_notify_stub.c
+    src/hal_ws_posix.c)
+target_link_libraries(test-pump PRIVATE
+    -Wl,--start-group lvgl dp_kernel_inline dp_model dp_hal -Wl,--end-group m)
+target_include_directories(test-pump PRIVATE
+    ${DP_CONSTRAINTS_GEN_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
 target_include_directories(test-host PRIVATE ${DP_CONSTRAINTS_GEN_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include)
 
@@ -184,15 +224,3 @@ target_compile_definitions(test-host PRIVATE
     T9_DICT_HE_PATH="${FW_DIR}/build-host/t9_sample_he.base"
     CHAT_DATA_PATH="${CMAKE_CURRENT_SOURCE_DIR}/data/chats.json"
     CHAT_SAMPLE_PATH="${FW_DIR}/fixtures/chats.sample.json")
-
-# ---- WAHA transport tests (audit #57 finding 15) ------------------------
-# transport_waha.c goes only into the desktop binary, so its internals get
-# their own display-free binary: the test includes the source to reach the
-# statics (JSON builder, command ring, request-head builder). DP_WAHA_TEST
-# enables the file's allocation-failure seam; nothing else defines it.
-add_executable(test-waha ${FW_DIR}/test/test_waha.c)
-target_include_directories(test-waha PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${FW_DIR})
-target_compile_definitions(test-waha PRIVATE DP_WAHA_TEST=1)
-target_link_libraries(test-waha PRIVATE pthread m)

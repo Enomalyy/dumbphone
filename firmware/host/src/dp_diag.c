@@ -97,6 +97,8 @@ static const char *screen_name(ui_screen_id_t id)
     case UI_SCREEN_MESSAGING_CALLS:   return "calls";
     case UI_SCREEN_WALLPAPER:         return "wallpaper";
     case UI_SCREEN_FLAVOUR_TEXT:      return "flavour-text";
+    case UI_SCREEN_WIFI:              return "wifi";
+    case UI_SCREEN_WIFI_PASS:         return "wifi-pass";
     case UI_SCREEN_COUNT:             return "count";
     }
     return "?";

@@ -37,6 +37,7 @@
 #include "freertos/task.h"
 
 #include "dp_board_esp32.h"
+#include "dp_delay.h"
 
 static const char *TAG = "dp-board";
 
@@ -54,12 +55,16 @@ i2c_master_bus_handle_t dp_board_i2c(void)
 {
     if (i2c_bus) return i2c_bus;
 
-    /* The four unused fields stay zero on purpose: IDF's new driver treats
-     * intr_priority 0 and trans_queue_depth 0 as "pick a default". */
+    /* intr_priority 0 and trans_queue_depth 0 stay zero on purpose: IDF's
+     * driver treats them as "pick a default". clk_source is NOT optional:
+     * since IDF 5.5 a zero clk_source fails i2c_param_master_config with
+     * "unknown clk src" (esp_clk_tree_src_get_freq_hz rejects 0; the enum
+     * starts at 1). First silicon boot 2026-12-13 proved it. */
     i2c_master_bus_config_t cfg = {
         .i2c_port             = DP_I2C_PORT,
         .sda_io_num           = DP_PIN_I2C_SDA,
         .scl_io_num           = DP_PIN_I2C_SCL,
+        .clk_source           = I2C_CLK_SRC_DEFAULT,
         .glitch_ignore_cnt    = 7,
         .flags.enable_internal_pullup = true,
     };
@@ -153,13 +158,13 @@ int dp_board_expander_reset_panel(void)
         ESP_LOGW(TAG, "expander reset low failed (%s)", esp_err_to_name(err));
         return -1;
     }
-    vTaskDelay(pdMS_TO_TICKS(100));
+    DP_TASK_DELAY_MS(100);   /* B3: tick-safe */
     err = exio_update(EXIO_REG_OUTPUT, rst, rst);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "expander reset high failed (%s)", esp_err_to_name(err));
         return -1;
     }
-    vTaskDelay(pdMS_TO_TICKS(100));
+    DP_TASK_DELAY_MS(100);   /* B3: tick-safe */
 
     exio_ready = true;
     ESP_LOGI(TAG, "TCA9554 up; panel+touch released from reset");

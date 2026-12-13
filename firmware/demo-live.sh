@@ -1,12 +1,12 @@
 #!/bin/sh
 # demo-live.sh — start the internal live demo (issue #33): the real desktop
-# simulator on the WAHA transport (live WhatsApp traffic, no chat fixture),
-# plus a static server for web/dist, and print the URLs.
+# simulator on the relay transport (live WhatsApp traffic via the relay,
+# no chat fixture), plus a static server for web/dist, and print the URLs.
 #
 # Usage: demo-live.sh [--smoke]
-#   --smoke   launch the simulator with the FIXTURE transport (no WAHA key,
-#             no network traffic) for one frame-pump and exit — verifies the
-#             machinery without touching Eli's WhatsApp.
+#   --smoke   launch the simulator with the FIXTURE transport (no network
+#             traffic) for one frame-pump and exit — verifies the machinery
+#             without touching Eli's WhatsApp.
 #
 # The frame server (default port 8099) is the live view; web/dist is the
 # static case page (it uses the wasm/fixture build — stream mode lives in
@@ -39,17 +39,11 @@ if [ "$smoke" = "1" ]; then
         --shot /tmp/dumbphone-demo-smoke.ppm --frames 40
 fi
 
-envfile="$HOME/whatsapp-bridge/waha/.env"
-if [ ! -f "$envfile" ]; then
-    echo "demo-live: missing $envfile (WAHA_API_KEY lives there — see ~/whatsapp-bridge/waha/AGENTS.md)" >&2
-    exit 2
-fi
-# shellcheck disable=SC1090
-set -a
-. "$envfile"
-set +a
-if [ -z "$WAHA_API_KEY" ]; then
-    echo "demo-live: WAHA_API_KEY is empty in $envfile" >&2
+# The relay transport needs a ws:// URL + device token (the relay server's
+# peer; see relay/README.md). Bring them in via the environment or a small
+# envfile — no tokens are invented here.
+if [ -z "$RELAY_URL" ] || [ -z "$RELAY_TOKEN" ]; then
+    echo "demo-live: set RELAY_URL (ws://...) and RELAY_TOKEN (device token) — see relay/README.md" >&2
     exit 2
 fi
 
@@ -60,8 +54,8 @@ fi
 sim_log=/tmp/dumbphone-demo.log
 web_log=/tmp/dumbphone-web.log
 
-setsid nohup env WAHA_API_KEY="$WAHA_API_KEY" "$sim_bin" --transport waha \
-    > "$sim_log" 2>&1 &
+setsid nohup env RELAY_URL="$RELAY_URL" RELAY_TOKEN="$RELAY_TOKEN" "$sim_bin" \
+    --transport waha > "$sim_log" 2>&1 &
 sim_pid=$!
 echo "simulator started (pid $sim_pid), log: $sim_log"
 
@@ -75,7 +69,7 @@ fi
 
 cat <<EOF
 Live demo up.
-  live frames (WAHA transport, frame server):  http://127.0.0.1:8099/
+  live frames (relay transport, frame server): http://127.0.0.1:8099/
   static case page (web/dist, fixture build):   http://127.0.0.1:8097/
 
 Notes:

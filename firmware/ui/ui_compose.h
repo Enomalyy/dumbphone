@@ -35,6 +35,7 @@
 
 #include "hal/hal_input.h"
 #include "lvgl.h"
+#include "model/chat_dir.h"   /* chat_uid_t (F5a) */
 
 #include "ui_field.h"
 
@@ -48,7 +49,17 @@ void ui_compose_build(lv_obj_t *parent, int w);
 
 /* Open a conversation in the row: clears the field, resets both captures,
  * remembers whose messages a send belongs to. */
-void ui_compose_set_chat(int chat_idx);
+void ui_compose_set_chat(chat_uid_t uid);   /* F5a: the open chat's stable uid */
+
+/* Leg 3 — the reply attachment. The chat view starts a reply (RIGHT in
+ * NAV): set_reply() parks the answered message's id + snippet here; the
+ * next send carries them into the record (compose_send_reply) and clears
+ * the attachment; clear_reply() cancels it (BACK); set_chat() drops it
+ * (it belongs to the old thread). */
+void ui_compose_set_reply(const char *msg_id, const char *preview);
+void ui_compose_clear_reply(void);
+bool ui_compose_replying(void);
+const char *ui_compose_reply_preview(void);   /* the banner reads it */
 
 /* Bottom-anchor the block inside a page `page_h` tall. */
 void ui_compose_anchor(int page_h);
@@ -98,6 +109,26 @@ void ui_compose_relayout(void);
 
 /* Tests and the page: the editor behind the row. */
 ui_field_t *ui_compose_field(void);
+/* Chat-nav batch #3: true when neither committed text nor a candidate
+ * word sits in the field — UP has nothing to move up through. */
+bool ui_compose_field_empty(void);
+/* NAV-1/NAV-2: the field's focus — the conversation page's key-zone truth
+ * (ui_chat_view.c reads this, never the field itself). */
+bool ui_compose_field_focused(void);
+/* BUG-B (Eli's web retest): observation seams for the mode gate — whether
+ * either capture is in flight, and the mic/STT tile (the touch target the
+ * gate covers alongside the centre cap and the key_down funnel). */
+bool ui_compose_test_capture_running(void);
+lv_obj_t *ui_compose_test_stt_btn(void);
+
+/* Focus handoff (navigation vs. typing, Pass 1): the ONE path that changes
+ * the field's focus — it sets focus, refreshes the field, syncs the strip
+ * (the page's caps follow the mode), notifies the registered page callback
+ * (the conversation page redraws its selection border), and repaints. The
+ * strip's BACK cap and a tap on the compose box both land here. */
+void ui_compose_set_focus(bool on);
+/* The page's callback for every focus change (may be NULL). */
+void ui_compose_set_on_focus(void (*fn)(void));
 
 #ifdef __cplusplus
 }

@@ -44,11 +44,20 @@ static void flush_stats_summary(void)
 
 /* LVGL tick source: the monotonic clock. The device side of the seam points
  * this at esp_timer_get_time() / 1000. */
+/* Test-seam offset: see ui_port_test_tick_advance_ms() in ui/ui_port.h. */
+static uint32_t s_tick_bias_ms = 0;
+
 static uint32_t tick_get_cb(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+    return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u)
+           + s_tick_bias_ms;
+}
+
+void ui_port_test_tick_advance_ms(uint32_t ms)
+{
+    s_tick_bias_ms += ms;
 }
 
 int ui_port_init(void)

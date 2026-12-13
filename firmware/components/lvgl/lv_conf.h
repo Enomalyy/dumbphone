@@ -47,7 +47,7 @@
 /* ---- font engine: faces come from flash, not from a directory ---- */
 #define LV_USE_TINY_TTF             1
 #define LV_TINY_TTF_FILE_SUPPORT    0
-#define LV_TINY_TTF_CACHE_GLYPH_CNT 128
+#define LV_TINY_TTF_CACHE_GLYPH_CNT 512
 /* No kerning cache: LVGL 9.4.0's kerning comparator truncates glyph-index
  * differences into an int8_t and corrupts its rb tree; 0 takes the direct
  * (uncached) path with identical widths. See firmware/host/lv_conf.h. */
