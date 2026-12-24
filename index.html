@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>dumbphone — the real firmware in your browser</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #070a08; overflow: hidden; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center;
+         font-family: ui-monospace, "Cascadia Mono", monospace; gap: 12px; }
+  canvas { order: 1; image-rendering: pixelated; touch-action: none; }
+  #diag { order: 2; color: #9fd8a0; font-size: 11px; letter-spacing: .04em;
+          text-align: center; padding: 0 10px; max-width: 96vw; font-family: inherit; }
+  #relay-status { order: 2; color: #ffd24a; font-size: 12px; letter-spacing: .08em;
+                  text-transform: uppercase; text-align: center; padding: 0 10px; }
+  #caption { order: 3; color: #8fa391; font-size: 12px; letter-spacing: .08em;
+             text-transform: uppercase; opacity: .8; text-align: center; padding: 0 14px; }
+  #webtest-log { order: 4; color: #9fd8a0; font-size: 11px;
+                 white-space: pre-wrap; max-width: 92vw; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="diag"></div>
+<div id="caption">dumbphone — the real firmware, running in your browser · tap the keys</div>
+<script>
+/* Pre-loader: must run BEFORE dumbphone.js.
+ *
+ * Emscripten 7 no longer auto-detects <canvas id="canvas"> (the old
+ * Browser.init is gone); SDL's emscripten port reads Module['canvas'] for
+ * its 2D blit surface, so we hand it to the runtime explicitly.
+ * noExitRuntime: main() returns after init — the page's rAF loop keeps
+ * pumping web_frame_pump() (see web_hooks.c). */
+window.Module = window.Module || {};
+window.Module.canvas = document.getElementById("canvas");
+window.Module.noExitRuntime = true;
+</script>
+<script src="dumbphone.js"></script>
+<script>
+/* Boot + optional ?test=1 headless self-test.
+ *
+ * Readiness ping: when the URL carries ready=<token> (added by
+ * web/tools/ready_server.py), the page pings /__ready?token=… once it has
+ * booted — immediately in normal mode, only after the test sequence in
+ * ?test=1 mode. That lets a headless screenshot (which fires at the load
+ * event) capture a fully booted app. On a plain static host the ping 404s
+ * harmlessly.
+ *
+ * ?test=1 drives bezel taps through the same DOM path a visitor's finger
+ * uses (dispatched mouse events on the canvas), then hashes the panel
+ * framebuffer before/after to prove the UI actually responded. Result:
+ * document.title becomes DUMBPHONE-WEB-PASS / -FAIL, and the log is written
+ * into #webtest-log for screenshots. */
+(function () {
+  const params = new URLSearchParams(location.search);
+  const isTest = params.has("test");
+  const readyToken = params.get("ready");
+
+  /* The composed window's native size (window pixels at scale 1.0 on the
+   * web build). Queried from C — the page must NOT hardcode a panel geometry
+   * (spec §15 / issue #1): it follows whatever --geom produced. */
+  function winSize(M) {
+    const p = M._malloc(8);
+    try {
+      M.ccall("web_window_size", "number", ["number", "number"], [p, p + 4]);
+      const a = new Int32Array(M.HEAPU8.buffer, p);
+      return [a[0], a[1]];
+    } finally { M._free(p); }
+  }
+
+  /* Fit the phone (the logical bezel window) into the viewport, aspect
+   * preserved. The SDL port finds this #canvas element and sizes its
+   * backing store; CSS display size is ours to control. */
+  function fitCanvas(M) {
+    const c = document.getElementById("canvas");
+    if (!c || !M) return;
+    const W = winSize(M)[0], H = winSize(M)[1];
+    /* test mode: keep the phone at native size so the log fits below it */
+    const cap = isTest ? 1.0 : Infinity;
+    const s = Math.min(window.innerWidth / W, (window.innerHeight - 64) / H, cap);
+    c.style.width = Math.round(W * s) + "px";
+    c.style.height = Math.round(H * s) + "px";
+  }
+  window.addEventListener("resize", () => fitCanvas(window.Module));
+
+  /* Developer telemetry panel (Phase 2, item 5): the same snapshot the
+   * desktop bezel strip renders, read via one ccall once a second — no
+   * second socket, no polling protocol; the snapshot is already in C.
+   * The take inside web_diag_text() makes this an honest 1 Hz read: it
+   * closes the window that just elapsed, publishes it, and starts a
+   * fresh one — so an idle second reports 0, not the last burst. The line
+   * carries SRAM/PSRAM (KB), LVGL <live>/<peak>KB, PAGES, the /s window
+   * (sum and worst frame), the screen name and #seq — the same fields the
+   * C formatters print. */
+  function paintHud(M) {
+    const diag = document.getElementById("diag");
+    if (!diag) return;
+    const buf = M._malloc(512);
+    const tick = () => {
+      try {
+        M.ccall("web_diag_text", "number", ["number", "number"], [buf, 511]);
+        diag.textContent = M.UTF8ToString(buf);
+      } catch (e) { /* keep showing the last good line */ }
+    };
+    tick();
+    setInterval(tick, 1000);
+  }
+
+  /* The page owns the pump loop: one web_frame_pump() per animation frame.
+   * (Emscripten 7's built-in rAF wrappers never fired their C callback in
+   * our verification environment; a plain page-side rAF + ccall runs at a
+   * steady 60fps — see web_hooks.c.) */
+  function startPump(M) {
+    let alive = true;
+    (function tick() {
+      if (!alive) return;
+      try {
+        if (!M.ccall("web_frame_pump", "number", [], [])) { alive = false; return; }
+      } catch (e) {
+        console.error("pump error:", e);
+      }
+      requestAnimationFrame(tick);
+    })();
+  }
+
+  /* ---------- transport mode: fixture (default) vs live relay ----------
+   *
+   * Default is the FIXTURE: no network, the invented sample chats, exactly
+   * what the published page may ship. Nothing about a relay — URL, token or
+   * chat — is baked into this file.
+   *
+   * A relay is opted into per load, from the URL only:
+   *
+   *   ?relay=ws://host:port/events&token=<device-token>
+   *   #relay=ws://host:port/events&token=<device-token>   (same, hash form)
+   *
+   * With a relay URL the page owns the SOCKET (a static page cannot open one
+   * from C) and the firmware owns the PROTOCOL: web_relay_configure() swaps
+   * the transport and wipes the invented rows main() replayed into the live
+   * store at boot (otherwise they keep the first slots and the list stays
+   * fixture-first), server frames go in through web_relay_feed(), and the
+   * device->server frames come back out of web_relay_take_command().
+   *
+   * Status line: the text is the TRANSPORT'S OWN (web_relay_status() — "relay:
+   * live" only after auth + hello, never because a socket happened to open)
+   * plus the live store's row count. */
+  const hashParams = new URLSearchParams((location.hash || "").replace(/^#/, ""));
+  const relayUrl = params.get("relay") || hashParams.get("relay");
+  const relayToken = params.get("token") || hashParams.get("token");
+  const relayMode = !!(relayUrl && relayToken);
+
+  const statusEl = document.createElement("div");
+  statusEl.id = "relay-status";
+  statusEl.textContent = "fixture";
+  document.body.appendChild(statusEl);
+
+  /* The Emscripten 7 module does not export UTF8ToString; read a C string
+   * off the heap ourselves (bounded, never past `cap`). */
+  function heapString(M, ptr, cap) {
+    if (!ptr) return "";
+    const heap = M.HEAPU8;
+    let n = 0;
+    while (n < cap && heap[ptr + n] !== 0) n++;
+    return new TextDecoder("utf-8").decode(heap.subarray(ptr, ptr + n));
+  }
+
+  /* One honest status read per second: the transport's own line plus the
+   * number of rows the panel would actually list (the store caps it). */
+  function startStatusLine(M) {
+    const tick = () => {
+      let tr = "", n = 0;
+      try {
+        tr = M.ccall("web_relay_status", "string", [], []);
+        n = M.ccall("web_chat_count", "number", [], []);
+      } catch (e) { return; }
+      statusEl.textContent = tr + " · " + n + (n === 1 ? " chat" : " chats");
+      statusEl.style.color = statusColor(tr);
+    };
+    tick();
+    setInterval(tick, 1000);
+  }
+
+  function statusColor(tr) {
+    if (tr === "relay: live") return "#7ddc7d";
+    if (tr === "fixture") return "#8fa391";
+    if (tr.indexOf("offline") >= 0 || tr.indexOf("misconfigured") >= 0) return "#e0736a";
+    return "#ffd24a";   /* connecting / anything in between */
+  }
+
+  /* ---- live relay client (only when relayMode) ----------------------- */
+  const RELAY_PING_MS = 15000;   /* the relay's idle read guard is 30 s and a
+                                 * browser cannot send protocol PING frames;
+                                 * a data frame resets the same timer. */
+  const RELAY_BACKOFF_MS = 1000, RELAY_BACKOFF_CAP = 10000;
+
+  function relayBoot(M) {
+    if (!/^wss?:\/\//.test(relayUrl)) {
+      statusEl.textContent = "relay: bad url (need ws:// or wss://)";
+      statusEl.style.color = "#e0736a";
+      return;
+    }
+    /* Swap the transport FIRST: this wipes the fixture's invented rows and
+     * selects the relay ops, so the panel is honest before any frame. */
+    M.ccall("web_relay_configure", "number", ["string", "string"],
+            [relayUrl, relayToken]);
+    relayConnect(M);
+    relayDrain();
+  }
+
+  function relayConnect(mod) {
+    let backoff = RELAY_BACKOFF_MS;
+    let retry = null, ping = null;
+
+    /* Reconnect with backoff: 1 s, 2 s, 4 s … capped at 10 s. The firmware
+     * keeps its own (longer, 30 s-capped) reconnect state for the status
+     * line; this timer only decides when the page re-opens the socket. */
+    const scheduleRetry = () => {
+      if (retry) return;
+      const wait = backoff;
+      retry = setTimeout(() => {
+        retry = null;
+        backoff = Math.min(backoff * 2, RELAY_BACKOFF_CAP);
+        open();
+      }, wait);
+    };
+
+    function open() {
+      if (retry) { clearTimeout(retry); retry = null; }
+      let ws;
+      try { ws = new WebSocket(relayUrl); } catch (e) {
+        console.error("relay: cannot open socket:", e);
+        scheduleRetry();
+        return;
+      }
+      window.__relayWs = ws;
+
+      ws.onopen = () => {
+        backoff = RELAY_BACKOFF_MS;
+        const buf = mod._malloc(4096);
+        try {
+          const p = mod.ccall("web_relay_auth_frame", "number", ["number", "number"], [buf, 4096]);
+          const af = heapString(mod, p, 4096);
+          if (af) ws.send(af);
+        } catch (e) {
+          console.error("relay: auth frame error:", e);
+        } finally { mod._free(buf); }
+        if (ping) clearInterval(ping);
+        ping = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try { ws.send('{"ping":{"t":' + Date.now() + '}}'); } catch (e) { /* close follows */ }
+          }
+        }, RELAY_PING_MS);
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== "string") return;   /* binary is not protocol */
+        /* The C parser counts BYTES: a Hebrew name makes the frame longer in
+         * UTF-8 than in JS characters, so hand it the encoded length. */
+        const len = new TextEncoder().encode(ev.data).length;
+        try {
+          mod.ccall("web_relay_feed", "number", ["string", "number"], [ev.data, len]);
+        } catch (e) {
+          console.error("relay: feed error:", e);
+        }
+      };
+
+      ws.onclose = () => {
+        if (ping) { clearInterval(ping); ping = null; }
+        if (window.__relayWs === ws) window.__relayWs = null;
+        /* 0 = "use the pump's own clock" (SDL_GetTicks, the same one
+         * tr_relay_pump compares the reconnect deadline against); Date.now()
+         * is a different epoch and would poison the backoff. */
+        try { mod.ccall("web_relay_note_drop", "number", ["number"], [0]); } catch (e) {}
+        scheduleRetry();
+      };
+
+      ws.onerror = () => { /* onclose follows */ };
+    }
+
+    open();
+  }
+
+  /* Per animation frame: pull every queued device->server frame and send it.
+   * The C ring holds 16; take one per call until it is empty. */
+  function relayDrain() {
+    const step = () => {
+      const M = window.Module;
+      const ws = window.__relayWs;
+      if (M && ws && ws.readyState === WebSocket.OPEN) {
+        const buf = M._malloc(8192);
+        try {
+          for (;;) {
+            const p = M.ccall("web_relay_take_command", "number", ["number", "number"], [buf, 8192]);
+            if (!p) break;
+            ws.send(heapString(M, p, 8192));
+          }
+        } catch (e) {
+          console.error("relay: drain error:", e);
+        } finally { M._free(buf); }
+      }
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  /* stage=final releases the verification server's gate; earlier stages are
+   * logged there for diagnostics. No-op on a plain static host. */  function pingReady(stage) {
+    if (!readyToken) return;
+    const go = () => fetch("/__ready?token=" + encodeURIComponent(readyToken) +
+      "&stage=" + encodeURIComponent(stage || "final")).catch(() => {});
+    if (stage === "final") {
+      /* One extra frame so any log text is painted before the screenshot. */
+      requestAnimationFrame(() => setTimeout(go, 150));
+    } else go();
+  }
+
+  if (!isTest) {
+    const boot = () => {
+      startPump(window.Module);
+      paintHud(window.Module);
+      startStatusLine(window.Module);
+      /* main() runs right after onRuntimeInitialized; give it a beat. */
+      setTimeout(() => { fitCanvas(window.Module); pingReady("final"); }, 1500);
+      /* main() runs SYNCHRONOUSLY right after this callback and starts the
+       * fixture transport there, so the relay swap must land after main():
+       * a timeout, not a direct call. */
+      if (relayMode) setTimeout(() => relayBoot(window.Module), 400);
+    };
+    if (window.Module) Module.onRuntimeInitialized = boot;
+    else setInterval(() => { if (window.Module) Module.onRuntimeInitialized = boot; }, 50);
+    return;
+  }
+
+  /* ---------- ?test=1 harness ---------- */
+
+  const logEl = document.createElement("pre");
+  logEl.id = "webtest-log";
+  document.body.appendChild(logEl);
+  const lines = [];
+  function log(msg) {
+    lines.push(msg);
+    logEl.textContent = lines.join("\n");
+    console.log("[webtest] " + msg);
+  }
+
+  /* Count canvas mousedowns so the harness can report DOM delivery. */
+  window.__mdown = 0;
+  document.addEventListener("mousedown", e => {
+    if (e.target && e.target.tagName === "CANVAS") window.__mdown++;
+  }, true);
+
+  /* Collect console errors so the harness can report them in its verdict. */
+  const errs = [];
+  const origErr = console.error.bind(console);
+  console.error = (...a) => { errs.push(a.map(String).join(" ")); origErr(...a); };
+
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+  async function run(M) {
+    startPump(M);
+    fitCanvas(M);
+    const canvas = document.querySelector("canvas");
+    if (!canvas) throw new Error("no canvas element");
+
+    const hash = () => M.ccall("web_frame_hash", "number", [], []);
+
+    /* Tap a named bezel key at its exact centre. Logical window units come
+     * from C (web_window_size); the canvas CSS size equals the logical
+     * window size, so the mapping is a uniform scale — same math SDL's port
+     * uses. WW/HH are filled after the boot settle below: onRuntimeInitialized
+     * fires BEFORE main(), so reading the window size here returned 0x0 and
+     * made the first tap's coordinates NaN (clientX non-finite). */
+    let WW = 0, HH = 0;
+    const tapKey = (id) => {
+      const p = M._malloc(8);
+      try {
+        if (M.ccall("web_key_center", "number", ["string", "number", "number"], [id, p, p + 4]) !== 0)
+          throw new Error("unknown key " + id);
+        const cx = new Int32Array(M.HEAPU8.buffer, p)[0];
+        const cy = new Int32Array(M.HEAPU8.buffer, p + 4)[0];
+        const r = canvas.getBoundingClientRect();
+        const x = r.left + cx * (r.width / WW);
+        const y = r.top + cy * (r.height / HH);
+        /* SDL's button events carry the CURRENT mouse position, which only
+         * a motion event updates — move first, then press. */
+        canvas.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0 }));
+        return sleep(60).then(() => {
+          for (const type of ["pointerdown", "mousedown"]) {
+            canvas.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0, buttons: 1 }));
+          }
+          return sleep(80);
+        }).then(() => {
+          for (const type of ["pointerup", "mouseup"]) {
+            canvas.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, button: 0, buttons: 0 }));
+          }
+        });
+      } finally { M._free(p); }
+    };
+
+    await sleep(1500);                       /* let a few frames render */
+    [WW, HH] = winSize(M);                   /* main() has run: real size */
+    fitCanvas(M);
+    const h_home = hash();
+    log("home   frame=" + h_home.toString(16));
+
+    tapKey("ok");                            /* HOME -> main menu carousel */
+    await sleep(700);
+    const h_menu = hash();
+    log("menu   frame=" + h_menu.toString(16) + " mdown=" + window.__mdown);
+
+    /* Second press via the C-side HAL queue (bypasses DOM delivery) so the
+     * run isolates DOM event handling from C input handling. */
+    M.ccall("web_press_key", "number", ["string"], ["right"]);
+    await sleep(700);
+    const h_next = hash();
+    log("next   frame=" + h_next.toString(16) + " mdown=" + window.__mdown
+        + " frames=" + M.ccall("web_frame_count", "number", [], []));
+
+    const ok = h_menu !== h_home && h_next !== h_menu;
+    log("console errors: " + (errs.length ? errs.join(" | ") : "none"));
+    log(ok ? "WEBTEST-PASS" : "WEBTEST-FAIL");
+    document.title = "DUMBPHONE-WEB-" + (ok ? "PASS" : "FAIL");
+  }
+
+  /* The loader script defines window.Module synchronously;
+   * onRuntimeInitialized fires right before main() runs, so the harness's
+   * initial settle covers boot + first frames. The readiness ping goes out
+   * only after the verdict is on screen. */
+  const boot = () => {
+    return run(window.Module)
+      .then(pingReady)
+      .catch(e => {
+        log("harness error: " + e);
+        document.title = "DUMBPHONE-WEB-FAIL";
+        pingReady();
+      });
+  };
+
+  if (window.Module) {
+    Module.onRuntimeInitialized = boot;
+  } else {
+    setInterval(() => { if (window.Module) Module.onRuntimeInitialized = boot; }, 50);
+  }
+})();
+</script>
+</body>
+</html>
